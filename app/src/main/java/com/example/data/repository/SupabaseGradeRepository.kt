@@ -1,11 +1,21 @@
 package com.example.data.repository
 
 import android.util.Log
+import androidx.room.withTransaction
 import com.example.core.model.EducationalStages
 import com.example.core.model.Grade
 import com.example.core.model.Teacher
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.DatabaseProvider
+import com.example.data.local.dao.GradeDao
+import com.example.data.local.dao.OutboxDao
+import com.example.data.local.entity.OutboxEntity
+import com.example.data.local.mapper.toDomain
+import com.example.data.local.mapper.toEntity
+import com.example.data.sync.OutboxSyncScheduler
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -156,7 +166,31 @@ class SupabaseGradeRepository(
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
     },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val gradeDaoProvider: () -> GradeDao? = {
+        try {
+            DatabaseProvider.getDatabase().gradeDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseGradeRepo", "Failed to obtain GradeDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val outboxDaoProvider: () -> OutboxDao? = {
+        try {
+            DatabaseProvider.getDatabase().outboxDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseGradeRepo", "Failed to obtain OutboxDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val transactionRunner: suspend (suspend () -> Unit) -> Unit = { block ->
+        DatabaseProvider.getDatabase().withTransaction { block() }
+    },
+    private val outboxScheduler: () -> Unit = {
+        try { OutboxSyncScheduler.scheduleSync() } catch (e: Exception) {
+            Log.w("SupabaseGradeRepo", "OutboxSyncScheduler.scheduleSync failed: ${e.javaClass.simpleName}")
+        }
+    }
 ) : GradeRepository {
 
     // Session-scoped in-memory state only (never persisted to Room/SQLite; no TTL caching).
@@ -310,10 +344,29 @@ class SupabaseGradeRepository(
         }
     }
 
-    override fun getGrades(): Flow<List<Grade>> {
-        return _sessionGrades.map { (owner, list) ->
-            val current = resolveActiveTeacherId()
-            if (current == null || owner != current) emptyList() else list
+    override fun getGrades(): Flow<List<Grade>> = kotlinx.coroutines.flow.channelFlow {
+        val teacherId = resolveActiveTeacherId()
+        if (teacherId == null) {
+            clearCache()
+            send(emptyList())
+            return@channelFlow
+        }
+        val dao = gradeDaoProvider()
+        if (dao != null) {
+            dao.getAllGrades(teacherId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionGrades
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList() else list
+                }
+                .collect { send(it) }
         }
     }
 
@@ -343,6 +396,33 @@ class SupabaseGradeRepository(
             return@withContext Result.failure(IllegalArgumentException("اسم الصف الدراسي مطلوب."))
         }
 
+        val localGrade = grade.copy(teacherId = teacherId, name = cleanName)
+        val gradeDao = gradeDaoProvider()
+        val outboxDao = outboxDaoProvider()
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "GRADE_INSERT_${teacherId}_${localGrade.id}"
+
+        if (gradeDao != null && outboxDao != null) {
+            val outboxOp = OutboxEntity(
+                id = outboxId,
+                operationType = "INSERT",
+                entityType = "GRADE",
+                entityId = localGrade.id,
+                payload = Json.encodeToString(localGrade),
+                createdAt = nowMillis,
+                status = "PENDING",
+                teacherId = teacherId
+            )
+            transactionRunner {
+                gradeDao.upsertGrade(localGrade.toEntity())
+                outboxDao.insertOperation(outboxOp)
+            }
+            val (owner, current) = _sessionGrades.value
+            val base = if (owner == teacherId) current else emptyList()
+            _sessionGrades.value = teacherId to (base.filterNot { it.id == localGrade.id } + localGrade).sortedBy { it.displayOrder }
+            outboxScheduler()
+        }
+
         try {
             val inserted = remoteDataSource.insertGrade(
                 teacherId = teacherId,
@@ -356,6 +436,17 @@ class SupabaseGradeRepository(
             }
 
             val saved = inserted.copy(teacherId = teacherId)
+            if (gradeDao != null && outboxDao != null) {
+                val latestOutbox = outboxDao.getOperationById(outboxId)
+                if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                    transactionRunner {
+                        gradeDao.upsertGrade(saved.toEntity())
+                        if (latestOutbox != null) {
+                            outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                        }
+                    }
+                }
+            }
             val (owner, current) = _sessionGrades.value
             val base = if (owner == teacherId) current else emptyList()
             _sessionGrades.value = teacherId to (base.filterNot { it.id == saved.id } + saved).sortedBy { it.displayOrder }
@@ -364,8 +455,13 @@ class SupabaseGradeRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseGradeRepo", "addGradeResult failed: ${e.message}", e)
-            Result.failure(e)
+            if (gradeDao != null && outboxDao != null) {
+                Log.w("SupabaseGradeRepo", "addGradeResult remote failed, Outbox remains PENDING: ${e.message}")
+                Result.success(localGrade)
+            } else {
+                Log.e("SupabaseGradeRepo", "addGradeResult failed: ${e.message}", e)
+                Result.failure(e)
+            }
         }
     }
 

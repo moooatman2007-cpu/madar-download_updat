@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.util.Log
+import androidx.room.withTransaction
 import com.example.core.model.BatchSyncStatus
 import com.example.core.model.Recitation
 import com.example.core.model.RecitationSummary
@@ -8,7 +9,16 @@ import com.example.core.model.SupabaseRecitationDto
 import com.example.core.model.SyncResult
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.DatabaseProvider
+import com.example.data.local.dao.OutboxDao
+import com.example.data.local.dao.RecitationDao
+import com.example.data.local.entity.OutboxEntity
+import com.example.data.local.mapper.toDomain
+import com.example.data.local.mapper.toEntity
+import com.example.data.sync.OutboxSyncScheduler
 import com.example.util.DateUtils
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -157,7 +167,31 @@ class SupabaseRecitationRepository(
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
     },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val recitationDaoProvider: () -> RecitationDao? = {
+        try {
+            DatabaseProvider.getDatabase().recitationDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseRecitationRepo", "Failed to obtain RecitationDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val outboxDaoProvider: () -> OutboxDao? = {
+        try {
+            DatabaseProvider.getDatabase().outboxDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseRecitationRepo", "Failed to obtain OutboxDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val transactionRunner: suspend (suspend () -> Unit) -> Unit = { block ->
+        DatabaseProvider.getDatabase().withTransaction { block() }
+    },
+    private val outboxScheduler: () -> Unit = {
+        try { OutboxSyncScheduler.scheduleSync() } catch (e: Exception) {
+            Log.w("SupabaseRecitationRepo", "OutboxSyncScheduler.scheduleSync failed: ${e.javaClass.simpleName}")
+        }
+    }
 ) : RecitationRepository {
 
     private val _sessionRecitations = MutableStateFlow<Pair<String?, List<Recitation>>>(null to emptyList())
@@ -172,6 +206,15 @@ class SupabaseRecitationRepository(
 
     fun clearCache() {
         _sessionRecitations.value = null to emptyList()
+    }
+
+    private suspend fun pendingRecitationIds(teacherId: String): Set<String> {
+        return outboxDaoProvider()
+            ?.getUnsyncedOperationsForTeacher(teacherId)
+            ?.filter { it.entityType.equals("RECITATION", ignoreCase = true) }
+            ?.map { it.entityId }
+            ?.toSet()
+            ?: emptySet()
     }
 
     private fun replaceScopedRecitationsInMemory(
@@ -200,28 +243,24 @@ class SupabaseRecitationRepository(
             return@channelFlow
         }
 
-        launch(ioDispatcher) {
-            try {
-                val list = remoteDataSource.fetchRecitationsForStudent(teacherId, studentId)
-                if (!isStillAuthorized(teacherId)) {
-                    clearCache()
-                    return@launch
+        val dao = recitationDaoProvider()
+        if (dao != null) {
+            dao.getRecitationsByStudent(teacherId, studentId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
                 }
-                replaceScopedRecitationsInMemory(teacherId, list) { it.studentId == studentId }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("SupabaseRecitationRepo", "getRecitationsForStudent failed: ${e.message}", e)
-            }
+                .collect { send(it) }
+        } else {
+            _sessionRecitations
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list.filter { it.studentId == studentId }.sortedByDescending { it.date }
+                }
+                .collect { send(it) }
         }
-
-        _sessionRecitations
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList()
-                else list.filter { it.studentId == studentId }.sortedByDescending { it.date }
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override fun getRecitationsForStudentByMonth(
@@ -240,18 +279,25 @@ class SupabaseRecitationRepository(
         val startDate = dateRange.startDate
         val endDate = dateRange.endDate
 
-        launch(ioDispatcher) {
-            fetchRecitationsForStudentByMonthResult(studentId, year, month)
+        val dao = recitationDaoProvider()
+        if (dao != null) {
+            dao.getRecitationsByStudentAndRange(teacherId, studentId, startDate, endDate)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionRecitations
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list.filter { it.studentId == studentId && it.date in startDate..endDate }
+                        .sortedByDescending { it.date }
+                }
+                .collect { send(it) }
         }
-
-        _sessionRecitations
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList()
-                else list.filter { it.studentId == studentId && it.date in startDate..endDate }
-                    .sortedByDescending { it.date }
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override suspend fun fetchRecitationsForStudentByMonthResult(
@@ -358,16 +404,23 @@ class SupabaseRecitationRepository(
             return@channelFlow
         }
 
-        launch(ioDispatcher) {
-            refreshAllRecitationsForTeacher()
+        val dao = recitationDaoProvider()
+        if (dao != null) {
+            dao.getAllRecitationsByTeacher(teacherId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionRecitations
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList() else list
+                }
+                .collect { send(it) }
         }
-
-        _sessionRecitations
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList() else list
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override suspend fun addRecitation(
@@ -395,8 +448,9 @@ class SupabaseRecitationRepository(
             return@withContext Result.failure(IllegalArgumentException("الدرجة لا يمكن أن تكون أكبر من الدرجة الكاملة"))
         }
 
+        val recitationId = UUID.randomUUID().toString()
         val dto = SupabaseRecitationDto(
-            id = UUID.randomUUID().toString(),
+            id = recitationId,
             teacherId = teacherId,
             studentId = studentId,
             date = date.trim(),
@@ -406,6 +460,31 @@ class SupabaseRecitationRepository(
             maxScore = maxScore,
             note = note?.trim()?.ifBlank { null }
         )
+        val localRecitation = dto.toRecitation(teacherId = teacherId)
+        val recitationDao = recitationDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحفظ التسميع."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "RECITATION_INSERT_${teacherId}_${recitationId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "INSERT",
+            entityType = "RECITATION",
+            entityId = recitationId,
+            payload = Json.encodeToString(dto),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        transactionRunner {
+            recitationDao.upsertSingleRecitation(localRecitation.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        upsertRecitationInMemory(teacherId, localRecitation)
+        outboxScheduler()
 
         try {
             val recitation = remoteDataSource.insertRecitation(dto)
@@ -413,13 +492,24 @@ class SupabaseRecitationRepository(
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ التسميع."))
             }
-            upsertRecitationInMemory(teacherId, recitation)
-            Result.success(SyncResult(recitation, BatchSyncStatus.SAVED_TO_CLOUD))
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    recitationDao.upsertSingleRecitation(recitation.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                upsertRecitationInMemory(teacherId, recitation)
+                Result.success(SyncResult(recitation, BatchSyncStatus.SAVED_TO_CLOUD))
+            } else {
+                Result.success(SyncResult(localRecitation, BatchSyncStatus.QUEUED_OFFLINE))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseRecitationRepo", "addRecitation failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseRecitationRepo", "addRecitation remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(SyncResult(localRecitation, BatchSyncStatus.QUEUED_OFFLINE))
         }
     }
 
@@ -455,19 +545,56 @@ class SupabaseRecitationRepository(
             note = recitation.note?.trim()?.ifBlank { null }
         )
 
+        val localRecitation = dto.toRecitation(teacherId = teacherId)
+        val recitationDao = recitationDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لتعديل التسميع."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "RECITATION_UPDATE_${teacherId}_${recitation.recitationId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "UPDATE",
+            entityType = "RECITATION",
+            entityId = recitation.recitationId,
+            payload = Json.encodeToString(dto),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        transactionRunner {
+            recitationDao.upsertSingleRecitation(localRecitation.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        upsertRecitationInMemory(teacherId, localRecitation)
+        outboxScheduler()
+
         try {
             val updated = remoteDataSource.updateRecitation(teacherId, dto)
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تعديل التسميع."))
             }
-            upsertRecitationInMemory(teacherId, updated)
-            Result.success(updated)
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    recitationDao.upsertSingleRecitation(updated.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                upsertRecitationInMemory(teacherId, updated)
+                Result.success(updated)
+            } else {
+                Result.success(localRecitation)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseRecitationRepo", "updateRecitation failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseRecitationRepo", "updateRecitation remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(localRecitation)
         }
     }
 
@@ -475,22 +602,50 @@ class SupabaseRecitationRepository(
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
 
+        val recitationDao = recitationDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحذف التسميع."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "RECITATION_DELETE_${teacherId}_${recitationId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "DELETE",
+            entityType = "RECITATION",
+            entityId = recitationId,
+            payload = "{}",
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        transactionRunner {
+            recitationDao.deleteById(teacherId, recitationId)
+            outboxDao.insertOperation(outboxOp)
+        }
+        val (owner, current) = _sessionRecitations.value
+        if (owner == teacherId) {
+            _sessionRecitations.value = teacherId to current.filterNot { it.recitationId == recitationId }
+        }
+        outboxScheduler()
+
         try {
             remoteDataSource.deleteRecitation(teacherId, recitationId)
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حذف التسميع."))
             }
-            val (owner, current) = _sessionRecitations.value
-            if (owner == teacherId) {
-                _sessionRecitations.value = teacherId to current.filterNot { it.recitationId == recitationId }
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox != null && latestOutbox.createdAt == nowMillis) {
+                outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseRecitationRepo", "deleteRecitation failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseRecitationRepo", "deleteRecitation remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(Unit)
         }
     }
 

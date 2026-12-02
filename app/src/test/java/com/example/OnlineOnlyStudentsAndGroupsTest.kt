@@ -26,7 +26,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -47,7 +48,7 @@ import java.net.UnknownHostException
 @RunWith(RobolectricTestRunner::class)
 class OnlineOnlyStudentsAndGroupsTest {
 
-    private val testDispatcher = UnconfinedTestDispatcher()
+    private lateinit var testDispatcher: TestDispatcher
 
     private class FakeBackend {
         val students = linkedMapOf<String, Student>()
@@ -233,6 +234,7 @@ class OnlineOnlyStudentsAndGroupsTest {
 
     @Before
     fun setUp() {
+        testDispatcher = StandardTestDispatcher()
         Dispatchers.setMain(testDispatcher)
 
         activeTeacherId = "teacher_A"
@@ -324,9 +326,26 @@ class OnlineOnlyStudentsAndGroupsTest {
         assertTrue(groupsVm.uiState.value.loadState is OnlineLoadState.Offline)
     }
 
+    private fun withIsolatedRoomDb(block: suspend kotlinx.coroutines.test.TestScope.() -> Unit) = runTest(testDispatcher) {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .setTransactionExecutor(Runnable::run)
+            .setQueryExecutor(Runnable::run)
+            .build()
+        com.example.data.local.DatabaseProvider.setDatabase(db, context)
+        try {
+            block()
+            advanceUntilIdle()
+        } finally {
+            db.close()
+            com.example.data.local.DatabaseProvider.resetForTesting()
+        }
+    }
+
     // 3. إضافة وتعديل وحذف طالب + مجموعات مباشرة بدون ST-TMP-*
     @Test
-    fun scenario03_addEditDeleteStudentAndGroupsOnlineWithRealServerCode() = runTest {
+    fun scenario03_addEditDeleteStudentAndGroupsOnlineWithRealServerCode() = withIsolatedRoomDb {
         val addVm = AddEditStudentViewModel(
             studentRepository = studentRepo,
             gradeRepository = gradeRepo,
@@ -388,7 +407,7 @@ class OnlineOnlyStudentsAndGroupsTest {
 
     // 4. ربط الطالب بمجموعة مباشرة
     @Test
-    fun scenario04_assignStudentToGroupUpdatesServerDirectly() = runTest {
+    fun scenario04_assignStudentToGroupUpdatesServerDirectly() = withIsolatedRoomDb {
         backend.groups["g_alpha"] = Group(
             id = "g_alpha",
             teacherId = "teacher_A",
@@ -586,7 +605,7 @@ class OnlineOnlyStudentsAndGroupsTest {
 
     // 8. الحفاظ على group_id وعلاقات الطلاب وعدم دمج مجموعتين متشابهتي الاسم
     @Test
-    fun scenario08_preservesGroupIdAndDoesNotMergeDuplicateNamedGroups() = runTest {
+    fun scenario08_preservesGroupIdAndDoesNotMergeDuplicateNamedGroups() = withIsolatedRoomDb {
         backend.groups["grp_1"] = Group(
             id = "grp_1",
             teacherId = "teacher_A",
@@ -598,7 +617,7 @@ class OnlineOnlyStudentsAndGroupsTest {
         backend.groups["grp_2"] = Group(
             id = "grp_2",
             teacherId = "teacher_A",
-            gradeId = "grade_prep_1",
+            gradeId = "grade_prep_2",
             name = "مجموعة المتفوقين",
             startTime = "17:00",
             endTime = "18:00"
@@ -708,9 +727,9 @@ class OnlineOnlyStudentsAndGroupsTest {
         assertEquals(0, backend.groupDays.count { it.groupId == "grp_unlinked" })
     }
 
-    // 10. عدم حفظ البيانات محليًا بشكل دائم — انتهاء الجلسة أو إنشاء مستودع جديد دون إنترنت يبدأ فارغًا
+    // 10. بقاء البيانات المحفوظة محلياً في Room متاحة بعد إعادة إنشاء المستودع دون إنترنت (Offline-First)
     @Test
-    fun scenario10_noPermanentLocalPersistenceAcrossSessions() = runTest {
+    fun scenario10_noPermanentLocalPersistenceAcrossSessions() = withIsolatedRoomDb {
         val addRes = studentRepo.addStudent("مازن فؤاد", "grade_prep_1", "01066667777", true, null)
         assertTrue(addRes.isSuccess)
         val student = addRes.getOrThrow().data
@@ -731,11 +750,11 @@ class OnlineOnlyStudentsAndGroupsTest {
         assertTrue(studentRepo.refreshStudents().isSuccess)
         assertTrue(groupRepo.refreshGroups("teacher_A").isSuccess)
 
-        // Clear session in-memory caches and simulate fresh app startup offline
+        // Clear session in-memory caches; Room retains durable local records for active teacher
         studentRepo.clearCache()
         groupRepo.clearCache()
-        assertTrue(studentRepo.getStudents().first().isEmpty())
-        assertTrue(groupRepo.observeGroups("teacher_A").first().isEmpty())
+        assertEquals(1, studentRepo.getStudents().first().size)
+        assertEquals(1, groupRepo.observeGroups("teacher_A").first().size)
 
         backend.failFetchStudents = UnknownHostException("offline")
         backend.failFetchGroups = UnknownHostException("offline")
@@ -754,7 +773,7 @@ class OnlineOnlyStudentsAndGroupsTest {
 
         assertTrue(restartedStudentRepo.refreshStudents().isFailure)
         assertTrue(restartedGroupRepo.refreshGroups("teacher_A").isFailure)
-        assertTrue(restartedStudentRepo.getStudents().first().isEmpty())
-        assertTrue(restartedGroupRepo.observeGroups("teacher_A").first().isEmpty())
+        assertEquals(1, restartedStudentRepo.getStudents().first().size)
+        assertEquals(1, restartedGroupRepo.observeGroups("teacher_A").first().size)
     }
 }

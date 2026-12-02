@@ -311,6 +311,14 @@ class AttendanceByGroupTest {
 
     @Test
     fun test8_onlineAttendance_preservesGroupIdSnapshot() = runTest {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .setTransactionExecutor(Runnable::run)
+            .setQueryExecutor(Runnable::run)
+            .build()
+        com.example.data.local.DatabaseProvider.setDatabase(db, context)
+        try {
         val capturedRequests = mutableListOf<UpsertAttendanceRequest>()
         val fakeRemote = object : AttendanceRemoteDataSource {
             override suspend fun fetchAttendanceForStudent(teacherId: String, studentId: String) = emptyList<Attendance>()
@@ -373,6 +381,10 @@ class AttendanceByGroupTest {
         assertEquals(currentTeacherId, capturedRequests[0].teacherId)
         assertEquals(studentA1.studentId, capturedRequests[0].studentId)
         assertEquals(AttendanceStatus.PRESENT.name, capturedRequests[0].status)
+        } finally {
+            db.close()
+            com.example.data.local.DatabaseProvider.resetForTesting()
+        }
     }
 
     @Test

@@ -159,7 +159,8 @@ class SubscriptionReceiptAndWhatsAppRobolectricTest {
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, rawOut)
         bitmap.recycle()
 
-        val sourceImage = File(context.cacheDir, "picker_image_no_ext").apply {
+        val receiptsDir = File(context.cacheDir, "subscription_receipts").apply { mkdirs() }
+        val sourceImage = File(receiptsDir, "picker_image_no_ext").apply {
             writeBytes(rawOut.toByteArray())
         }
         val imageUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", sourceImage)
@@ -263,8 +264,12 @@ class SubscriptionReceiptAndWhatsAppRobolectricTest {
         )
         assertTrue(chooserResult)
 
-        // Case 2: Register com.whatsapp handler directly on ShadowPackageManager for ACTION_SEND
+        // Case 2: Register com.whatsapp package & handler on ShadowPackageManager for ACTION_SEND
         val shadowPm = shadowOf(context.packageManager)
+        @Suppress("DEPRECATION")
+        shadowPm.installPackage(android.content.pm.PackageInfo().apply {
+            packageName = "com.whatsapp"
+        })
         val probeIntent = Intent(Intent.ACTION_SEND).apply {
             type = ReceiptFileProcessor.MIME_PDF
             setPackage("com.whatsapp")

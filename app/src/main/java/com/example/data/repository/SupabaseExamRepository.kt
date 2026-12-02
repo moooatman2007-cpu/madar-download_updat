@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.util.Log
+import androidx.room.withTransaction
 import com.example.core.model.BatchSyncStatus
 import com.example.core.model.Exam
 import com.example.core.model.ExamSummary
@@ -8,7 +9,16 @@ import com.example.core.model.SupabaseExamDto
 import com.example.core.model.SyncResult
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.DatabaseProvider
+import com.example.data.local.dao.ExamDao
+import com.example.data.local.dao.OutboxDao
+import com.example.data.local.entity.OutboxEntity
+import com.example.data.local.mapper.toDomain
+import com.example.data.local.mapper.toEntity
+import com.example.data.sync.OutboxSyncScheduler
 import com.example.util.DateUtils
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -157,7 +167,31 @@ class SupabaseExamRepository(
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
     },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val examDaoProvider: () -> ExamDao? = {
+        try {
+            DatabaseProvider.getDatabase().examDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseExamRepo", "Failed to obtain ExamDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val outboxDaoProvider: () -> OutboxDao? = {
+        try {
+            DatabaseProvider.getDatabase().outboxDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseExamRepo", "Failed to obtain OutboxDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val transactionRunner: suspend (suspend () -> Unit) -> Unit = { block ->
+        DatabaseProvider.getDatabase().withTransaction { block() }
+    },
+    private val outboxScheduler: () -> Unit = {
+        try { OutboxSyncScheduler.scheduleSync() } catch (e: Exception) {
+            Log.w("SupabaseExamRepo", "OutboxSyncScheduler.scheduleSync failed: ${e.javaClass.simpleName}")
+        }
+    }
 ) : ExamRepository {
 
     private val _sessionExams = MutableStateFlow<Pair<String?, List<Exam>>>(null to emptyList())
@@ -200,28 +234,24 @@ class SupabaseExamRepository(
             return@channelFlow
         }
 
-        launch(ioDispatcher) {
-            try {
-                val list = remoteDataSource.fetchExamsForStudent(teacherId, studentId)
-                if (!isStillAuthorized(teacherId)) {
-                    clearCache()
-                    return@launch
+        val dao = examDaoProvider()
+        if (dao != null) {
+            dao.getExamsByStudent(teacherId, studentId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
                 }
-                replaceScopedExamsInMemory(teacherId, list) { it.studentId == studentId }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("SupabaseExamRepo", "getExamsForStudent failed: ${e.message}", e)
-            }
+                .collect { send(it) }
+        } else {
+            _sessionExams
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list.filter { it.studentId == studentId }.sortedByDescending { it.date }
+                }
+                .collect { send(it) }
         }
-
-        _sessionExams
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList()
-                else list.filter { it.studentId == studentId }.sortedByDescending { it.date }
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override fun getExamsForStudentByMonth(
@@ -240,18 +270,25 @@ class SupabaseExamRepository(
         val startDate = dateRange.startDate
         val endDate = dateRange.endDate
 
-        launch(ioDispatcher) {
-            fetchExamsForStudentByMonthResult(studentId, year, month)
+        val dao = examDaoProvider()
+        if (dao != null) {
+            dao.getExamsByStudentAndRange(teacherId, studentId, startDate, endDate)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionExams
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list.filter { it.studentId == studentId && it.date in startDate..endDate }
+                        .sortedByDescending { it.date }
+                }
+                .collect { send(it) }
         }
-
-        _sessionExams
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList()
-                else list.filter { it.studentId == studentId && it.date in startDate..endDate }
-                    .sortedByDescending { it.date }
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override suspend fun fetchExamsForStudentByMonthResult(
@@ -360,16 +397,23 @@ class SupabaseExamRepository(
             return@channelFlow
         }
 
-        launch(ioDispatcher) {
-            refreshAllExamsForTeacher()
+        val dao = examDaoProvider()
+        if (dao != null) {
+            dao.getAllExamsByTeacher(teacherId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionExams
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList() else list
+                }
+                .collect { send(it) }
         }
-
-        _sessionExams
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList() else list
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override suspend fun addExam(
@@ -397,8 +441,9 @@ class SupabaseExamRepository(
             return@withContext Result.failure(IllegalArgumentException("الدرجة لا يمكن أن تكون أكبر من الدرجة الكاملة"))
         }
 
+        val examId = UUID.randomUUID().toString()
         val dto = SupabaseExamDto(
-            id = UUID.randomUUID().toString(),
+            id = examId,
             teacherId = teacherId,
             studentId = studentId,
             date = date.trim(),
@@ -408,6 +453,31 @@ class SupabaseExamRepository(
             maxScore = maxScore,
             note = note?.trim()?.ifBlank { null }
         )
+        val localExam = dto.toExam(teacherId = teacherId)
+        val examDao = examDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحفظ الامتحان."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "EXAM_INSERT_${teacherId}_${examId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "INSERT",
+            entityType = "EXAM",
+            entityId = examId,
+            payload = Json.encodeToString(dto),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        transactionRunner {
+            examDao.upsertSingleExam(localExam.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        upsertExamInMemory(teacherId, localExam)
+        outboxScheduler()
 
         try {
             val exam = remoteDataSource.insertExam(dto)
@@ -415,13 +485,24 @@ class SupabaseExamRepository(
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ الامتحان."))
             }
-            upsertExamInMemory(teacherId, exam)
-            Result.success(SyncResult(exam, BatchSyncStatus.SAVED_TO_CLOUD))
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    examDao.upsertSingleExam(exam.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                upsertExamInMemory(teacherId, exam)
+                Result.success(SyncResult(exam, BatchSyncStatus.SAVED_TO_CLOUD))
+            } else {
+                Result.success(SyncResult(localExam, BatchSyncStatus.QUEUED_OFFLINE))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseExamRepo", "addExam failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseExamRepo", "addExam remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(SyncResult(localExam, BatchSyncStatus.QUEUED_OFFLINE))
         }
     }
 
@@ -457,19 +538,56 @@ class SupabaseExamRepository(
             note = exam.note?.trim()?.ifBlank { null }
         )
 
+        val localExam = dto.toExam(teacherId = teacherId)
+        val examDao = examDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لتعديل الامتحان."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "EXAM_UPDATE_${teacherId}_${exam.examId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "UPDATE",
+            entityType = "EXAM",
+            entityId = exam.examId,
+            payload = Json.encodeToString(dto),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        transactionRunner {
+            examDao.upsertSingleExam(localExam.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        upsertExamInMemory(teacherId, localExam)
+        outboxScheduler()
+
         try {
             val updated = remoteDataSource.updateExam(teacherId, dto)
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تعديل الامتحان."))
             }
-            upsertExamInMemory(teacherId, updated)
-            Result.success(updated)
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    examDao.upsertSingleExam(updated.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                upsertExamInMemory(teacherId, updated)
+                Result.success(updated)
+            } else {
+                Result.success(localExam)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseExamRepo", "updateExam failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseExamRepo", "updateExam remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(localExam)
         }
     }
 
@@ -477,22 +595,50 @@ class SupabaseExamRepository(
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
 
+        val examDao = examDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحذف الامتحان."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "EXAM_DELETE_${teacherId}_${examId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "DELETE",
+            entityType = "EXAM",
+            entityId = examId,
+            payload = "{}",
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        transactionRunner {
+            examDao.deleteById(teacherId, examId)
+            outboxDao.insertOperation(outboxOp)
+        }
+        val (owner, current) = _sessionExams.value
+        if (owner == teacherId) {
+            _sessionExams.value = teacherId to current.filterNot { it.examId == examId }
+        }
+        outboxScheduler()
+
         try {
             remoteDataSource.deleteExam(teacherId, examId)
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حذف الامتحان."))
             }
-            val (owner, current) = _sessionExams.value
-            if (owner == teacherId) {
-                _sessionExams.value = teacherId to current.filterNot { it.examId == examId }
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox != null && latestOutbox.createdAt == nowMillis) {
+                outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseExamRepo", "deleteExam failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseExamRepo", "deleteExam remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(Unit)
         }
     }
 

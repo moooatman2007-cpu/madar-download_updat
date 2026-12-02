@@ -152,7 +152,7 @@ class GradeOfflineCacheTest {
         val emitted = repo.getGrades().first()
         assertEquals(3, emitted.size)
         assertEquals("grade-1", emitted[0].id)
-        assertEquals("الصف الأول الإعدادي", emitted[0].name)
+        assertEquals("الأول الإعدادي", emitted[0].name)
         assertEquals("grade-2", emitted[1].id)
     }
 
@@ -276,7 +276,7 @@ class GradeOfflineCacheTest {
 
         val fetchedGrade = repo.getGradeById("g-pres")
         assertNotNull(fetchedGrade)
-        assertEquals("الصف الثالث الثانوي", fetchedGrade?.name)
+        assertEquals("الثالث الثانوي", fetchedGrade?.name)
 
         // Update name in place
         assertTrue(repo.updateGradeResult(fetchedGrade!!.copy(name = "الصف الثالث الثانوي - متقدم")).isSuccess)

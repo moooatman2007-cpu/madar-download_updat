@@ -250,6 +250,7 @@ class LessonPaymentTest {
 
         // Optimistically toggle s_1 -> paid
         vm.togglePaymentStatus("s_1")
+        testDispatcher.scheduler.advanceUntilIdle()
         val state2 = vm.uiState.value
         assertEquals(1, state2.paidCount)
         assertEquals(2, state2.unpaidCount)
@@ -259,15 +260,15 @@ class LessonPaymentTest {
 
         // Optimistically toggle s_2 -> paid
         vm.togglePaymentStatus("s_2")
+        testDispatcher.scheduler.advanceUntilIdle()
         val state3 = vm.uiState.value
         assertEquals(2, state3.paidCount)
         assertEquals(1, state3.unpaidCount)
         assertTrue(state3.paymentsMap["s_2"]?.isPaid == true)
 
-        testDispatcher.scheduler.advanceUntilIdle()
-
         // Optimistically toggle s_1 -> unpaid
         vm.togglePaymentStatus("s_1")
+        testDispatcher.scheduler.advanceUntilIdle()
         val state4 = vm.uiState.value
         assertEquals(1, state4.paidCount)
         assertEquals(2, state4.unpaidCount)

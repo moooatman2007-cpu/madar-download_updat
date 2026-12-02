@@ -40,6 +40,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.sync.OutboxSyncScheduler
 import com.example.data.repository.RepositoryProvider
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.StatusScreen
@@ -99,6 +100,7 @@ fun MainAppNavigation(
             val user = try { SupabaseClientProvider.client.auth.currentUserOrNull() } catch (_: Exception) { null }
             if (user != null) {
                 AccountSessionManager.setActiveTeacherId(user.id)
+                OutboxSyncScheduler.reconcilePendingOperations(user.id)
                 try {
                     val teacher = RepositoryProvider.teacherRepository.fetchCurrentTeacher()
                     val status = teacher?.accountStatus ?: "pending"

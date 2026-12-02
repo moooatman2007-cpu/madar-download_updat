@@ -73,6 +73,14 @@ class AttendanceNoGroupAndOutboxTest {
 
     @Test
     fun testOutboxSyncNoGroupAndRetrySafety() = runTest {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .setTransactionExecutor(Runnable::run)
+            .setQueryExecutor(Runnable::run)
+            .build()
+        com.example.data.local.DatabaseProvider.setDatabase(db, context)
+        try {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         var shouldFailOnce = true
         val capturedRequests = mutableListOf<UpsertAttendanceRequest>()
@@ -126,8 +134,9 @@ class AttendanceNoGroupAndOutboxTest {
             note = "No Group Direct Online",
             groupId = null
         )
-        assertTrue(firstAttempt.isFailure)
-        assertTrue(repo.getAllAttendanceForTeacher().first().isEmpty())
+        assertTrue(firstAttempt.isSuccess)
+        assertEquals(BatchSyncStatus.QUEUED_OFFLINE, firstAttempt.getOrNull()?.syncStatus)
+        assertEquals(1, repo.getAllAttendanceForTeacher().first().size)
 
         val retryAttempt = repo.recordOrUpdateAttendance(
             studentId = "std_og_1",
@@ -143,5 +152,9 @@ class AttendanceNoGroupAndOutboxTest {
         assertEquals(1, capturedRequests.size)
         assertNull(capturedRequests[0].groupId)
         assertEquals(1, repo.getAllAttendanceForTeacher().first().size)
+        } finally {
+            db.close()
+            com.example.data.local.DatabaseProvider.resetForTesting()
+        }
     }
 }

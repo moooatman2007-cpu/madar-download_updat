@@ -1,11 +1,16 @@
 package com.example
 
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.example.core.model.BatchSyncStatus
 import com.example.core.model.Student
 import com.example.core.model.SupabaseStudentInsertDto
 import com.example.core.model.UpdateStudentOnlineDto
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.AppDatabase
+import com.example.data.local.DatabaseProvider
 import com.example.data.repository.StudentRemoteDataSource
 import com.example.data.repository.SupabaseStudentRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -31,9 +36,15 @@ class StudentCodeReconciliationTest {
     private val teacherA = "teacher_alpha_test"
     private val teacherB = "teacher_beta_test"
     private var activeTeacherId: String? = teacherA
+    private lateinit var db: AppDatabase
 
     @Before
     fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        DatabaseProvider.setDatabase(db, context)
         activeTeacherId = teacherA
         SupabaseClientProvider.mockTeacherId = teacherA
         AccountSessionManager.setActiveTeacherId(teacherA)
@@ -43,6 +54,8 @@ class StudentCodeReconciliationTest {
     fun tearDown() {
         AccountSessionManager.setActiveTeacherId(null)
         SupabaseClientProvider.mockTeacherId = null
+        db.close()
+        DatabaseProvider.resetForTesting()
     }
 
     @Test
@@ -98,9 +111,9 @@ class StudentCodeReconciliationTest {
         assertNotNull(byCode)
         assertEquals(syncResult.data.studentId, byCode?.studentId)
 
-        // Clearing in-memory session cache leaves no persistent store behind
+        // Clearing in-memory session cache preserves durable Room record for active teacher
         repo.clearCache()
-        assertTrue(repo.getStudents().first().isEmpty())
+        assertEquals(1, repo.getStudents().first().size)
     }
 
     @Test
@@ -164,8 +177,12 @@ class StudentCodeReconciliationTest {
         )
 
         val addResult = repo.addStudent("طارق محمود", "grade_2", "01122334455", true, null)
-        assertTrue(addResult.isFailure)
-        assertTrue(repo.getStudents().first().isEmpty())
+        assertTrue(addResult.isSuccess)
+        val syncResult = addResult.getOrNull()!!
+        assertEquals(BatchSyncStatus.QUEUED_OFFLINE, syncResult.syncStatus)
+        assertFalse(syncResult.data.studentCode.contains("TMP"))
+        assertEquals(1, repo.getStudents().first().size)
+        assertEquals(1, db.outboxDao().getPendingOperationsForTeacher(teacherA).size)
     }
 
     @Test
@@ -258,18 +275,19 @@ class StudentCodeReconciliationTest {
             sessionActiveChecker = { id -> activeTeacherId == id }
         )
 
-        // Attempt 1 fails -> zero local queue or phantom students; Teacher B untouched
+        // Attempt 1 fails network -> queued offline in Room + Outbox; Teacher B untouched
         val attempt1 = repo.addStudent("طالب أ", "g_1", "01011112222", true, null)
-        assertTrue(attempt1.isFailure)
-        assertTrue(repo.getStudents().first().isEmpty())
+        assertTrue(attempt1.isSuccess)
+        assertEquals(BatchSyncStatus.QUEUED_OFFLINE, attempt1.getOrNull()?.syncStatus)
+        assertEquals(1, repo.getStudents().first().size)
         assertEquals(1, remoteStorage.size)
 
         // Attempt 2 succeeds cleanly -> authoritative server code, Teacher B still isolated
         failInsert = false
-        val attempt2 = repo.addStudent("طالب أ", "g_1", "01011112222", true, null)
+        val attempt2 = repo.addStudent("طالب أ 2", "g_1", "01011112223", true, null)
         assertTrue(attempt2.isSuccess)
         assertEquals("ST-00001", attempt2.getOrNull()?.data?.studentCode)
-        assertEquals(listOf("طالب أ"), repo.getStudents().first().map { it.fullName })
+        assertEquals(2, repo.getStudents().first().size)
         assertTrue(repo.updateStudent(remoteStorage["s_b"]!!.copy(fullName = "اختراق")).exceptionOrNull() is SecurityException)
     }
 }

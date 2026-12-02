@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.util.Log
+import androidx.room.withTransaction
 import com.example.core.model.BatchSyncStatus
 import com.example.core.model.Homework
 import com.example.core.model.HomeworkStatus
@@ -8,7 +9,16 @@ import com.example.core.model.SupabaseHomeworkDto
 import com.example.core.model.SyncResult
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.DatabaseProvider
+import com.example.data.local.dao.HomeworkDao
+import com.example.data.local.dao.OutboxDao
+import com.example.data.local.entity.OutboxEntity
+import com.example.data.local.mapper.toDomain
+import com.example.data.local.mapper.toEntity
+import com.example.data.sync.OutboxSyncScheduler
 import com.example.util.DateUtils
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -138,7 +148,31 @@ class SupabaseHomeworkRepository(
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
     },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val homeworkDaoProvider: () -> HomeworkDao? = {
+        try {
+            DatabaseProvider.getDatabase().homeworkDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseHomeworkRepo", "Failed to obtain HomeworkDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val outboxDaoProvider: () -> OutboxDao? = {
+        try {
+            DatabaseProvider.getDatabase().outboxDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseHomeworkRepo", "Failed to obtain OutboxDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val transactionRunner: suspend (suspend () -> Unit) -> Unit = { block ->
+        DatabaseProvider.getDatabase().withTransaction { block() }
+    },
+    private val outboxScheduler: () -> Unit = {
+        try { OutboxSyncScheduler.scheduleSync() } catch (e: Exception) {
+            Log.w("SupabaseHomeworkRepo", "OutboxSyncScheduler.scheduleSync failed: ${e.javaClass.simpleName}")
+        }
+    }
 ) : HomeworkRepository {
 
     private val _sessionHomework = MutableStateFlow<Pair<String?, List<Homework>>>(null to emptyList())
@@ -181,28 +215,24 @@ class SupabaseHomeworkRepository(
             return@channelFlow
         }
 
-        launch(ioDispatcher) {
-            try {
-                val list = remoteDataSource.fetchHomeworkForStudent(teacherId, studentId)
-                if (!isStillAuthorized(teacherId)) {
-                    clearCache()
-                    return@launch
+        val dao = homeworkDaoProvider()
+        if (dao != null) {
+            dao.getHomeworkByStudent(teacherId, studentId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
                 }
-                replaceScopedHomeworkInMemory(teacherId, list) { it.studentId == studentId }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("SupabaseHomeworkRepo", "getHomeworkForStudent failed: ${e.message}", e)
-            }
+                .collect { send(it) }
+        } else {
+            _sessionHomework
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list.filter { it.studentId == studentId }.sortedByDescending { it.date }
+                }
+                .collect { send(it) }
         }
-
-        _sessionHomework
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList()
-                else list.filter { it.studentId == studentId }.sortedByDescending { it.date }
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override fun getHomeworkForStudentByMonth(
@@ -319,8 +349,9 @@ class SupabaseHomeworkRepository(
             return@withContext Result.failure(IllegalArgumentException("عنوان الواجب مطلوب"))
         }
 
+        val homeworkId = UUID.randomUUID().toString()
         val dto = SupabaseHomeworkDto(
-            id = UUID.randomUUID().toString(),
+            id = homeworkId,
             teacherId = teacherId,
             studentId = studentId,
             homeworkDate = date.trim(),
@@ -328,6 +359,31 @@ class SupabaseHomeworkRepository(
             status = status.toSupabaseStatus(),
             description = note?.trim() ?: ""
         )
+        val localHomework = dto.toHomework(teacherId = teacherId)
+        val homeworkDao = homeworkDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحفظ الواجب."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "HOMEWORK_INSERT_${teacherId}_${homeworkId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "INSERT",
+            entityType = "HOMEWORK",
+            entityId = homeworkId,
+            payload = Json.encodeToString(dto),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        transactionRunner {
+            homeworkDao.upsertSingleHomework(localHomework.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        upsertHomeworkInMemory(teacherId, localHomework)
+        outboxScheduler()
 
         try {
             val homework = remoteDataSource.insertHomework(dto)
@@ -335,13 +391,24 @@ class SupabaseHomeworkRepository(
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ الواجب."))
             }
-            upsertHomeworkInMemory(teacherId, homework)
-            Result.success(SyncResult(homework, BatchSyncStatus.SAVED_TO_CLOUD))
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    homeworkDao.upsertSingleHomework(homework.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                upsertHomeworkInMemory(teacherId, homework)
+                Result.success(SyncResult(homework, BatchSyncStatus.SAVED_TO_CLOUD))
+            } else {
+                Result.success(SyncResult(localHomework, BatchSyncStatus.QUEUED_OFFLINE))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseHomeworkRepo", "addHomework failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseHomeworkRepo", "addHomework remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(SyncResult(localHomework, BatchSyncStatus.QUEUED_OFFLINE))
         }
     }
 
@@ -366,19 +433,56 @@ class SupabaseHomeworkRepository(
             description = homework.note?.trim() ?: ""
         )
 
+        val localHomework = dto.toHomework(teacherId = teacherId)
+        val homeworkDao = homeworkDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لتعديل الواجب."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "HOMEWORK_UPDATE_${teacherId}_${homework.homeworkId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "UPDATE",
+            entityType = "HOMEWORK",
+            entityId = homework.homeworkId,
+            payload = Json.encodeToString(dto),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        transactionRunner {
+            homeworkDao.upsertSingleHomework(localHomework.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        upsertHomeworkInMemory(teacherId, localHomework)
+        outboxScheduler()
+
         try {
             val result = remoteDataSource.updateHomework(teacherId, dto)
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تعديل الواجب."))
             }
-            upsertHomeworkInMemory(teacherId, result)
-            Result.success(result)
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    homeworkDao.upsertSingleHomework(result.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                upsertHomeworkInMemory(teacherId, result)
+                Result.success(result)
+            } else {
+                Result.success(localHomework)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseHomeworkRepo", "updateHomework failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseHomeworkRepo", "updateHomework remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(localHomework)
         }
     }
 

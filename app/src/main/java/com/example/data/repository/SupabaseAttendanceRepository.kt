@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.util.Log
+import androidx.room.withTransaction
 import com.example.core.model.Attendance
 import com.example.core.model.AttendanceStatus
 import com.example.core.model.AttendanceSummary
@@ -12,7 +13,17 @@ import com.example.core.model.SyncResult
 import com.example.core.model.UpsertAttendanceRequest
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.DatabaseProvider
+import com.example.data.local.dao.AttendanceDao
+import com.example.data.local.dao.OutboxDao
+import com.example.data.local.dao.StudentDao
+import com.example.data.local.entity.OutboxEntity
+import com.example.data.local.mapper.toDomain
+import com.example.data.local.mapper.toEntity
+import com.example.data.sync.OutboxSyncScheduler
 import com.example.util.DateUtils
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -215,7 +226,39 @@ class SupabaseAttendanceRepository(
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
     },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val attendanceDaoProvider: () -> AttendanceDao? = {
+        try {
+            DatabaseProvider.getDatabase().attendanceDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseAttendanceRepo", "Failed to obtain AttendanceDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val studentDaoProvider: () -> StudentDao? = {
+        try {
+            DatabaseProvider.getDatabase().studentDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseAttendanceRepo", "Failed to obtain StudentDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val outboxDaoProvider: () -> OutboxDao? = {
+        try {
+            DatabaseProvider.getDatabase().outboxDao()
+        } catch (e: Exception) {
+            Log.e("SupabaseAttendanceRepo", "Failed to obtain OutboxDao: ${e.javaClass.simpleName}", e)
+            null
+        }
+    },
+    private val transactionRunner: suspend (suspend () -> Unit) -> Unit = { block ->
+        DatabaseProvider.getDatabase().withTransaction { block() }
+    },
+    private val outboxScheduler: () -> Unit = {
+        try { OutboxSyncScheduler.scheduleSync() } catch (e: Exception) {
+            Log.w("SupabaseAttendanceRepo", "OutboxSyncScheduler.scheduleSync failed: ${e.javaClass.simpleName}")
+        }
+    }
 ) : AttendanceRepository {
 
     // Session-only in-memory state scoped strictly to active teacherId (never persisted to Room/SQLite).
@@ -231,6 +274,15 @@ class SupabaseAttendanceRepository(
 
     fun clearCache() {
         _sessionAttendance.value = null to emptyList()
+    }
+
+    private suspend fun pendingAttendanceKeys(teacherId: String): Set<String> {
+        return outboxDaoProvider()
+            ?.getUnsyncedOperationsForTeacher(teacherId)
+            ?.filter { it.entityType.equals("ATTENDANCE", ignoreCase = true) }
+            ?.map { it.entityId }
+            ?.toSet()
+            ?: emptySet()
     }
 
     private fun replaceScopedAttendanceInMemory(
@@ -265,28 +317,24 @@ class SupabaseAttendanceRepository(
             return@channelFlow
         }
 
-        launch(ioDispatcher) {
-            try {
-                val list = remoteDataSource.fetchAttendanceForStudent(teacherId, studentId)
-                if (!isStillAuthorized(teacherId)) {
-                    clearCache()
-                    return@launch
+        val dao = attendanceDaoProvider()
+        if (dao != null) {
+            dao.getAttendanceByStudent(teacherId, studentId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
                 }
-                replaceScopedAttendanceInMemory(teacherId, list) { it.studentId == studentId }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e("SupabaseAttendanceRepo", "getAttendanceForStudent failed: ${e.message}", e)
-            }
+                .collect { send(it) }
+        } else {
+            _sessionAttendance
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list.filter { it.studentId == studentId }.sortedByDescending { it.date }
+                }
+                .collect { send(it) }
         }
-
-        _sessionAttendance
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList()
-                else list.filter { it.studentId == studentId }.sortedByDescending { it.date }
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override fun getAttendanceForStudentByMonth(
@@ -305,19 +353,26 @@ class SupabaseAttendanceRepository(
         val startDate = dateRange.startDate
         val endDate = dateRange.endDate
 
-        launch(ioDispatcher) {
-            fetchAttendanceForStudentByMonthResult(studentId, year, month)
+        val dao = attendanceDaoProvider()
+        if (dao != null) {
+            dao.getAttendanceByStudentAndRange(teacherId, studentId, startDate, endDate)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionAttendance
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list.filter {
+                        it.studentId == studentId && it.date in startDate..endDate
+                    }.sortedByDescending { it.date }
+                }
+                .collect { send(it) }
         }
-
-        _sessionAttendance
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList()
-                else list.filter {
-                    it.studentId == studentId && it.date in startDate..endDate
-                }.sortedByDescending { it.date }
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override suspend fun fetchAttendanceForStudentByMonthResult(
@@ -343,15 +398,29 @@ class SupabaseAttendanceRepository(
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب الحضور."))
             }
-            replaceScopedAttendanceInMemory(teacherId, list) {
-                it.studentId == studentId && it.date in startDate..endDate
+            val pendingKeys = pendingAttendanceKeys(teacherId)
+            val safeRemote = list.filterNot { "${it.studentId}_${it.date}" in pendingKeys || it.attendanceId in pendingKeys }
+            val dao = attendanceDaoProvider()
+            if (dao != null && safeRemote.isNotEmpty()) {
+                transactionRunner {
+                    safeRemote.forEach { dao.reconcileAttendance(teacherId, it.toEntity()) }
+                }
+            }
+            replaceScopedAttendanceInMemory(teacherId, safeRemote) {
+                it.studentId == studentId && it.date in startDate..endDate &&
+                    "${it.studentId}_${it.date}" !in pendingKeys && it.attendanceId !in pendingKeys
             }
             Result.success(list)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseAttendanceRepo", "fetchAttendanceForStudentByMonthResult failed: ${e.message}", e)
-            Result.failure(e)
+            val cached = attendanceDaoProvider()
+                ?.getAttendanceByStudentSync(teacherId, studentId)
+                ?.map { it.toDomain() }
+                ?.filter { it.date in startDate..endDate }
+                ?: emptyList()
+            if (cached.isNotEmpty()) Result.success(cached) else Result.failure(e)
         }
     }
 
@@ -402,7 +471,15 @@ class SupabaseAttendanceRepository(
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseAttendanceRepo", "fetchTodayAttendanceCountResult failed: ${e.message}", e)
-            Result.failure(e)
+            val todayStr = SimpleDateFormat("yyyy-MM-dd", Locale.ENGLISH).format(Date())
+            val localList = attendanceDaoProvider()?.getAttendanceByDateAndGroupSync(teacherId, todayStr, null)
+            if (localList != null) {
+                val present = localList.count { it.status == AttendanceStatus.PRESENT.name }
+                val absent = localList.count { it.status == AttendanceStatus.ABSENT.name }
+                Result.success(Pair(present, absent))
+            } else {
+                Result.failure(e)
+            }
         }
     }
 
@@ -418,6 +495,14 @@ class SupabaseAttendanceRepository(
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تحديث الحضور."))
+            }
+            val pendingKeys = pendingAttendanceKeys(teacherId)
+            val safeRemote = list.filterNot { "${it.studentId}_${it.date}" in pendingKeys || it.attendanceId in pendingKeys }
+            val dao = attendanceDaoProvider()
+            if (dao != null && safeRemote.isNotEmpty()) {
+                transactionRunner {
+                    safeRemote.forEach { dao.reconcileAttendance(teacherId, it.toEntity()) }
+                }
             }
             _sessionAttendance.value = teacherId to list.sortedByDescending { it.date }
             Result.success(list)
@@ -437,16 +522,23 @@ class SupabaseAttendanceRepository(
             return@channelFlow
         }
 
-        launch(ioDispatcher) {
-            refreshAllAttendanceForTeacher()
+        val dao = attendanceDaoProvider()
+        if (dao != null) {
+            dao.getAllAttendanceByTeacher(teacherId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionAttendance
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList() else list
+                }
+                .collect { send(it) }
         }
-
-        _sessionAttendance
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList() else list
-            }
-            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override suspend fun recordOrUpdateAttendance(
@@ -459,8 +551,14 @@ class SupabaseAttendanceRepository(
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
 
-        try {
-            val effectiveGroupId = groupId ?: try {
+        val attendanceDao = attendanceDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحفظ الحضور."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val effectiveGroupId = groupId
+            ?: studentDaoProvider()?.getStudentByIdSync(teacherId, studentId)?.groupId
+            ?: try {
                 remoteDataSource.fetchStudentGroupId(teacherId, studentId)
             } catch (e: CancellationException) {
                 throw e
@@ -468,29 +566,72 @@ class SupabaseAttendanceRepository(
                 null
             }
 
-            val upsertDto = UpsertAttendanceRequest(
-                teacherId = teacherId,
-                studentId = studentId,
-                groupId = effectiveGroupId,
-                date = date,
-                status = status.name,
-                note = note?.ifBlank { null }
-            )
+        val cleanNote = note?.ifBlank { null }
+        val existingLocal = attendanceDao.getAttendanceByDateSync(teacherId, studentId, date)
+        val attendanceId = existingLocal?.attendanceId ?: "${studentId}_${date}"
+        val nowMillis = System.currentTimeMillis()
+        val localAttendance = Attendance(
+            attendanceId = attendanceId,
+            studentId = studentId,
+            teacherId = teacherId,
+            groupId = effectiveGroupId,
+            date = date,
+            status = status,
+            note = cleanNote,
+            createdAt = existingLocal?.createdAt ?: nowMillis,
+            updatedAt = nowMillis
+        )
+        val upsertDto = UpsertAttendanceRequest(
+            teacherId = teacherId,
+            studentId = studentId,
+            groupId = effectiveGroupId,
+            date = date,
+            status = status.name,
+            note = cleanNote
+        )
+        val outboxId = "ATTENDANCE_UPSERT_${teacherId}_${studentId}_${date}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "UPSERT",
+            entityType = "ATTENDANCE",
+            entityId = "${studentId}_${date}",
+            payload = Json.encodeToString(upsertDto),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
 
+        transactionRunner {
+            attendanceDao.reconcileAttendance(teacherId, localAttendance.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        upsertAttendanceInMemory(teacherId, listOf(localAttendance))
+        outboxScheduler()
+
+        try {
             val savedAttendance = remoteDataSource.upsertAttendance(upsertDto)
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ الحضور."))
             }
-
-            // Update in-memory session state ONLY after server confirmation
-            upsertAttendanceInMemory(teacherId, listOf(savedAttendance))
-            Result.success(SyncResult(savedAttendance, BatchSyncStatus.SAVED_TO_CLOUD))
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    attendanceDao.reconcileAttendance(teacherId, savedAttendance.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                upsertAttendanceInMemory(teacherId, listOf(savedAttendance))
+                Result.success(SyncResult(savedAttendance, BatchSyncStatus.SAVED_TO_CLOUD))
+            } else {
+                Result.success(SyncResult(localAttendance, BatchSyncStatus.QUEUED_OFFLINE))
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseAttendanceRepo", "recordOrUpdateAttendance failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseAttendanceRepo", "recordOrUpdateAttendance remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(SyncResult(localAttendance, BatchSyncStatus.QUEUED_OFFLINE))
         }
     }
 
@@ -508,20 +649,77 @@ class SupabaseAttendanceRepository(
             )
         }
 
-        try {
-            val distinctRecords = records.distinctBy { it.studentId }
-            val upsertRequests = distinctRecords.map { item ->
-                UpsertAttendanceRequest(
-                    teacherId = teacherId,
-                    studentId = item.studentId,
-                    groupId = groupId,
-                    date = date,
-                    status = item.status,
-                    note = item.note?.ifBlank { null }
-                )
-            }
+        val attendanceDao = attendanceDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحفظ الحضور."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
 
-            // Direct Postgrest Bulk Upsert on 'attendance' table preserving group_id
+        val distinctRecords = records.distinctBy { it.studentId }
+        val nowMillis = System.currentTimeMillis()
+        val localItems = mutableListOf<Attendance>()
+        val upsertRequests = mutableListOf<UpsertAttendanceRequest>()
+        val outboxOps = mutableListOf<OutboxEntity>()
+
+        for (item in distinctRecords) {
+            val cleanNote = item.note?.ifBlank { null }
+            val existingLocal = attendanceDao.getAttendanceByDateSync(teacherId, item.studentId, date)
+            val attendanceId = existingLocal?.attendanceId ?: "${item.studentId}_${date}"
+            val localAtt = Attendance(
+                attendanceId = attendanceId,
+                studentId = item.studentId,
+                teacherId = teacherId,
+                groupId = groupId,
+                date = date,
+                status = AttendanceStatus.fromString(item.status),
+                note = cleanNote,
+                createdAt = existingLocal?.createdAt ?: nowMillis,
+                updatedAt = nowMillis
+            )
+            val req = UpsertAttendanceRequest(
+                teacherId = teacherId,
+                studentId = item.studentId,
+                groupId = groupId,
+                date = date,
+                status = item.status,
+                note = cleanNote
+            )
+            val outboxId = "ATTENDANCE_UPSERT_${teacherId}_${item.studentId}_${date}"
+            val op = OutboxEntity(
+                id = outboxId,
+                operationType = "UPSERT",
+                entityType = "ATTENDANCE",
+                entityId = "${item.studentId}_${date}",
+                payload = Json.encodeToString(req),
+                createdAt = nowMillis,
+                status = "PENDING",
+                teacherId = teacherId
+            )
+            localItems.add(localAtt)
+            upsertRequests.add(req)
+            outboxOps.add(op)
+        }
+
+        transactionRunner {
+            localItems.forEach { attendanceDao.reconcileAttendance(teacherId, it.toEntity()) }
+            outboxDao.insertOperations(outboxOps)
+        }
+        upsertAttendanceInMemory(teacherId, localItems)
+        outboxScheduler()
+
+        var presentCount = 0
+        var absentCount = 0
+        var lateCount = 0
+        var excusedCount = 0
+        for (record in distinctRecords) {
+            when (AttendanceStatus.fromString(record.status)) {
+                AttendanceStatus.PRESENT -> presentCount++
+                AttendanceStatus.ABSENT -> absentCount++
+                AttendanceStatus.LATE -> lateCount++
+                AttendanceStatus.EXCUSED -> excusedCount++
+            }
+        }
+
+        try {
             val insertedList = remoteDataSource.upsertBatchAttendance(upsertRequests)
 
             if (!isStillAuthorized(teacherId)) {
@@ -529,21 +727,16 @@ class SupabaseAttendanceRepository(
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ الحضور."))
             }
 
-            // Update in-memory session state ONLY after server confirmation
-            upsertAttendanceInMemory(teacherId, insertedList)
-
-            var presentCount = 0
-            var absentCount = 0
-            var lateCount = 0
-            var excusedCount = 0
-            for (record in distinctRecords) {
-                when (AttendanceStatus.fromString(record.status)) {
-                    AttendanceStatus.PRESENT -> presentCount++
-                    AttendanceStatus.ABSENT -> absentCount++
-                    AttendanceStatus.LATE -> lateCount++
-                    AttendanceStatus.EXCUSED -> excusedCount++
+            transactionRunner {
+                insertedList.forEach { attendanceDao.reconcileAttendance(teacherId, it.toEntity()) }
+                for (op in outboxOps) {
+                    val latest = outboxDao.getOperationById(op.id)
+                    if (latest != null && latest.createdAt == nowMillis) {
+                        outboxDao.updateOperation(latest.copy(status = "SYNCED", lastError = null))
+                    }
                 }
             }
+            upsertAttendanceInMemory(teacherId, insertedList)
 
             Result.success(
                 BatchAttendanceResult(
@@ -559,8 +752,18 @@ class SupabaseAttendanceRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseAttendanceRepo", "recordBatchAttendance failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseAttendanceRepo", "recordBatchAttendance remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(
+                BatchAttendanceResult(
+                    total = distinctRecords.size,
+                    presentCount = presentCount,
+                    absentCount = absentCount,
+                    lateCount = lateCount,
+                    excusedCount = excusedCount,
+                    date = date,
+                    syncStatus = BatchSyncStatus.QUEUED_OFFLINE
+                )
+            )
         }
     }
 
@@ -568,9 +771,47 @@ class SupabaseAttendanceRepository(
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
 
+        val attendanceDao = attendanceDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحذف الحضور."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "ATTENDANCE_DELETE_${teacherId}_${attendanceId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "DELETE",
+            entityType = "ATTENDANCE",
+            entityId = attendanceId,
+            payload = "{}",
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        val parts = attendanceId.split("_")
+        val isComposite = parts.size >= 2 && parts[1].matches(Regex("\\d{4}-\\d{2}-\\d{2}"))
+
+        transactionRunner {
+            attendanceDao.deleteAttendanceById(teacherId, attendanceId)
+            if (isComposite) {
+                val byDate = attendanceDao.getAttendanceByDateSync(teacherId, parts[0], parts[1])
+                if (byDate != null) {
+                    attendanceDao.deleteAttendanceById(teacherId, byDate.attendanceId)
+                }
+            }
+            outboxDao.insertOperation(outboxOp)
+        }
+        val (owner, current) = _sessionAttendance.value
+        if (owner == teacherId) {
+            _sessionAttendance.value = teacherId to current.filterNot {
+                it.attendanceId == attendanceId || "${it.studentId}_${it.date}" == attendanceId
+            }
+        }
+        outboxScheduler()
+
         try {
-            val parts = attendanceId.split("_")
-            if (parts.size >= 2 && parts[1].matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) {
+            if (isComposite) {
                 remoteDataSource.deleteAttendanceByStudentAndDate(teacherId, parts[0], parts[1])
             } else {
                 remoteDataSource.deleteAttendanceById(teacherId, attendanceId)
@@ -581,23 +822,23 @@ class SupabaseAttendanceRepository(
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حذف الحضور."))
             }
 
-            val (owner, current) = _sessionAttendance.value
-            if (owner == teacherId) {
-                _sessionAttendance.value = teacherId to current.filterNot {
-                    it.attendanceId == attendanceId || "${it.studentId}_${it.date}" == attendanceId
-                }
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox != null && latestOutbox.createdAt == nowMillis) {
+                outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseAttendanceRepo", "deleteAttendance failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseAttendanceRepo", "deleteAttendance remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(Unit)
         }
     }
 
     override suspend fun getAttendanceByDate(studentId: String, date: String): Attendance? = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId() ?: return@withContext null
+        val local = attendanceDaoProvider()?.getAttendanceByDateSync(teacherId, studentId, date)?.toDomain()
+        if (local != null) return@withContext local
         try {
             val attendance = remoteDataSource.fetchAttendanceByDate(teacherId, studentId, date)
             if (!isStillAuthorized(teacherId)) {
@@ -605,6 +846,7 @@ class SupabaseAttendanceRepository(
                 return@withContext null
             }
             if (attendance != null) {
+                attendanceDaoProvider()?.reconcileAttendance(teacherId, attendance.toEntity())
                 upsertAttendanceInMemory(teacherId, listOf(attendance))
             }
             attendance
@@ -634,15 +876,28 @@ class SupabaseAttendanceRepository(
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب حضور اليوم."))
             }
 
-            replaceScopedAttendanceInMemory(teacherId, list) { record ->
-                record.date == date && (groupId == null || record.groupId == groupId || record.groupId == null)
+            val pendingKeys = pendingAttendanceKeys(teacherId)
+            val safeRemote = list.filterNot { "${it.studentId}_${it.date}" in pendingKeys || it.attendanceId in pendingKeys }
+            val dao = attendanceDaoProvider()
+            if (dao != null && safeRemote.isNotEmpty()) {
+                transactionRunner {
+                    safeRemote.forEach { dao.reconcileAttendance(teacherId, it.toEntity()) }
+                }
+            }
+            replaceScopedAttendanceInMemory(teacherId, safeRemote) { record ->
+                record.date == date && (groupId == null || record.groupId == groupId || record.groupId == null) &&
+                    "${record.studentId}_${record.date}" !in pendingKeys && record.attendanceId !in pendingKeys
             }
             Result.success(list)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseAttendanceRepo", "fetchAttendanceForDateAndGroupResult failed: ${e.message}", e)
-            Result.failure(e)
+            val cached = attendanceDaoProvider()
+                ?.getAttendanceByDateAndGroupSync(teacherId, date, groupId)
+                ?.map { it.toDomain() }
+                ?: emptyList()
+            if (cached.isNotEmpty()) Result.success(cached) else Result.failure(e)
         }
     }
 

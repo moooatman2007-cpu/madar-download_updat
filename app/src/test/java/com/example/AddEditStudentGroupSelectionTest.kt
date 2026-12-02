@@ -418,6 +418,11 @@ class AddEditStudentGroupSelectionTest {
 
     @Test
     fun `12 online group assignment updates server directly without local cache`() = runBlocking {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        com.example.data.local.DatabaseProvider.setDatabase(db, context)
         SupabaseClientProvider.mockTeacherId = "teacher_1"
         AccountSessionManager.setActiveTeacherId("teacher_1")
 
@@ -470,6 +475,8 @@ class AddEditStudentGroupSelectionTest {
         } finally {
             AccountSessionManager.setActiveTeacherId(null)
             SupabaseClientProvider.mockTeacherId = null
+            db.close()
+            com.example.data.local.DatabaseProvider.resetForTesting()
         }
     }
 

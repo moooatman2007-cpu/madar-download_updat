@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.util.Log
+import androidx.room.withTransaction
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
 import com.example.core.model.Student
@@ -8,11 +9,23 @@ import com.example.core.model.SupabaseGroupDayDto
 import com.example.core.model.SupabaseGroupDto
 import com.example.core.model.UpdateGroupActiveDto
 import com.example.core.model.UpdateStudentGroupDto
+import com.example.core.model.UpdateStudentRequest
 import com.example.core.model.toDomain
 import com.example.core.model.toSupabaseDto
 import com.example.core.model.toUpdateOnlineDto
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.DatabaseProvider
+import com.example.data.local.dao.GroupDao
+import com.example.data.local.dao.GroupDayDao
+import com.example.data.local.dao.OutboxDao
+import com.example.data.local.dao.StudentDao
+import com.example.data.local.entity.OutboxEntity
+import com.example.data.local.mapper.toDomain
+import com.example.data.local.mapper.toEntity
+import com.example.data.sync.OutboxSyncScheduler
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -22,6 +35,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -187,7 +202,35 @@ class SupabaseGroupRepository(
         AccountSessionManager.isSessionActive(teacherId)
     },
     private val onStudentUpdated: ((Student) -> Unit)? = null,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val groupDaoProvider: () -> GroupDao? = {
+        try { DatabaseProvider.getDatabase().groupDao() } catch (e: Exception) {
+            Log.e("SupabaseGroupRepo", "Failed to obtain GroupDao: ${e.javaClass.simpleName}", e); null
+        }
+    },
+    private val groupDayDaoProvider: () -> GroupDayDao? = {
+        try { DatabaseProvider.getDatabase().groupDayDao() } catch (e: Exception) {
+            Log.e("SupabaseGroupRepo", "Failed to obtain GroupDayDao: ${e.javaClass.simpleName}", e); null
+        }
+    },
+    private val studentDaoProvider: () -> StudentDao? = {
+        try { DatabaseProvider.getDatabase().studentDao() } catch (e: Exception) {
+            Log.e("SupabaseGroupRepo", "Failed to obtain StudentDao: ${e.javaClass.simpleName}", e); null
+        }
+    },
+    private val outboxDaoProvider: () -> OutboxDao? = {
+        try { DatabaseProvider.getDatabase().outboxDao() } catch (e: Exception) {
+            Log.e("SupabaseGroupRepo", "Failed to obtain OutboxDao: ${e.javaClass.simpleName}", e); null
+        }
+    },
+    private val transactionRunner: suspend (suspend () -> Unit) -> Unit = { block ->
+        DatabaseProvider.getDatabase().withTransaction { block() }
+    },
+    private val outboxScheduler: () -> Unit = {
+        try { OutboxSyncScheduler.scheduleSync() } catch (e: Exception) {
+            Log.w("SupabaseGroupRepo", "OutboxSyncScheduler.scheduleSync failed: ${e.javaClass.simpleName}")
+        }
+    }
 ) : GroupRepository {
 
     // Session-scoped in-memory state only (never persisted to Room/SQLite).
@@ -206,11 +249,31 @@ class SupabaseGroupRepository(
         _sessionGroupDays.value = null to emptyList()
     }
 
-    override fun observeGroups(teacherId: String): Flow<List<Group>> =
-        _sessionGroups.map { (ownerId, list) ->
-            val validId = resolveAuthorizedTeacherId(teacherId)
-            if (validId == null || ownerId != validId) emptyList() else list.filter { it.teacherId == validId }
+    override fun observeGroups(teacherId: String): Flow<List<Group>> = channelFlow {
+        val validId = resolveAuthorizedTeacherId(teacherId)
+        if (validId == null) {
+            clearCache()
+            send(emptyList())
+            return@channelFlow
         }
+        val dao = groupDaoProvider()
+        if (dao != null) {
+            dao.observeGroupsByTeacher(validId)
+                .map { entities ->
+                    val current = resolveAuthorizedTeacherId(teacherId)
+                    if (current == null || current != validId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionGroups
+                .map { (ownerId, list) ->
+                    val current = resolveAuthorizedTeacherId(teacherId)
+                    if (current == null || ownerId != current) emptyList() else list.filter { it.teacherId == current }
+                }
+                .collect { send(it) }
+        }
+    }.flowOn(ioDispatcher)
 
     override fun observeActiveGroups(teacherId: String): Flow<List<Group>> =
         observeGroups(teacherId).map { list -> list.filter { it.active } }
@@ -264,6 +327,30 @@ class SupabaseGroupRepository(
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تحديث المجموعات."))
             }
 
+            val pendingOps = outboxDaoProvider()?.getUnsyncedOperationsForTeacher(validTeacherId) ?: emptyList()
+            val pendingGroupIds = pendingOps
+                .filter { it.entityType.equals("GROUP", ignoreCase = true) }
+                .map { it.entityId }.toSet()
+            val pendingGroupDayGroupIds = pendingOps
+                .filter { it.entityType.equals("GROUP_DAYS", ignoreCase = true) }
+                .map { it.entityId }.toSet()
+
+            val safeGroups = remoteGroups.filterNot { it.id in pendingGroupIds }
+            val safeGroupDays = remoteGroupDays.filterNot { it.groupId in pendingGroupDayGroupIds }
+
+            val groupDao = groupDaoProvider()
+            val groupDayDao = groupDayDaoProvider()
+            if (groupDao != null && groupDayDao != null) {
+                transactionRunner {
+                    safeGroups.forEach { groupDao.insertGroup(it.toEntity()) }
+                    val groupIdsToUpdate = safeGroupDays.map { it.groupId }.distinct()
+                    groupIdsToUpdate.forEach { groupDayDao.deleteGroupDays(it) }
+                    if (safeGroupDays.isNotEmpty()) {
+                        groupDayDao.insertGroupDays(safeGroupDays.map { it.toEntity() })
+                    }
+                }
+            }
+
             _sessionGroups.value = validTeacherId to remoteGroups
             _sessionGroupDays.value = validTeacherId to remoteGroupDays
             Result.success(Unit)
@@ -282,19 +369,55 @@ class SupabaseGroupRepository(
         val validTeacherId = resolveAuthorizedTeacherId(group.teacherId)
             ?: return@withContext Result.failure(SecurityException("غير مصرح بإنشاء مجموعة لهذا الحساب."))
 
+        val groupDao = groupDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحفظ المجموعة."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "GROUP_INSERT_${validTeacherId}_${group.id}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "INSERT",
+            entityType = "GROUP",
+            entityId = group.id,
+            payload = Json.encodeToString(group.toSupabaseDto()),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = validTeacherId
+        )
+
+        transactionRunner {
+            groupDao.insertGroup(group.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        upsertGroupInMemory(validTeacherId, group)
+        outboxScheduler()
+
         try {
             val created = remoteDataSource.createGroup(group)
             if (!sessionActiveChecker(validTeacherId) || teacherIdProvider() != validTeacherId) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء إنشاء المجموعة."))
             }
-            upsertGroupInMemory(validTeacherId, created)
-            Result.success(created)
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    groupDao.insertGroup(created.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                upsertGroupInMemory(validTeacherId, created)
+                Result.success(created)
+            } else {
+                Result.success(group)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseGroupRepo", "Online createGroup failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseGroupRepo", "createGroup remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(group)
         }
     }
 
@@ -302,19 +425,55 @@ class SupabaseGroupRepository(
         val validTeacherId = resolveAuthorizedTeacherId(group.teacherId)
             ?: return@withContext Result.failure(SecurityException("غير مصرح بتعديل هذه المجموعة."))
 
+        val groupDao = groupDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لتحديث المجموعة."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "GROUP_UPDATE_${validTeacherId}_${group.id}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "UPDATE",
+            entityType = "GROUP",
+            entityId = group.id,
+            payload = Json.encodeToString(group.toSupabaseDto()),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = validTeacherId
+        )
+
+        transactionRunner {
+            groupDao.insertGroup(group.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        upsertGroupInMemory(validTeacherId, group)
+        outboxScheduler()
+
         try {
             val updated = remoteDataSource.updateGroup(group)
             if (!sessionActiveChecker(validTeacherId) || teacherIdProvider() != validTeacherId) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تحديث المجموعة."))
             }
-            upsertGroupInMemory(validTeacherId, updated)
-            Result.success(updated)
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    groupDao.insertGroup(updated.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                upsertGroupInMemory(validTeacherId, updated)
+                Result.success(updated)
+            } else {
+                Result.success(group)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseGroupRepo", "Online updateGroup failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseGroupRepo", "updateGroup remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(group)
         }
     }
 
@@ -414,45 +573,111 @@ class SupabaseGroupRepository(
         val validTeacherId = resolveAuthorizedTeacherId(teacherId)
             ?: return@withContext Result.failure(SecurityException("غير مصرح بتحديث مجموعة الطالب."))
 
-        try {
-            val student = remoteDataSource.fetchStudentById(validTeacherId, studentId)
-                ?: return@withContext Result.failure(NoSuchElementException("لم يتم العثور على الطالب."))
+        val studentDao = studentDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لتعيين المجموعة."))
+        val groupDao = groupDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة بيانات المجموعات."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
 
-            if (groupId != null) {
-                val group = remoteDataSource.fetchGroupById(validTeacherId, groupId)
-                    ?: return@withContext Result.failure(NoSuchElementException("المجموعة غير موجودة."))
-                if (group.teacherId != validTeacherId) {
-                    return@withContext Result.failure(SecurityException("غير مصرح بتعيين الطالب لهذه المجموعة."))
-                }
-                if (group.gradeId != student.gradeId) {
-                    return@withContext Result.failure(IllegalArgumentException("المجموعة غير متوافقة مع الصف الدراسي للطالب."))
-                }
+        val localStudent = studentDao.getStudentByIdSync(validTeacherId, studentId)?.toDomain()
+            ?: try { remoteDataSource.fetchStudentById(validTeacherId, studentId) } catch (_: Exception) { null }
+            ?: return@withContext Result.failure(NoSuchElementException("لم يتم العثور على الطالب."))
+
+        if (groupId != null) {
+            val localGroup = groupDao.getGroupById(validTeacherId, groupId)?.toDomain()
+                ?: try { remoteDataSource.fetchGroupById(validTeacherId, groupId) } catch (_: Exception) { null }
+                ?: return@withContext Result.failure(NoSuchElementException("المجموعة غير موجودة."))
+            if (localGroup.teacherId != validTeacherId) {
+                return@withContext Result.failure(SecurityException("غير مصرح بتعيين الطالب لهذه المجموعة."))
             }
+            if (localGroup.gradeId != localStudent.gradeId) {
+                return@withContext Result.failure(IllegalArgumentException("المجموعة غير متوافقة مع الصف الدراسي للطالب."))
+            }
+        }
 
+        val updatedLocalStudent = localStudent.copy(groupId = groupId)
+        val outboxReq = UpdateStudentRequest(
+            gradeId = updatedLocalStudent.gradeId,
+            fullName = updatedLocalStudent.fullName,
+            parentPhone = updatedLocalStudent.parentPhone,
+            hasWhatsApp = updatedLocalStudent.hasWhatsApp,
+            alternativePhone = updatedLocalStudent.alternativePhone,
+            groupId = groupId
+        )
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "STUDENT_UPDATE_${validTeacherId}_${studentId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "UPDATE",
+            entityType = "STUDENT",
+            entityId = studentId,
+            payload = Json.encodeToString(outboxReq),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = validTeacherId
+        )
+
+        transactionRunner {
+            studentDao.upsertStudent(updatedLocalStudent.toEntity())
+            outboxDao.insertOperation(outboxOp)
+        }
+        onStudentUpdated?.invoke(updatedLocalStudent)
+        outboxScheduler()
+
+        try {
             val updatedStudent = remoteDataSource.updateStudentGroup(validTeacherId, studentId, groupId)
             if (!sessionActiveChecker(validTeacherId) || teacherIdProvider() != validTeacherId) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تعيين المجموعة."))
             }
-
-            onStudentUpdated?.invoke(updatedStudent)
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                transactionRunner {
+                    studentDao.upsertStudent(updatedStudent.toEntity())
+                    if (latestOutbox != null) {
+                        outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                    }
+                }
+                onStudentUpdated?.invoke(updatedStudent)
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseGroupRepo", "Online assignStudentToGroup failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseGroupRepo", "assignStudentToGroup remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(Unit)
         }
     }
 
     override fun observeGroupDays(teacherId: String, groupId: String): Flow<List<GroupDay>> =
         observeAllGroupDays(teacherId).map { list -> list.filter { it.groupId == groupId } }
 
-    override fun observeAllGroupDays(teacherId: String): Flow<List<GroupDay>> =
-        _sessionGroupDays.map { (ownerId, list) ->
-            val validId = resolveAuthorizedTeacherId(teacherId)
-            if (validId == null || ownerId != validId) emptyList() else list.filter { it.teacherId == validId }
+    override fun observeAllGroupDays(teacherId: String): Flow<List<GroupDay>> = channelFlow {
+        val validId = resolveAuthorizedTeacherId(teacherId)
+        if (validId == null) {
+            clearCache()
+            send(emptyList())
+            return@channelFlow
         }
+        val dao = groupDayDaoProvider()
+        if (dao != null) {
+            dao.observeGroupDaysByTeacher(validId)
+                .map { entities ->
+                    val current = resolveAuthorizedTeacherId(teacherId)
+                    if (current == null || current != validId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionGroupDays
+                .map { (ownerId, list) ->
+                    val current = resolveAuthorizedTeacherId(teacherId)
+                    if (current == null || ownerId != current) emptyList() else list.filter { it.teacherId == current }
+                }
+                .collect { send(it) }
+        }
+    }.flowOn(ioDispatcher)
 
     override suspend fun replaceGroupDays(teacherId: String, groupId: String, days: List<String>): Result<Unit> = withContext(ioDispatcher) {
         val validTeacherId = resolveAuthorizedTeacherId(teacherId)
@@ -461,40 +686,55 @@ class SupabaseGroupRepository(
         val cleanDays = days.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         val newGroupDays = cleanDays.map { GroupDay(teacherId = validTeacherId, groupId = groupId, dayOfWeek = it) }
 
-        try {
-            val previousDays = remoteDataSource.fetchGroupDaysForGroup(validTeacherId, groupId)
-            remoteDataSource.deleteGroupDays(validTeacherId, groupId)
-            try {
-                if (newGroupDays.isNotEmpty()) {
-                    remoteDataSource.insertGroupDays(newGroupDays)
-                }
-            } catch (insertEx: Exception) {
-                if (previousDays.isNotEmpty()) {
-                    try {
-                        remoteDataSource.insertGroupDays(previousDays)
-                    } catch (restoreEx: Exception) {
-                        Log.w("SupabaseGroupRepo", "Failed to restore previous group_days: ${restoreEx.message}")
-                    }
-                }
-                return@withContext Result.failure(insertEx)
-            }
+        val groupDayDao = groupDayDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لأيام المجموعة."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
 
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "GROUP_DAYS_REPLACE_${validTeacherId}_${groupId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "REPLACE",
+            entityType = "GROUP_DAYS",
+            entityId = groupId,
+            payload = Json.encodeToString(newGroupDays.map { it.toSupabaseDto() }),
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = validTeacherId
+        )
+
+        transactionRunner {
+            groupDayDao.deleteGroupDays(groupId)
+            if (newGroupDays.isNotEmpty()) {
+                groupDayDao.insertGroupDays(newGroupDays.map { it.toEntity() })
+            }
+            outboxDao.insertOperation(outboxOp)
+        }
+        val (ownerId, currentDays) = _sessionGroupDays.value
+        val baseDays = if (ownerId == validTeacherId) currentDays else emptyList()
+        _sessionGroupDays.value = validTeacherId to (baseDays.filterNot { it.groupId == groupId } + newGroupDays)
+        outboxScheduler()
+
+        try {
+            remoteDataSource.deleteGroupDays(validTeacherId, groupId)
+            if (newGroupDays.isNotEmpty()) {
+                remoteDataSource.insertGroupDays(newGroupDays)
+            }
             if (!sessionActiveChecker(validTeacherId) || teacherIdProvider() != validTeacherId) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ أيام المجموعة."))
             }
-
-            // Update in-memory state ONLY after server confirmation
-            val (ownerId, currentDays) = _sessionGroupDays.value
-            val baseDays = if (ownerId == validTeacherId) currentDays else emptyList()
-            _sessionGroupDays.value = validTeacherId to (baseDays.filterNot { it.groupId == groupId } + newGroupDays)
-
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox != null && latestOutbox.createdAt == nowMillis) {
+                outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseGroupRepo", "Online replaceGroupDays failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseGroupRepo", "replaceGroupDays remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(Unit)
         }
     }
 
