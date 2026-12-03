@@ -346,11 +346,11 @@ class StudentsAndGroupsOfflinePersistenceTest {
         val remote = FakeGroupRemote(shouldFail = false)
         val repo = buildGroupRepo(remote)
         repo.createGroup(Group(id = "grp3", teacherId = "teacher-A", gradeId = "g1", name = "مجموعة المغرب", startTime = "08:00", endTime = "09:00"))
-        val res = repo.replaceGroupDays("teacher-A", "grp3", listOf("SAT", "TUE"))
+        val res = repo.replaceGroupDays("teacher-A", "grp3", listOf("السبت", "الثلاثاء"))
         assertThat(res.isSuccess).isTrue()
         val localDays = db.groupDayDao().getGroupDaysByTeacher("teacher-A")
-        assertThat(localDays.map { it.dayOfWeek }).containsExactly("SAT", "TUE")
-        assertThat(remote.remoteGroupDays.map { it.dayOfWeek }).containsExactly("SAT", "TUE")
+        assertThat(localDays.map { it.dayOfWeek }).containsExactly("SATURDAY", "TUESDAY")
+        assertThat(remote.remoteGroupDays.map { it.dayOfWeek }).containsExactly("SATURDAY", "TUESDAY")
     }
 
     @Test
@@ -394,7 +394,7 @@ class StudentsAndGroupsOfflinePersistenceTest {
     fun test13_failedParentSynchronizationPreservesDependentOperationsSafely() = runBlocking {
         val repo = buildGroupRepo(FakeGroupRemote(shouldFail = true))
         repo.createGroup(Group(id = "grp-fail", teacherId = "teacher-A", gradeId = "g1", name = "مجموعة", startTime = "08:00", endTime = "09:00"))
-        repo.replaceGroupDays("teacher-A", "grp-fail", listOf("MON"))
+        repo.replaceGroupDays("teacher-A", "grp-fail", listOf("الاثنين"))
         val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
         assertThat(pending).hasSize(2)
         assertThat(pending.all { it.status == "PENDING" }).isTrue()

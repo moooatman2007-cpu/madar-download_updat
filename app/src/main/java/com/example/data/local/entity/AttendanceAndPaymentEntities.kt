@@ -1,0 +1,45 @@
+package com.example.data.local.entity
+
+import androidx.room.Entity
+import androidx.room.Index
+import androidx.room.PrimaryKey
+
+@Entity(
+    tableName = "attendance",
+    indices = [
+        Index(value = ["teacherId", "studentId", "date"], unique = true),
+        Index(value = ["teacherId", "date", "groupId"])
+    ]
+)
+data class AttendanceEntity(
+    @PrimaryKey val attendanceId: String,
+    val studentId: String,
+    val teacherId: String,
+    val groupId: String?,
+    val date: String,
+    val status: String,
+    val note: String?,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+@Entity(
+    tableName = "lesson_payments",
+    primaryKeys = ["teacherId", "studentId", "year", "month"],
+    indices = [
+        Index(value = ["teacherId", "year", "month"]),
+        Index(value = ["teacherId", "studentId"])
+    ]
+)
+data class PaymentEntity(
+    val paymentId: String,
+    val studentId: String,
+    val teacherId: String,
+    val year: Int,
+    val month: Int,
+    val amount: Double,
+    val isPaid: Boolean,
+    val paidAt: String?,
+    val createdAt: Long,
+    val updatedAt: Long
+)

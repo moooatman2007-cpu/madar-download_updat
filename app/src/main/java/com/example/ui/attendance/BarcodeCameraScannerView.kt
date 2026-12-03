@@ -142,6 +142,7 @@ private fun CameraPreviewScanner(
     val lastScannedCodeRef = remember { AtomicReference("") }
     val lastScannedTimeRef = remember { AtomicLong(0L) }
     val cameraControlRef = remember { AtomicReference<androidx.camera.core.CameraControl?>(null) }
+    val cameraProviderRef = remember { AtomicReference<ProcessCameraProvider?>(null) }
     var isTorchOn by remember { mutableStateOf(false) }
     var hasFlashUnit by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
@@ -150,7 +151,10 @@ private fun CameraPreviewScanner(
     DisposableEffect(Unit) {
         onDispose {
             try {
-                cameraControlRef.get()?.enableTorch(false)
+                cameraControlRef.getAndSet(null)?.enableTorch(false)
+            } catch (_: Exception) {}
+            try {
+                cameraProviderRef.getAndSet(null)?.unbindAll()
             } catch (_: Exception) {}
             try {
                 cameraExecutor.shutdown()
@@ -201,16 +205,23 @@ private fun CameraPreviewScanner(
                         val previewView = PreviewView(ctx).apply {
                             scaleType = PreviewView.ScaleType.FILL_CENTER
                             setOnTouchListener { view, event ->
-                                if (event.action == android.view.MotionEvent.ACTION_DOWN) {
-                                    val factory = (view as PreviewView).meteringPointFactory
-                                    val point = factory.createPoint(event.x, event.y)
-                                    val action = androidx.camera.core.FocusMeteringAction.Builder(
-                                        point,
-                                        androidx.camera.core.FocusMeteringAction.FLAG_AF
-                                    ).build()
-                                    cameraControlRef.get()?.startFocusAndMetering(action)
-                                    true
-                                } else false
+                                when (event.action) {
+                                    android.view.MotionEvent.ACTION_DOWN -> {
+                                        val factory = (view as PreviewView).meteringPointFactory
+                                        val point = factory.createPoint(event.x, event.y)
+                                        val action = androidx.camera.core.FocusMeteringAction.Builder(
+                                            point,
+                                            androidx.camera.core.FocusMeteringAction.FLAG_AF
+                                        ).build()
+                                        cameraControlRef.get()?.startFocusAndMetering(action)
+                                        true
+                                    }
+                                    android.view.MotionEvent.ACTION_UP -> {
+                                        view.performClick()
+                                        true
+                                    }
+                                    else -> false
+                                }
                             }
                         }
 
@@ -218,6 +229,7 @@ private fun CameraPreviewScanner(
                         cameraProviderFuture.addListener({
                             try {
                                 val cameraProvider = cameraProviderFuture.get()
+                                cameraProviderRef.set(cameraProvider)
 
                                 val preview = Preview.Builder().build().also {
                                     it.setSurfaceProvider(previewView.surfaceProvider)

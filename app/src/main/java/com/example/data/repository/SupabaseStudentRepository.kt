@@ -290,16 +290,32 @@ class SupabaseStudentRepository(
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب بيانات الطالب."))
             }
             if (student != null && student.deletedAt == null && (student.teacherId.isNullOrBlank() || student.teacherId == teacherId)) {
-                updateStudentInMemory(student)
-                Result.success(student)
+                val isPending = outboxDaoProvider()
+                    ?.getUnsyncedOperationsForTeacher(teacherId)
+                    ?.any { it.entityType.equals("STUDENT", ignoreCase = true) && it.entityId == studentId }
+                    ?: false
+                if (!isPending) {
+                    studentDaoProvider()?.upsertStudent(student.toEntity())
+                    updateStudentInMemory(student)
+                    Result.success(student)
+                } else {
+                    val local = studentDaoProvider()?.getStudentByIdSync(teacherId, studentId)?.toDomain()
+                    Result.success(local ?: student)
+                }
             } else {
-                Result.success(null)
+                val local = studentDaoProvider()?.getStudentByIdSync(teacherId, studentId)?.toDomain()
+                Result.success(local)
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseStudentRepo", "Online fetchStudentById failed: ${e.message}", e)
-            Result.failure(e)
+            val local = studentDaoProvider()?.getStudentByIdSync(teacherId, studentId)?.toDomain()
+            if (local != null) {
+                Result.success(local)
+            } else {
+                Log.e("SupabaseStudentRepo", "fetchStudentById failed: ${e.message}", e)
+                Result.failure(e)
+            }
         }
     }
 
@@ -319,16 +335,23 @@ class SupabaseStudentRepository(
                 return@withContext null
             }
             if (student != null && student.deletedAt == null && (student.teacherId.isNullOrBlank() || student.teacherId == teacherId)) {
+                val isPending = outboxDaoProvider()
+                    ?.getUnsyncedOperationsForTeacher(teacherId)
+                    ?.any { it.entityType.equals("STUDENT", ignoreCase = true) && it.entityId == student.studentId }
+                    ?: false
+                if (!isPending) {
+                    studentDaoProvider()?.upsertStudent(student.toEntity())
+                }
                 updateStudentInMemory(student)
                 student
             } else {
-                null
+                studentDaoProvider()?.getStudentByCodeSync(teacherId, normalized)?.toDomain()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseStudentRepo", "Online getStudentByCode failed: ${e.message}", e)
-            null
+            Log.e("SupabaseStudentRepo", "getStudentByCode failed: ${e.message}", e)
+            studentDaoProvider()?.getStudentByCodeSync(teacherId, normalized)?.toDomain()
         }
     }
 

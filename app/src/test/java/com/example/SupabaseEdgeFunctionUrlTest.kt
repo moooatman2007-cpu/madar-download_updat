@@ -1,7 +1,11 @@
 package com.example
 
 import com.example.data.SupabaseClientProvider
+import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -12,6 +16,16 @@ import org.robolectric.annotation.Config
 class SupabaseEdgeFunctionUrlTest {
 
     private val baseProjectUrl = "https://oknpfsvmopdsgsfbbdcs.supabase.co"
+
+    @Before
+    fun resetOverridesBefore() {
+        SupabaseClientProvider.endpointConfigOverrideForTesting = null
+    }
+
+    @After
+    fun resetOverridesAfter() {
+        SupabaseClientProvider.endpointConfigOverrideForTesting = null
+    }
 
     @Test
     fun testWorkerUrlResolvedWhenConfiguredUrlPointsToWahaSession() {
@@ -60,6 +74,11 @@ class SupabaseEdgeFunctionUrlTest {
             baseUrl = baseProjectUrl,
             functionName = "waha-session"
         )
+        val webhookUrl = SupabaseClientProvider.resolveEdgeFunctionUrl(
+            configuredUrl = configuredUrl,
+            baseUrl = baseProjectUrl,
+            functionName = "waha-webhook"
+        )
 
         assertEquals(
             "https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1/studentmanager-notification-worker",
@@ -68,6 +87,10 @@ class SupabaseEdgeFunctionUrlTest {
         assertEquals(
             "https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1/waha-session",
             sessionUrl
+        )
+        assertEquals(
+            "https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1/waha-webhook",
+            webhookUrl
         )
     }
 
@@ -144,16 +167,22 @@ class SupabaseEdgeFunctionUrlTest {
 
     @Test
     fun testLiveGetEdgeFunctionUrlProvidesExpectedEndpoints() {
-        // Tests the actual method called by repositories and viewmodels
-        // Asserts against the actual single source of truth in SupabaseClientProvider
+        // Explicit non-secret unit configuration so URL resolution is tested through
+        // SupabaseClientProvider.baseUrl + getEdgeFunctionUrl(...) without requiring a local .env file.
+        SupabaseClientProvider.endpointConfigOverrideForTesting = SupabaseClientProvider.EndpointConfigOverride(
+            supabaseUrl = "$baseProjectUrl/",
+            edgeFunctionUrl = "$baseProjectUrl/functions/v1/waha-session"
+        )
+
         val workerUrl = SupabaseClientProvider.getEdgeFunctionUrl("studentmanager-notification-worker")
         val sessionUrl = SupabaseClientProvider.getEdgeFunctionUrl("waha-session")
+        val webhookUrl = SupabaseClientProvider.getEdgeFunctionUrl("waha-webhook")
 
         val expectedBase = "${SupabaseClientProvider.baseUrl}/functions/v1"
 
-        // Guarantee that the baseUrl is not blank, not a placeholder, and starts with https://
-        org.junit.Assert.assertTrue("SupabaseClientProvider.baseUrl must start with https://", SupabaseClientProvider.baseUrl.startsWith("https://"))
-        org.junit.Assert.assertFalse("SupabaseClientProvider.baseUrl cannot be placeholder", SupabaseClientProvider.baseUrl.contains("placeholder", ignoreCase = true))
+        assertEquals(baseProjectUrl, SupabaseClientProvider.baseUrl)
+        assertTrue(SupabaseClientProvider.baseUrl.startsWith("https://"))
+        assertFalse(SupabaseClientProvider.baseUrl.contains("placeholder", ignoreCase = true))
 
         assertEquals(
             "$expectedBase/studentmanager-notification-worker",
@@ -163,11 +192,19 @@ class SupabaseEdgeFunctionUrlTest {
             "$expectedBase/waha-session",
             sessionUrl
         )
+        assertEquals(
+            "$expectedBase/waha-webhook",
+            webhookUrl
+        )
+    }
 
-        // Strict validation that constructed live endpoints are valid and non-placeholder
-        org.junit.Assert.assertTrue("workerUrl must start with expectedBase", workerUrl.startsWith(expectedBase))
-        org.junit.Assert.assertTrue("sessionUrl must start with expectedBase", sessionUrl.startsWith(expectedBase))
-        org.junit.Assert.assertFalse("workerUrl must not contain placeholder", workerUrl.contains("placeholder", ignoreCase = true))
-        org.junit.Assert.assertFalse("sessionUrl must not contain placeholder", sessionUrl.contains("placeholder", ignoreCase = true))
+    @Test
+    fun testResolveBaseUrlExposesPlaceholderWhenUnconfiguredInsteadOfMaskingMissingEnv() {
+        assertEquals("https://placeholder.supabase.co", SupabaseClientProvider.resolveBaseUrl(""))
+        assertEquals(
+            "https://placeholder.supabase.co",
+            SupabaseClientProvider.resolveBaseUrl("https://placeholder.supabase.co")
+        )
+        assertEquals(baseProjectUrl, SupabaseClientProvider.resolveBaseUrl(" $baseProjectUrl/ "))
     }
 }

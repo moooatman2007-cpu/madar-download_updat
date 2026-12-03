@@ -94,11 +94,17 @@ object AccountSessionManager {
         mutex.withLock {
             try {
                 isTeardownInProgress = true
-                Log.d(TAG, "Starting Online-Only session teardown (remoteSignOut=$remoteSignOut)")
+                Log.d(TAG, "Starting session teardown (remoteSignOut=$remoteSignOut); tenant-scoped Room/Outbox preserved")
 
                 sessionEpoch.incrementAndGet()
                 activeTeacherId = null
                 SupabaseClientProvider.mockTeacherId = null
+
+                try {
+                    com.example.data.sync.OutboxSyncScheduler.cancelSync()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to cancel OutboxSyncScheduler", e)
+                }
 
                 try {
                     RepositoryProvider.clearAllSessionCaches()

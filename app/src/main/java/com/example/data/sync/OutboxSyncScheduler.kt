@@ -1,72 +1,77 @@
 package com.example.data.sync
 
+import android.content.Context
+import android.util.Log
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
-import com.example.data.SupabaseClientProvider
 import com.example.data.local.DatabaseProvider
-import io.github.jan.supabase.auth.auth
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
 object OutboxSyncScheduler {
+    private const val TAG = "OutboxSyncScheduler"
+    private const val UNIQUE_WORK_NAME = "midar_outbox_sync"
+
+    @Volatile
+    private var appContext: Context? = null
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
+
     fun scheduleSync() {
-        enqueue(ExistingWorkPolicy.KEEP)
-    }
-
-    suspend fun reconcilePendingOperations(teacherId: String) {
-        if (teacherId.isBlank()) return
+        val ctx = appContext ?: return
         try {
-            val pending = DatabaseProvider.getDatabase().outboxDao().getPendingOperationsForTeacher(teacherId)
-            if (pending.isNotEmpty()) {
-                scheduleSync()
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    fun retryNow() {
-        enqueue(ExistingWorkPolicy.REPLACE)
-    }
-
-    private fun enqueue(policy: ExistingWorkPolicy) {
-        try {
-            val user = try { SupabaseClientProvider.client.auth.currentUserOrNull() } catch (_: Exception) { null }
-            val teacherId = SupabaseClientProvider.mockTeacherId ?: user?.id
-            if (teacherId.isNullOrBlank()) {
-                // Prevent scheduling sync when no teacher is authenticated
-                return
-            }
-
-            val context = DatabaseProvider.context
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
 
             val request = OneTimeWorkRequestBuilder<OutboxSyncWorker>()
                 .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.SECONDS)
                 .build()
 
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                "outbox_sync",
-                policy,
+            WorkManager.getInstance(ctx).enqueueUniqueWork(
+                UNIQUE_WORK_NAME,
+                ExistingWorkPolicy.REPLACE,
                 request
             )
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w(TAG, "Unable to enqueue OutboxSyncWorker: ${e.message}")
+        }
+    }
+
+    fun reconcilePendingOperations(teacherId: String) {
+        if (teacherId.isBlank()) return
+        scope.launch {
+            try {
+                val pending = DatabaseProvider.getDatabase()
+                    .outboxDao()
+                    .getUnsyncedOperationsForTeacher(teacherId)
+                if (pending.isNotEmpty()) {
+                    scheduleSync()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "reconcilePendingOperations skipped: ${e.message}")
+            }
         }
     }
 
     fun cancelSync() {
+        val ctx = appContext ?: return
         try {
-            val context = DatabaseProvider.context
-            WorkManager.getInstance(context).cancelUniqueWork("outbox_sync")
-        } catch (e: Throwable) {
-            // Ignored in unit tests or if WorkManager is unavailable
+            WorkManager.getInstance(ctx).cancelUniqueWork(UNIQUE_WORK_NAME)
+        } catch (e: Exception) {
+            Log.w(TAG, "cancelSync failed: ${e.message}")
         }
     }
 }

@@ -21,6 +21,7 @@ import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.serializer.KotlinXSerializer
 import io.github.jan.supabase.storage.Storage
+import io.github.jan.supabase.storage.resumable.MemoryResumableCache
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -588,8 +589,16 @@ class SubscriptionPlansTest {
             supabaseUrl = "http://127.0.0.1:${server.address.port}",
             supabaseKey = "test-publishable-key"
         ) {
+            install(Auth) {
+                sessionManager = MemorySessionManager()
+                codeVerifierCache = MemoryCodeVerifierCache()
+            }
             install(Postgrest)
-            install(Storage)
+            install(Storage) {
+                resumable {
+                    cache = MemoryResumableCache()
+                }
+            }
             defaultSerializer = KotlinXSerializer(Json { ignoreUnknownKeys = true; isLenient = true })
         }
 
@@ -609,7 +618,7 @@ class SubscriptionPlansTest {
                 mimeType = ReceiptFileProcessor.MIME_PDF
             )
             assertTrue(
-                "PDF upload failed: ${pdfUploadResult.exceptionOrNull()} cause=${pdfUploadResult.exceptionOrNull()?.cause}",
+                "PDF upload failed: ${pdfUploadResult.exceptionOrNull()} cause=${pdfUploadResult.exceptionOrNull()?.cause?.stackTraceToString()}",
                 pdfUploadResult.isSuccess
             )
             val storedPdfPath = pdfUploadResult.getOrThrow()
@@ -630,7 +639,7 @@ class SubscriptionPlansTest {
                 mimeType = ReceiptFileProcessor.MIME_JPEG
             )
             assertTrue(
-                "Image upload failed: ${imgUploadResult.exceptionOrNull()} cause=${imgUploadResult.exceptionOrNull()?.cause}",
+                "Image upload failed: ${imgUploadResult.exceptionOrNull()} cause=${imgUploadResult.exceptionOrNull()?.cause?.stackTraceToString()}",
                 imgUploadResult.isSuccess
             )
             val storedImgPath = imgUploadResult.getOrThrow()
@@ -665,8 +674,10 @@ class SubscriptionPlansTest {
 
     @Test
     fun `supabase repository upload fails cleanly when server returns 403 or network error`() = runBlocking {
+        val serverHitCount = AtomicInteger(0)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/storage/v1/object/") { exchange ->
+            serverHitCount.incrementAndGet()
             val err = """{"statusCode":"403","error":"Unauthorized","message":"new row violates row-level security policy"}""".toByteArray()
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(403, err.size.toLong())
@@ -678,8 +689,17 @@ class SubscriptionPlansTest {
             supabaseUrl = "http://127.0.0.1:${server.address.port}",
             supabaseKey = "test-publishable-key"
         ) {
+            install(Auth) {
+                sessionManager = MemorySessionManager()
+                codeVerifierCache = MemoryCodeVerifierCache()
+            }
             install(Postgrest)
-            install(Storage)
+            install(Storage) {
+                resumable {
+                    cache = MemoryResumableCache()
+                }
+            }
+            defaultSerializer = KotlinXSerializer(Json { ignoreUnknownKeys = true; isLenient = true })
         }
 
         try {
@@ -690,13 +710,27 @@ class SubscriptionPlansTest {
                 ioDispatcher = Dispatchers.IO
             )
             val result = repo.uploadReceipt(
-                bytes = byteArrayOf(1, 2, 3),
+                bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1, 2, 3),
                 fileName = "receipt.jpg",
                 teacherId = "teacher-123",
                 mimeType = ReceiptFileProcessor.MIME_JPEG
             )
+            assertTrue("Expected HTTP 403 upload request to reach mock server", serverHitCount.get() >= 1)
             assertTrue(result.isFailure)
-            assertFalse(result.exceptionOrNull()?.message.isNullOrBlank())
+            val msg403 = result.exceptionOrNull()?.message.orEmpty()
+            assertTrue("Expected 403 unauthorized error message, got: $msg403", msg403.contains("غير مصرح"))
+
+            // Also verify real network failure when server is down
+            server.stop(0)
+            val networkResult = repo.uploadReceipt(
+                bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 1, 2, 3),
+                fileName = "receipt_offline.jpg",
+                teacherId = "teacher-123",
+                mimeType = ReceiptFileProcessor.MIME_JPEG
+            )
+            assertTrue(networkResult.isFailure)
+            val msgNet = networkResult.exceptionOrNull()?.message.orEmpty()
+            assertTrue("Expected network/connection failure message, got: $msgNet", msgNet.contains("اتصال") || msgNet.contains("تعذر"))
 
             // Also verify empty bytes / >5MB fail before hitting network
             val tooLarge = ByteArray(ReceiptFileProcessor.MAX_UPLOAD_BYTES + 1)
@@ -705,7 +739,7 @@ class SubscriptionPlansTest {
             assertTrue(sizeErr.exceptionOrNull()?.message?.contains("5 ميجابايت") == true)
         } finally {
             client.close()
-            server.stop(0)
+            try { server.stop(0) } catch (_: Exception) {}
         }
     }
 }

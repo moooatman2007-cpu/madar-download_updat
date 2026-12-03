@@ -1,5 +1,8 @@
 package com.example
 
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.example.core.model.EducationalStages
 import com.example.core.model.Grade
 import com.example.core.model.OnlineLoadState
@@ -9,6 +12,8 @@ import com.example.core.model.Teacher
 import com.example.core.model.UpdateStudentOnlineDto
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.AppDatabase
+import com.example.data.local.DatabaseProvider
 import com.example.data.repository.GradeRemoteDataSource
 import com.example.data.repository.StudentRemoteDataSource
 import com.example.data.repository.SupabaseGradeRepository
@@ -17,6 +22,7 @@ import com.example.ui.students.StudentListViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -26,7 +32,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -104,10 +109,19 @@ class GradeOfflineCacheTest {
     }
 
     private lateinit var gradeRemote: FakeGradeRemoteDataSource
+    private lateinit var db: AppDatabase
 
     @Before
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .setTransactionExecutor(Runnable::run)
+            .setQueryExecutor(Runnable::run)
+            .build()
+        DatabaseProvider.setDatabase(db, context)
+
         currentTeacherId = "teacher_1"
         SupabaseClientProvider.mockTeacherId = "teacher_1"
         AccountSessionManager.setActiveTeacherId("teacher_1")
@@ -124,6 +138,8 @@ class GradeOfflineCacheTest {
     fun tearDown() {
         AccountSessionManager.setActiveTeacherId(null)
         SupabaseClientProvider.mockTeacherId = null
+        db.close()
+        DatabaseProvider.resetForTesting()
         Dispatchers.resetMain()
     }
 
@@ -138,7 +154,7 @@ class GradeOfflineCacheTest {
     }
 
     @Test
-    fun test1_onlineGradesAreFetchedDirectlyIntoSessionMemory() = runTest {
+    fun test1_onlineGradesAreFetchedAndPersistedToRoom() = runTest(testDispatcher) {
         gradeRemote.gradesByTeacher["teacher_1"] = mutableListOf(
             Grade(id = "grade-1", name = "الصف الأول الإعدادي", displayOrder = 1, teacherId = "teacher_1"),
             Grade(id = "grade-2", name = "الصف الثاني الإعدادي", displayOrder = 2, teacherId = "teacher_1"),
@@ -154,10 +170,11 @@ class GradeOfflineCacheTest {
         assertEquals("grade-1", emitted[0].id)
         assertEquals("الأول الإعدادي", emitted[0].name)
         assertEquals("grade-2", emitted[1].id)
+        assertEquals(3, db.gradeDao().getAllGradesSync("teacher_1").size)
     }
 
     @Test
-    fun test2_offlineOrUnauthenticatedSessionStartsEmptyWithoutDiskCache() = runTest {
+    fun test2_offlineOrUnauthenticatedSessionStartsEmptyWhenCacheIsEmpty() = runTest(testDispatcher) {
         gradeRemote.failFetch = UnknownHostException("Unable to resolve host")
         val repo = buildGradeRepo()
 
@@ -170,7 +187,7 @@ class GradeOfflineCacheTest {
     }
 
     @Test
-    fun test3_networkFailurePreservesInMemorySessionUntilSignOut() = runTest {
+    fun test3_networkFailurePreservesRoomGradesAcrossSessionClear() = runTest(testDispatcher) {
         gradeRemote.gradesByTeacher["teacher_1"] = mutableListOf(
             Grade(id = "g1", name = "الصف الأول الثانوي", displayOrder = 1, teacherId = "teacher_1"),
             Grade(id = "g2", name = "الصف الثاني الثانوي", displayOrder = 2, teacherId = "teacher_1"),
@@ -190,13 +207,17 @@ class GradeOfflineCacheTest {
         assertTrue(failedRefresh.isFailure)
         assertEquals(3, repo.getGrades().first().size)
 
-        // On session end / clearCache(), in-memory state is wiped immediately
+        // Session clear drops RAM state, while Room keeps tenant-scoped durable records
         repo.clearCache()
+        assertEquals(3, repo.getGrades().first().size)
+
+        // Ending active session prevents any grades from being exposed
+        currentTeacherId = null
         assertTrue(repo.getGrades().first().isEmpty())
     }
 
     @Test
-    fun test4_offlineGradesAndStudentsBothShowOnlineOnlyFailureState() = runTest {
+    fun test4_offlineEmptyGradesAndStudentsShowOfflineState() = runTest(testDispatcher) {
         currentTeacherId = "teacher_100"
         SupabaseClientProvider.mockTeacherId = "teacher_100"
         AccountSessionManager.setActiveTeacherId("teacher_100")
@@ -233,7 +254,7 @@ class GradeOfflineCacheTest {
     }
 
     @Test
-    fun test5_teacherTenantIsolation() = runTest {
+    fun test5_teacherTenantIsolation() = runTest(testDispatcher) {
         gradeRemote.teachers["teacher_A"] = Teacher(id = "teacher_A", educationalStage = EducationalStages.PREPARATORY)
         gradeRemote.teachers["teacher_B"] = Teacher(id = "teacher_B", educationalStage = EducationalStages.PRIMARY)
         gradeRemote.gradesByTeacher["teacher_A"] = mutableListOf(
@@ -252,7 +273,7 @@ class GradeOfflineCacheTest {
         assertTrue(repo.getGrades().first().all { it.teacherId == "teacher_A" })
         assertTrue(repo.getGrades().first().any { it.id == "g_a1" })
 
-        // Switching active teacher immediately isolates the flow and wipes old session data
+        // Switching active teacher immediately isolates Room queries to teacher_B
         currentTeacherId = "teacher_B"
         assertTrue(repo.getGrades().first().isEmpty())
 
@@ -263,7 +284,7 @@ class GradeOfflineCacheTest {
     }
 
     @Test
-    fun test6_onlineGradeNormalizationAndCrudPreserveConsistency() = runTest {
+    fun test6_onlineGradeNormalizationAndOfflineOutboxUpdatePreserveConsistency() = runTest(testDispatcher) {
         gradeRemote.teachers["t-1"] = Teacher(id = "t-1", educationalStage = EducationalStages.SECONDARY)
         gradeRemote.gradesByTeacher["t-1"] = mutableListOf(
             Grade(id = "g-pres", name = "الصف الثالث الثانوي", displayOrder = 3, teacherId = "t-1")
@@ -278,13 +299,16 @@ class GradeOfflineCacheTest {
         assertNotNull(fetchedGrade)
         assertEquals("الثالث الثانوي", fetchedGrade?.name)
 
-        // Update name in place
+        // Update name while offline -> persisted to Room + Outbox PENDING
+        gradeRemote.failWrite = UnknownHostException("offline")
         assertTrue(repo.updateGradeResult(fetchedGrade!!.copy(name = "الصف الثالث الثانوي - متقدم")).isSuccess)
-        assertEquals("الصف الثالث الثانوي - متقدم", repo.getGradeById("g-pres")?.name)
+        assertEquals("الصف الثالث الثانوي - متقدم", db.gradeDao().getGradeByIdSync("t-1", "g-pres")?.name)
+        val outbox = db.outboxDao().getUnsyncedOperationsForTeacher("t-1")
+        assertTrue(outbox.any { it.entityType == "GRADE" && it.operationType == "UPDATE" && it.entityId == "g-pres" })
     }
 
     @Test
-    fun test7_processRestartStartsWithEmptySessionMemoryInOnlineOnlyMode() = runTest {
+    fun test7_processRestartPreservesOfflineRoomGradesWhenNetworkUnavailable() = runTest(testDispatcher) {
         gradeRemote.gradesByTeacher["t_restart"] = mutableListOf(
             Grade(id = "grade-restart", name = "الصف التجريبي", displayOrder = 1, teacherId = "t_restart")
         )
@@ -293,13 +317,15 @@ class GradeOfflineCacheTest {
         assertTrue(repo1.addGradeResult(Grade(id = "g-added", name = "صف مضاف", displayOrder = 4, teacherId = "t_restart")).isSuccess)
         assertTrue(repo1.getGrades().first().isNotEmpty())
 
-        // Simulate app restart with a fresh repository instance before any remote fetch completes
+        // Simulate app restart with a fresh repository instance using persisted Room database
         val repo2 = buildGradeRepo()
-        assertTrue(repo2.getGrades().first().isEmpty())
+        val persisted = repo2.getGrades().first()
+        assertEquals(1, persisted.size)
+        assertEquals("صف مضاف", persisted[0].name)
 
-        // Once offline on restart, no stale grade cache appears
+        // Even if offline on restart, locally saved grades remain available
         gradeRemote.failFetch = UnknownHostException("offline")
         assertTrue(repo2.refreshGradesResult().isFailure)
-        assertTrue(repo2.getGrades().first().isEmpty())
+        assertEquals(1, repo2.getGrades().first().size)
     }
 }

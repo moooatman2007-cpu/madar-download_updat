@@ -269,44 +269,64 @@ class AttendanceByGroupTest {
     }
 
     @Test
-    fun test7_offlineAttendance_failsGracefullyWithoutOfflineQueueOrSummary() = runTest {
-        val offlineRemote = object : AttendanceRemoteDataSource {
-            override suspend fun fetchAttendanceForStudent(teacherId: String, studentId: String) = throw UnknownHostException("offline")
-            override suspend fun fetchAttendanceForStudentByMonth(teacherId: String, studentId: String, startDate: String, endDate: String) = throw UnknownHostException("offline")
-            override suspend fun fetchAllAttendanceForTeacher(teacherId: String) = throw UnknownHostException("offline")
-            override suspend fun fetchTodayCountByStatus(teacherId: String, date: String, status: AttendanceStatus) = throw UnknownHostException("offline")
-            override suspend fun fetchStudentGroupId(teacherId: String, studentId: String): String? = null
-            override suspend fun upsertAttendance(request: UpsertAttendanceRequest) = throw UnknownHostException("offline")
-            override suspend fun upsertBatchAttendance(requests: List<UpsertAttendanceRequest>) = throw UnknownHostException("offline")
-            override suspend fun deleteAttendanceByStudentAndDate(teacherId: String, studentId: String, date: String) = throw UnknownHostException("offline")
-            override suspend fun deleteAttendanceById(teacherId: String, attendanceId: String) = throw UnknownHostException("offline")
-            override suspend fun fetchAttendanceByDate(teacherId: String, studentId: String, date: String) = throw UnknownHostException("offline")
-            override suspend fun fetchAttendanceForDate(teacherId: String, date: String) = emptyList<Attendance>()
+    fun test7_offlineAttendance_queuesLocallyWithOutboxAndPopulatesSummary() = runTest {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .setTransactionExecutor(Runnable::run)
+            .setQueryExecutor(Runnable::run)
+            .build()
+        com.example.data.local.DatabaseProvider.setDatabase(db, context)
+        try {
+            val offlineRemote = object : AttendanceRemoteDataSource {
+                override suspend fun fetchAttendanceForStudent(teacherId: String, studentId: String) = throw UnknownHostException("offline")
+                override suspend fun fetchAttendanceForStudentByMonth(teacherId: String, studentId: String, startDate: String, endDate: String) = throw UnknownHostException("offline")
+                override suspend fun fetchAllAttendanceForTeacher(teacherId: String) = throw UnknownHostException("offline")
+                override suspend fun fetchTodayCountByStatus(teacherId: String, date: String, status: AttendanceStatus) = throw UnknownHostException("offline")
+                override suspend fun fetchStudentGroupId(teacherId: String, studentId: String): String? = null
+                override suspend fun upsertAttendance(request: UpsertAttendanceRequest) = throw UnknownHostException("offline")
+                override suspend fun upsertBatchAttendance(requests: List<UpsertAttendanceRequest>) = throw UnknownHostException("offline")
+                override suspend fun deleteAttendanceByStudentAndDate(teacherId: String, studentId: String, date: String) = throw UnknownHostException("offline")
+                override suspend fun deleteAttendanceById(teacherId: String, attendanceId: String) = throw UnknownHostException("offline")
+                override suspend fun fetchAttendanceByDate(teacherId: String, studentId: String, date: String) = throw UnknownHostException("offline")
+                override suspend fun fetchAttendanceForDate(teacherId: String, date: String) = emptyList<Attendance>()
+            }
+
+            val offlineFirstRepo = SupabaseAttendanceRepository(
+                remoteDataSource = offlineRemote,
+                teacherIdProvider = { currentTeacherId },
+                sessionActiveChecker = { true },
+                ioDispatcher = testDispatcher
+            )
+
+            val vm = createViewModel(customAttendanceRepo = offlineFirstRepo)
+            advanceUntilIdle()
+
+            val allStudents = listOf(studentA1, studentA2)
+            vm.setStudentsForScope(allStudents, allStudents)
+            vm.setInitialGroupId("grp_A", "نجوم المستقبل")
+            advanceUntilIdle()
+
+            vm.toggleStudentPresent("std_a1")
+            vm.toggleStudentPresent("std_a2")
+            vm.finishAttendance()
+            advanceUntilIdle()
+
+            val summary = vm.uiState.value.saveSummary
+            assertNotNull("Offline-First mode must populate saveSummary after Room+Outbox commit", summary)
+            assertEquals(2, summary?.totalCount)
+            assertEquals(2, summary?.presentCount)
+            assertEquals(0, summary?.absentCount)
+            assertFalse(vm.uiState.value.isSaving)
+
+            val outboxOps = db.outboxDao().getUnsyncedOperationsForTeacher(currentTeacherId)
+                .filter { it.entityType == "ATTENDANCE" }
+            assertEquals(2, outboxOps.size)
+            assertTrue(outboxOps.all { it.status == "PENDING" && it.payload.contains("\"group_id\":\"grp_A\"") })
+        } finally {
+            db.close()
+            com.example.data.local.DatabaseProvider.resetForTesting()
         }
-
-        val onlineOnlyRepo = SupabaseAttendanceRepository(
-            remoteDataSource = offlineRemote,
-            teacherIdProvider = { currentTeacherId },
-            sessionActiveChecker = { true },
-            ioDispatcher = testDispatcher
-        )
-
-        val vm = createViewModel(customAttendanceRepo = onlineOnlyRepo)
-        advanceUntilIdle()
-
-        val allStudents = listOf(studentA1, studentA2)
-        vm.setStudentsForScope(allStudents, allStudents)
-        vm.setInitialGroupId("grp_A", "نجوم المستقبل")
-        advanceUntilIdle()
-
-        vm.toggleStudentPresent("std_a1")
-        vm.toggleStudentPresent("std_a2")
-        vm.finishAttendance()
-        advanceUntilIdle()
-
-        assertNull("Online-Only mode must not show save summary on offline failure", vm.uiState.value.saveSummary)
-        assertNotNull(vm.uiState.value.errorMessage)
-        assertFalse(vm.uiState.value.isSaving)
     }
 
     @Test

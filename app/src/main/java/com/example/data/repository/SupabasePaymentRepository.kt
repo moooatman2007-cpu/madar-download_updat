@@ -229,13 +229,24 @@ class SupabasePaymentRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (_sessionPayments.value.first != teacherId) {
+                clearCache()
+            }
             Log.e("SupabasePaymentRepo", "fetchMonthlyPaymentsResult failed: ${e.message}", e)
             Result.failure(e)
         }
     }
 
     override suspend fun getMonthlyPaymentsList(year: Int, month: Int): List<LessonPayment> {
-        return fetchMonthlyPaymentsResult(year, month).getOrDefault(emptyList())
+        return fetchMonthlyPaymentsResult(year, month).getOrElse {
+            val teacherId = resolveActiveTeacherId() ?: return emptyList()
+            withContext(ioDispatcher) {
+                paymentDaoProvider()
+                    ?.getPaymentsByMonthSync(teacherId, year, month)
+                    ?.map { it.toDomain() }
+                    ?: emptyList()
+            }
+        }
     }
 
     override fun observePaymentsByStudent(studentId: String): Flow<List<LessonPayment>> = channelFlow {
@@ -300,8 +311,16 @@ class SupabasePaymentRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabasePaymentRepo", "fetchPaymentsForStudentHistoryResult failed: ${e.message}", e)
-            Result.failure(e)
+            val cached = paymentDaoProvider()
+                ?.getPaymentsByStudentSync(teacherId, studentId)
+                ?.map { it.toDomain() }
+                ?: emptyList()
+            if (cached.isNotEmpty()) {
+                Result.success(cached)
+            } else {
+                Log.e("SupabasePaymentRepo", "fetchPaymentsForStudentHistoryResult failed: ${e.message}", e)
+                Result.failure(e)
+            }
         }
     }
 
@@ -338,8 +357,13 @@ class SupabasePaymentRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabasePaymentRepo", "fetchPaymentForStudentResult failed: ${e.message}", e)
-            Result.failure(e)
+            val cached = paymentDaoProvider()?.getPaymentSync(teacherId, studentId, year, month)?.toDomain()
+            if (cached != null) {
+                Result.success(cached)
+            } else {
+                Log.e("SupabasePaymentRepo", "fetchPaymentForStudentResult failed: ${e.message}", e)
+                Result.failure(e)
+            }
         }
     }
 
@@ -440,11 +464,16 @@ class SupabasePaymentRepository(
         month: Int,
         amount: Double
     ): Result<LessonPayment> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
         val currentResult = fetchPaymentForStudentResult(studentId, year, month)
-        if (currentResult.isFailure) {
-            return@withContext Result.failure(currentResult.exceptionOrNull() ?: Exception("تعذر التحقق من حالة الدفع."))
+        val currentPayment = if (currentResult.isSuccess) {
+            currentResult.getOrNull()
+        } else {
+            val dao = paymentDaoProvider()
+                ?: return@withContext Result.failure(currentResult.exceptionOrNull() ?: Exception("تعذر التحقق من حالة الدفع."))
+            dao.getPaymentSync(teacherId, studentId, year, month)?.toDomain()
         }
-        val currentPayment = currentResult.getOrNull()
         val newStatus = !(currentPayment?.isPaid ?: false)
         val currentAmount = if (amount > 0) amount else (currentPayment?.amount ?: 0.0)
         setPaymentStatus(studentId, year, month, newStatus, currentAmount)

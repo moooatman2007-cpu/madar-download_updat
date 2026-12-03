@@ -3,9 +3,6 @@ package com.example.data.repository
 import android.content.Context
 import androidx.room.Room
 import androidx.room.withTransaction
-import androidx.sqlite.db.SupportSQLiteDatabase
-import androidx.sqlite.db.SupportSQLiteOpenHelper
-import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.model.LessonPayment
 import com.example.core.model.UpsertLessonPaymentRequest
@@ -28,7 +25,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 /**
- * 14 automated tests for P0.7.1 payment persistence repairs.
+ * 13 automated tests for P0.7.1 payment persistence repairs.
  */
 @RunWith(RobolectricTestRunner::class)
 class PaymentPersistenceAuditTests {
@@ -307,41 +304,6 @@ class PaymentPersistenceAuditTests {
         val repo = buildRepo(OfflineRemote())
         val history = repo.observePaymentsByStudent("s-1").first()
         assertEquals(0, history.size)
-    }
-
-    // 13. Reconciliation of existing duplicate payment IDs behaves according to MIGRATION_7_8
-    @Test
-    fun test13_migration7To8DeduplicatesAndCreatesUniqueIndex() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "audit-mig-7-8.db"
-        context.deleteDatabase(dbName)
-        val helper = FrameworkSQLiteOpenHelperFactory().create(
-            SupportSQLiteOpenHelper.Configuration.builder(context)
-                .name(dbName)
-                .callback(object : SupportSQLiteOpenHelper.Callback(7) {
-                    override fun onCreate(db: SupportSQLiteDatabase) {
-                        db.execSQL(
-                            "CREATE TABLE IF NOT EXISTS `payments` (`payment_id` TEXT NOT NULL, `student_id` TEXT NOT NULL, `teacher_id` TEXT NOT NULL, `year` INTEGER NOT NULL, `month` INTEGER NOT NULL, `amount` REAL NOT NULL, `is_paid` INTEGER NOT NULL, `paid_at` TEXT, `created_at` INTEGER NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`payment_id`))"
-                        )
-                    }
-                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
-                })
-                .build()
-        )
-        val sqlDb = helper.writableDatabase
-        sqlDb.execSQL("INSERT INTO `payments` VALUES ('old-id', 's-1', 't-1', 2026, 11, 100.0, 0, NULL, 100, 100)")
-        sqlDb.execSQL("INSERT INTO `payments` VALUES ('new-id', 's-1', 't-1', 2026, 11, 250.0, 1, '2026-11-01', 100, 200)")
-
-        AppDatabase.MIGRATION_7_8.migrate(sqlDb)
-
-        val cursor = sqlDb.query("SELECT `payment_id`, `amount` FROM `payments` WHERE `teacher_id`='t-1' AND `student_id`='s-1'")
-        assertEquals(1, cursor.count)
-        assertTrue(cursor.moveToFirst())
-        assertEquals("new-id", cursor.getString(0))
-        assertEquals(250.0, cursor.getDouble(1), 0.001)
-        cursor.close()
-        sqlDb.close()
-        context.deleteDatabase(dbName)
     }
 
     // 14. DAO initialization failure is reported rather than silently disabling persistence

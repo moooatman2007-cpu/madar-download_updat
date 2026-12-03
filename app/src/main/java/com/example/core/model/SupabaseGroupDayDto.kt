@@ -10,14 +10,18 @@ data class SupabaseGroupDayDto(
     @SerialName("day_of_week") val dayOfWeek: String
 )
 
-fun GroupDay.toSupabaseDto(): SupabaseGroupDayDto = SupabaseGroupDayDto(
-    teacherId = teacherId,
-    groupId = groupId,
-    dayOfWeek = dayOfWeek
-)
+fun GroupDay.toSupabaseDto(): SupabaseGroupDayDto {
+    val canonicalDay = GroupDayMapper.toCanonicalEnglishOrNull(dayOfWeek)
+        ?: throw IllegalArgumentException("Invalid day_of_week for Supabase group_days: '$dayOfWeek'")
+    return SupabaseGroupDayDto(
+        teacherId = teacherId,
+        groupId = groupId,
+        dayOfWeek = canonicalDay
+    )
+}
 
 fun SupabaseGroupDayDto.toDomain(): GroupDay = GroupDay(
     teacherId = teacherId,
     groupId = groupId,
-    dayOfWeek = dayOfWeek
+    dayOfWeek = GroupDayMapper.toCanonicalEnglishOrNull(dayOfWeek) ?: dayOfWeek.trim()
 )

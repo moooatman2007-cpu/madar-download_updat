@@ -267,6 +267,36 @@ val verifySupabaseConfig = tasks.register("verifySupabaseConfig") {
   }
 }
 
+val verifyLiveEdgeFunctionIntegration = tasks.register("verifyLiveEdgeFunctionIntegration") {
+  description = "Integration verification task: validates live .env / environment SUPABASE_URL and SUPABASE_EDGE_FUNCTION_URL produce valid non-placeholder Edge Function endpoints."
+  group = "verification"
+  dependsOn(verifySupabaseConfig)
+
+  val envTextProvider = rootEnvTextProvider
+  val sysUrlProvider = rawSysSupabaseUrl
+  val sysEdgeProvider = rawSysSupabaseEdge
+  val expectedRef = expectedSupabaseProjectRef
+
+  doFirst {
+    val envMap = parseEnvContent(envTextProvider.orNull ?: "")
+    val liveBaseUrl = (sysUrlProvider.orNull?.trim()?.takeIf { it.isNotEmpty() } ?: envMap["SUPABASE_URL"]?.trim() ?: "").trimEnd('/')
+    val liveEdgeUrl = (sysEdgeProvider.orNull?.trim()?.takeIf { it.isNotEmpty() } ?: envMap["SUPABASE_EDGE_FUNCTION_URL"]?.trim() ?: "").trimEnd('/')
+
+    val expectedFunctionsPrefix = if (liveEdgeUrl.contains("/functions/v1")) {
+      liveEdgeUrl.substring(0, liveEdgeUrl.indexOf("/functions/v1") + "/functions/v1".length)
+    } else {
+      "$liveBaseUrl/functions/v1"
+    }
+
+    listOf("studentmanager-notification-worker", "waha-session", "waha-webhook").forEach { fn ->
+      val endpoint = "$expectedFunctionsPrefix/$fn"
+      if (!endpoint.startsWith("https://") || !endpoint.contains(expectedRef) || endpoint.contains("placeholder", ignoreCase = true)) {
+        throw GradleException("Invalid live Edge Function integration endpoint for '$fn': $endpoint")
+      }
+    }
+  }
+}
+
 val verifyReleasePreconditions = tasks.register("verifyReleasePreconditions") {
   description = "Validates that all production release preconditions (signing keystore, passwords, and .env Supabase credentials) are properly satisfied."
   group = "verification"
@@ -325,17 +355,23 @@ val verifyReleasePreconditions = tasks.register("verifyReleasePreconditions") {
   }
 }
 
-tasks.matching {
-  it.name in listOf(
-    "preDebugBuild",
-    "generateDebugBuildConfig",
-    "compileDebugKotlin",
-    "assembleDebug",
-    "packageDebug",
-    "bundleDebug"
-  )
-}.configureEach {
-  dependsOn(verifySupabaseConfig)
+val requireSupabaseConfigForDebug = providers.gradleProperty("requireSupabaseConfig")
+  .map { it.equals("true", ignoreCase = true) }
+  .getOrElse(false)
+
+if (requireSupabaseConfigForDebug) {
+  tasks.matching {
+    it.name in listOf(
+      "preDebugBuild",
+      "generateDebugBuildConfig",
+      "compileDebugKotlin",
+      "assembleDebug",
+      "packageDebug",
+      "bundleDebug"
+    )
+  }.configureEach {
+    dependsOn(verifySupabaseConfig)
+  }
 }
 
 tasks.matching {

@@ -318,15 +318,28 @@ class SupabaseRecitationRepository(
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب التسميعات."))
             }
-            replaceScopedRecitationsInMemory(teacherId, list) {
-                it.studentId == studentId && it.date in startDate..endDate
+            val pendingIds = pendingRecitationIds(teacherId)
+            val safeRemote = list.filterNot { it.recitationId in pendingIds }
+            if (safeRemote.isNotEmpty()) {
+                recitationDaoProvider()?.upsertRecitations(safeRemote.map { it.toEntity() })
+            }
+            replaceScopedRecitationsInMemory(teacherId, safeRemote) {
+                it.studentId == studentId && it.date in startDate..endDate && it.recitationId !in pendingIds
             }
             Result.success(list)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseRecitationRepo", "fetchRecitationsForStudentByMonthResult failed: ${e.message}", e)
-            Result.failure(e)
+            val cached = recitationDaoProvider()
+                ?.getRecitationsByStudentAndRangeSync(teacherId, studentId, startDate, endDate)
+                ?.map { it.toDomain() }
+                ?: emptyList()
+            if (cached.isNotEmpty()) {
+                Result.success(cached)
+            } else {
+                Log.e("SupabaseRecitationRepo", "fetchRecitationsForStudentByMonthResult failed: ${e.message}", e)
+                Result.failure(e)
+            }
         }
     }
 
@@ -385,6 +398,11 @@ class SupabaseRecitationRepository(
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب التسميعات."))
+            }
+            val pendingIds = pendingRecitationIds(teacherId)
+            val safeRemote = list.filterNot { it.recitationId in pendingIds }
+            if (safeRemote.isNotEmpty()) {
+                recitationDaoProvider()?.upsertRecitations(safeRemote.map { it.toEntity() })
             }
             _sessionRecitations.value = teacherId to list.sortedByDescending { it.date }
             Result.success(list)
@@ -658,14 +676,18 @@ class SupabaseRecitationRepository(
                 return@withContext null
             }
             if (recitation != null) {
+                val isPending = recitationId in pendingRecitationIds(teacherId)
+                if (!isPending) {
+                    recitationDaoProvider()?.upsertSingleRecitation(recitation.toEntity())
+                }
                 upsertRecitationInMemory(teacherId, recitation)
             }
-            recitation
+            recitation ?: recitationDaoProvider()?.getRecitationByIdSync(teacherId, recitationId)?.toDomain()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseRecitationRepo", "getRecitationById failed: ${e.message}", e)
-            null
+            recitationDaoProvider()?.getRecitationByIdSync(teacherId, recitationId)?.toDomain()
         }
     }
 }

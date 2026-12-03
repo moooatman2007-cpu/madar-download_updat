@@ -255,14 +255,25 @@ class SupabaseHomeworkRepository(
             fetchHomeworkForStudentByMonthResult(studentId, year, month)
         }
 
-        _sessionHomework
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList()
-                else list.filter { it.studentId == studentId && it.date in startDate..endDate }
-                    .sortedByDescending { it.date }
-            }
-            .collect { send(it) }
+        val dao = homeworkDaoProvider()
+        if (dao != null) {
+            dao.getHomeworkByStudentAndRange(teacherId, studentId, startDate, endDate)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionHomework
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list.filter { it.studentId == studentId && it.date in startDate..endDate }
+                        .sortedByDescending { it.date }
+                }
+                .collect { send(it) }
+        }
     }.flowOn(ioDispatcher)
 
     override suspend fun fetchHomeworkForStudentByMonthResult(
@@ -283,15 +294,33 @@ class SupabaseHomeworkRepository(
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب الواجبات."))
             }
-            replaceScopedHomeworkInMemory(teacherId, list) {
-                it.studentId == studentId && it.date in startDate..endDate
+            val pendingIds = outboxDaoProvider()
+                ?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("HOMEWORK", ignoreCase = true) }
+                ?.map { it.entityId }
+                ?.toSet()
+                ?: emptySet()
+            val safeRemote = list.filterNot { it.homeworkId in pendingIds }
+            if (safeRemote.isNotEmpty()) {
+                homeworkDaoProvider()?.upsertHomeworkList(safeRemote.map { it.toEntity() })
+            }
+            replaceScopedHomeworkInMemory(teacherId, safeRemote) {
+                it.studentId == studentId && it.date in startDate..endDate && it.homeworkId !in pendingIds
             }
             Result.success(list)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseHomeworkRepo", "fetchHomeworkForStudentByMonthResult failed: ${e.message}", e)
-            Result.failure(e)
+            val cached = homeworkDaoProvider()
+                ?.getHomeworkByStudentAndRangeSync(teacherId, studentId, startDate, endDate)
+                ?.map { it.toDomain() }
+                ?: emptyList()
+            if (cached.isNotEmpty()) {
+                Result.success(cached)
+            } else {
+                Log.e("SupabaseHomeworkRepo", "fetchHomeworkForStudentByMonthResult failed: ${e.message}", e)
+                Result.failure(e)
+            }
         }
     }
 
@@ -304,6 +333,16 @@ class SupabaseHomeworkRepository(
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب الواجبات."))
+            }
+            val pendingIds = outboxDaoProvider()
+                ?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("HOMEWORK", ignoreCase = true) }
+                ?.map { it.entityId }
+                ?.toSet()
+                ?: emptySet()
+            val safeRemote = list.filterNot { it.homeworkId in pendingIds }
+            if (safeRemote.isNotEmpty()) {
+                homeworkDaoProvider()?.upsertHomeworkList(safeRemote.map { it.toEntity() })
             }
             _sessionHomework.value = teacherId to list.sortedByDescending { it.date }
             Result.success(list)
@@ -327,12 +366,23 @@ class SupabaseHomeworkRepository(
             refreshHomeworkForTeacher()
         }
 
-        _sessionHomework
-            .map { (owner, list) ->
-                val current = resolveActiveTeacherId()
-                if (current == null || owner != current) emptyList() else list
-            }
-            .collect { send(it) }
+        val dao = homeworkDaoProvider()
+        if (dao != null) {
+            dao.getHomeworkByTeacher(teacherId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionHomework
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList() else list
+                }
+                .collect { send(it) }
+        }
     }.flowOn(ioDispatcher)
 
     override suspend fun addHomework(
@@ -490,22 +540,50 @@ class SupabaseHomeworkRepository(
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
 
+        val homeworkDao = homeworkDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحذف الواجب."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "HOMEWORK_DELETE_${teacherId}_${homeworkId}"
+        val outboxOp = OutboxEntity(
+            id = outboxId,
+            operationType = "DELETE",
+            entityType = "HOMEWORK",
+            entityId = homeworkId,
+            payload = "{}",
+            createdAt = nowMillis,
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        transactionRunner {
+            homeworkDao.deleteById(teacherId, homeworkId)
+            outboxDao.insertOperation(outboxOp)
+        }
+        val (owner, current) = _sessionHomework.value
+        if (owner == teacherId) {
+            _sessionHomework.value = teacherId to current.filterNot { it.homeworkId == homeworkId }
+        }
+        outboxScheduler()
+
         try {
             remoteDataSource.deleteHomework(teacherId, homeworkId)
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حذف الواجب."))
             }
-            val (owner, current) = _sessionHomework.value
-            if (owner == teacherId) {
-                _sessionHomework.value = teacherId to current.filterNot { it.homeworkId == homeworkId }
+            val latestOutbox = outboxDao.getOperationById(outboxId)
+            if (latestOutbox != null && latestOutbox.createdAt == nowMillis) {
+                outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseHomeworkRepo", "deleteHomework failed: ${e.message}", e)
-            Result.failure(e)
+            Log.w("SupabaseHomeworkRepo", "deleteHomework remote failed, Outbox remains PENDING: ${e.message}")
+            Result.success(Unit)
         }
     }
 
@@ -518,14 +596,21 @@ class SupabaseHomeworkRepository(
                 return@withContext null
             }
             if (homework != null) {
+                val isPending = outboxDaoProvider()
+                    ?.getUnsyncedOperationsForTeacher(teacherId)
+                    ?.any { it.entityType.equals("HOMEWORK", ignoreCase = true) && it.entityId == homeworkId }
+                    ?: false
+                if (!isPending) {
+                    homeworkDaoProvider()?.upsertSingleHomework(homework.toEntity())
+                }
                 upsertHomeworkInMemory(teacherId, homework)
             }
-            homework
+            homework ?: homeworkDaoProvider()?.getHomeworkByIdSync(teacherId, homeworkId)?.toDomain()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseHomeworkRepo", "getHomeworkById failed: ${e.message}", e)
-            null
+            homeworkDaoProvider()?.getHomeworkByIdSync(teacherId, homeworkId)?.toDomain()
         }
     }
 }

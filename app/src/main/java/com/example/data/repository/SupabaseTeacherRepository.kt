@@ -11,6 +11,7 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.storage.storage
 import com.example.util.isOfflineOrNetworkError
+import com.example.util.isAuthOrForbiddenError
 import io.ktor.http.ContentType
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -21,6 +22,74 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+interface TeacherProfileCache {
+    fun get(teacherId: String): Teacher?
+    fun save(teacher: Teacher)
+    fun clear(teacherId: String)
+}
+
+class PersistentTeacherProfileCache(
+    context: android.content.Context
+) : TeacherProfileCache {
+    private val appContext = context.applicationContext
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    private fun getSettings(): com.russhwolf.settings.Settings {
+        return try {
+            val encrypted = com.example.data.auth.KeystoreEncryptedSettings(
+                context = appContext,
+                prefsName = PREFS_NAME,
+                legacyPrefsName = null
+            )
+            encrypted.hasKey("__probe__")
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            encrypted
+        } catch (_: Throwable) {
+            val prefs = appContext.getSharedPreferences(FALLBACK_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+            com.russhwolf.settings.SharedPreferencesSettings(prefs)
+        }
+    }
+
+    override fun get(teacherId: String): Teacher? {
+        if (teacherId.isBlank()) return null
+        return try {
+            val raw = getSettings().getStringOrNull("$KEY_PREFIX$teacherId") ?: return null
+            val decoded = json.decodeFromString<Teacher>(raw)
+            if (decoded.id == teacherId) decoded else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    override fun save(teacher: Teacher) {
+        if (teacher.id.isBlank()) return
+        try {
+            getSettings().putString("$KEY_PREFIX${teacher.id}", json.encodeToString(teacher))
+        } catch (e: Exception) {
+            Log.w("TeacherProfileCache", "Failed to persist verified teacher profile: ${e.javaClass.simpleName}")
+        }
+    }
+
+    override fun clear(teacherId: String) {
+        if (teacherId.isBlank()) return
+        try {
+            getSettings().remove("$KEY_PREFIX$teacherId")
+        } catch (_: Exception) {
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "madar_teacher_profile_enc"
+        private const val FALLBACK_PREFS_NAME = "madar_teacher_profile_fallback"
+        private const val KEY_PREFIX = "teacher_profile_"
+    }
+}
 
 class SupabaseTeacherRepository(
     private val client: SupabaseClient = SupabaseClientProvider.client,
@@ -31,7 +100,8 @@ class SupabaseTeacherRepository(
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
     },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val localCache: TeacherProfileCache? = null
 ) : TeacherRepository {
 
     private val _currentTeacher = MutableStateFlow<Teacher?>(null)
@@ -74,16 +144,47 @@ class SupabaseTeacherRepository(
             return@withContext null
         }
 
-        // Execute PostgREST query directly.
-        // If this throws an exception (network error, timeout, 500), let it propagate
-        // so callers can distinguish between query failure and a truly missing record.
-        val result = client.postgrest["teachers"]
-            .select {
-                filter {
-                    eq("id", teacherId)
+        // Execute PostgREST query directly with offline fallback for robust offline startup.
+        val result = try {
+            client.postgrest["teachers"]
+                .select {
+                    filter {
+                        eq("id", teacherId)
+                    }
                 }
+                .decodeSingleOrNull<Teacher>()
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            if (e.isAuthOrForbiddenError()) {
+                localCache?.clear(teacherId)
+                clearCache()
+                throw e
             }
-            .decodeSingleOrNull<Teacher>()
+            val cached = _currentTeacher.value
+            if (cached != null && cached.id == teacherId) {
+                // Respect exact cached status (active, pending, suspended, etc.) without faking active
+                return@withContext cached
+            }
+            val diskCached = localCache?.get(teacherId)
+            if (diskCached != null && diskCached.id == teacherId) {
+                // Respect exact persisted verified status across cold offline restarts
+                _currentTeacher.value = diskCached
+                return@withContext diskCached
+            }
+            if (e.isOfflineOrNetworkError()) {
+                // No cached teacher data. Do NOT assume active! Default to pending (unverified) status.
+                val unverifiedTeacher = Teacher(
+                    id = teacherId,
+                    email = user?.email ?: "",
+                    fullName = user?.userMetadata?.get("full_name")?.toString()?.replace("\"", "") ?: "المدرس",
+                    educationalStage = user?.userMetadata?.get("educational_stage")?.toString()?.replace("\"", ""),
+                    accountStatus = "pending"
+                )
+                _currentTeacher.value = unverifiedTeacher
+                return@withContext unverifiedTeacher
+            }
+            throw e
+        }
 
         if (!isStillAuthorized(teacherId)) {
             clearCache()
@@ -95,11 +196,15 @@ class SupabaseTeacherRepository(
             id = teacherId,
             email = user?.email ?: "",
             fullName = user?.userMetadata?.get("full_name")?.toString()?.replace("\"", "") ?: "",
-            educationalStage = metaStage
+            educationalStage = metaStage,
+            accountStatus = "pending"
         )).let { t ->
             if (t.educationalStage == null && !metaStage.isNullOrBlank()) {
                 t.copy(educationalStage = metaStage)
             } else t
+        }
+        if (result != null) {
+            localCache?.save(finalTeacher)
         }
         _currentTeacher.value = finalTeacher
         finalTeacher
@@ -161,17 +266,24 @@ class SupabaseTeacherRepository(
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ البيانات."))
             }
 
+            val existing = _currentTeacher.value?.takeIf { it.id == teacherId } ?: localCache?.get(teacherId)
             val updated = Teacher(
                 id = teacherId,
-                email = user?.email ?: _currentTeacher.value?.email ?: "",
+                email = user?.email ?: existing?.email ?: "",
                 fullName = fullName,
                 phoneNumber = phoneNumber?.ifBlank { null },
                 subject = subject?.ifBlank { null },
                 centerName = centerName?.ifBlank { null },
                 educationalStage = educationalStage?.ifBlank { null },
-                avatarUrl = avatarUrl
+                avatarUrl = avatarUrl,
+                themeMode = existing?.themeMode ?: "SYSTEM",
+                accountStatus = existing?.accountStatus ?: "pending",
+                planId = existing?.planId,
+                subscriptionStatus = existing?.subscriptionStatus,
+                subscriptionEndDate = existing?.subscriptionEndDate
             )
 
+            localCache?.save(updated)
             _currentTeacher.value = updated
             Result.success(updated)
         } catch (e: CancellationException) {

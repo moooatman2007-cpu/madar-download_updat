@@ -8,10 +8,13 @@ object RepositoryProvider {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        com.example.data.local.DatabaseProvider.init(context)
+        com.example.data.sync.OutboxSyncScheduler.init(context)
     }
 
     val teacherRepository: TeacherRepository by lazy {
-        SupabaseTeacherRepository()
+        val cache = appContext?.let { PersistentTeacherProfileCache(it) }
+        SupabaseTeacherRepository(localCache = cache)
     }
 
     val gradeRepository: GradeRepository by lazy {

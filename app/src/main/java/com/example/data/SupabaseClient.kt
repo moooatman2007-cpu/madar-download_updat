@@ -60,18 +60,39 @@ object SupabaseClientProvider {
             }
         }
 
-    val baseUrl: String by lazy {
-        val supabaseUrl = try {
-            BuildConfig.SUPABASE_URL
-        } catch (e: Exception) {
-            ""
-        }
-        if (supabaseUrl.isNotBlank() && !supabaseUrl.contains("placeholder")) {
+    internal data class EndpointConfigOverride(
+        val supabaseUrl: String?,
+        val edgeFunctionUrl: String?
+    )
+
+    @Volatile
+    internal var endpointConfigOverrideForTesting: EndpointConfigOverride? = null
+
+    private fun readBuildConfigSupabaseUrl(): String = try {
+        BuildConfig.SUPABASE_URL
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun readBuildConfigEdgeFunctionUrl(): String = try {
+        BuildConfig.SUPABASE_EDGE_FUNCTION_URL
+    } catch (_: Exception) {
+        ""
+    }
+
+    internal fun resolveBaseUrl(rawUrl: String?): String {
+        val supabaseUrl = (rawUrl ?: "").trim()
+        return if (supabaseUrl.isNotBlank() && !supabaseUrl.contains("placeholder", ignoreCase = true)) {
             supabaseUrl.trimEnd('/')
         } else {
             "https://placeholder.supabase.co"
         }
     }
+
+    val baseUrl: String
+        get() = resolveBaseUrl(
+            endpointConfigOverrideForTesting?.supabaseUrl ?: readBuildConfigSupabaseUrl()
+        )
 
     /**
      * Resolves an Edge Function endpoint URL deterministically.
@@ -113,11 +134,8 @@ object SupabaseClientProvider {
     }
 
     fun getEdgeFunctionUrl(functionName: String): String {
-        val configuredUrl = try {
-            BuildConfig.SUPABASE_EDGE_FUNCTION_URL
-        } catch (_: Exception) {
-            ""
-        }
+        val configuredUrl = endpointConfigOverrideForTesting?.edgeFunctionUrl
+            ?: readBuildConfigEdgeFunctionUrl()
         return resolveEdgeFunctionUrl(configuredUrl, baseUrl, functionName)
     }
 
@@ -139,11 +157,11 @@ object SupabaseClientProvider {
             supabaseKey = if (supabaseKey.isNotBlank()) supabaseKey else "placeholder-key"
         ) {
             requestTimeout = 60.seconds
+            val customSettings = getSettings()
             install(Auth) {
                 scheme = "studentmanager"
                 host = "login-callback"
                 defaultRedirectUrl = "studentmanager://login-callback"
-                val customSettings = getSettings()
                 sessionManager = if (customSettings != null) {
                     io.github.jan.supabase.auth.SettingsSessionManager(customSettings)
                 } else {
@@ -165,7 +183,20 @@ object SupabaseClientProvider {
                 }
             }
             install(Postgrest)
-            install(Storage)
+            install(Storage) {
+                resumable {
+                    cache = if (customSettings != null) {
+                        io.github.jan.supabase.storage.resumable.SettingsResumableCache(customSettings)
+                    } else {
+                        try {
+                            io.github.jan.supabase.storage.resumable.SettingsResumableCache()
+                        } catch (t: Throwable) {
+                            Log.w("SupabaseClient", "Resumable upload settings cache unavailable, using memory", t)
+                            io.github.jan.supabase.storage.resumable.MemoryResumableCache()
+                        }
+                    }
+                }
+            }
             defaultSerializer = KotlinXSerializer(Json {
                 ignoreUnknownKeys = true
                 isLenient = true

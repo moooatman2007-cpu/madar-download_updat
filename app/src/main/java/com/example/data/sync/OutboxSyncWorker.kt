@@ -1,614 +1,390 @@
 package com.example.data.sync
 
-import android.util.Log
-
 import android.content.Context
+import android.util.Log
+import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.example.core.model.Grade
+import com.example.core.model.GroupDay
+import com.example.core.model.GroupDayMapper
 import com.example.core.model.InsertStudentRequest
 import com.example.core.model.SoftDeleteStudentRequest
-import com.example.core.model.Student
+import com.example.core.model.SupabaseExamDto
 import com.example.core.model.SupabaseGroupDayDto
 import com.example.core.model.SupabaseGroupDto
+import com.example.core.model.SupabaseHomeworkDto
 import com.example.core.model.SupabaseRecitationDto
-import com.example.core.model.SupabaseAttendanceDto
 import com.example.core.model.SupabaseStudentInsertDto
+import com.example.core.model.UpdateGroupActiveDto
+import com.example.core.model.UpdateStudentOnlineDto
 import com.example.core.model.UpdateStudentRequest
 import com.example.core.model.UpsertAttendanceRequest
-import com.example.data.SupabaseClientProvider
+import com.example.core.model.UpsertLessonPaymentRequest
+import com.example.core.model.toDomain
+import com.example.data.auth.AccountSessionManager
+import com.example.data.local.AppDatabase
 import com.example.data.local.DatabaseProvider
-import com.example.data.local.dao.StudentDao
 import com.example.data.local.entity.OutboxEntity
 import com.example.data.local.mapper.toEntity
-import io.github.jan.supabase.auth.auth
-import io.github.jan.supabase.exceptions.RestException
-import io.github.jan.supabase.postgrest.postgrest
+import com.example.data.repository.AttendanceRemoteDataSource
+import com.example.data.repository.ExamRemoteDataSource
+import com.example.data.repository.GradeRemoteDataSource
+import com.example.data.repository.GroupRemoteDataSource
+import com.example.data.repository.HomeworkRemoteDataSource
+import com.example.data.repository.PaymentRemoteDataSource
+import com.example.data.repository.RecitationRemoteDataSource
+import com.example.data.repository.StudentRemoteDataSource
+import com.example.data.repository.SupabaseAttendanceRemoteDataSource
+import com.example.data.repository.SupabaseExamRemoteDataSource
+import com.example.data.repository.SupabaseGradeRemoteDataSource
+import com.example.data.repository.SupabaseGroupRemoteDataSource
+import com.example.data.repository.SupabaseHomeworkRemoteDataSource
+import com.example.data.repository.SupabasePaymentRemoteDataSource
+import com.example.data.repository.SupabaseRecitationRemoteDataSource
+import com.example.data.repository.SupabaseStudentRemoteDataSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 
+data class OutboxRemoteDependencies(
+    val gradeRemote: GradeRemoteDataSource = SupabaseGradeRemoteDataSource(),
+    val groupRemote: GroupRemoteDataSource = SupabaseGroupRemoteDataSource(),
+    val studentRemote: StudentRemoteDataSource = SupabaseStudentRemoteDataSource(),
+    val attendanceRemote: AttendanceRemoteDataSource = SupabaseAttendanceRemoteDataSource(),
+    val recitationRemote: RecitationRemoteDataSource = SupabaseRecitationRemoteDataSource(),
+    val examRemote: ExamRemoteDataSource = SupabaseExamRemoteDataSource(),
+    val homeworkRemote: HomeworkRemoteDataSource = SupabaseHomeworkRemoteDataSource(),
+    val paymentRemote: PaymentRemoteDataSource = SupabasePaymentRemoteDataSource()
+)
+
+data class OutboxSyncReport(
+    val syncedCount: Int = 0,
+    val retryableFailureCount: Int = 0,
+    val permanentFailureCount: Int = 0
+)
+
 class OutboxSyncWorker(
-    context: Context,
-    params: WorkerParameters
-) : CoroutineWorker(context, params) {
-
-    private val db = try { DatabaseProvider.getDatabase(context) } catch (_: Exception) { null }
-    private val outboxDao = db?.outboxDao()
-    private val studentDao = db?.studentDao()
-    private val client = SupabaseClientProvider.client
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
-
-    companion object {
-        internal var operationProcessor: (suspend (OutboxEntity) -> Unit)? = null
-
-        private val PERMANENT_PHRASES = listOf(
-            "violates foreign key",
-            "violates unique constraint",
-            "duplicate key value",
-            "bad request",
-            "unprocessable"
-        )
-        // foreign_key_violation, unique_violation, not_null_violation, undefined_table, undefined_column
-        private val PERMANENT_SQLSTATE = Regex("\\b(23503|23505|23502|42p01|42703)\\b")
-        private val PERMANENT_HTTP = Regex("\\b(400|404|422)\\b\\s*[:\\-]?\\s*(bad request|not found|unprocessable)")
-
-        suspend fun reconcileStudentInRoom(
-            studentDao: StudentDao?,
-            serverStudent: Student,
-            teacherId: String
-        ) {
-            if (studentDao == null || !com.example.data.auth.AccountSessionManager.isSessionActive(teacherId)) return
-            val existing = studentDao.getStudentByIdSync(teacherId, serverStudent.studentId)
-            val reconciled = serverStudent.copy(
-                groupId = existing?.groupId ?: serverStudent.groupId
-            )
-            if (!com.example.data.auth.AccountSessionManager.isSessionActive(teacherId)) return
-            studentDao.upsertStudent(reconciled.toEntity())
-        }
-    }
+    appContext: Context,
+    workerParams: WorkerParameters
+) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        val dao = outboxDao ?: return Result.success()
+        DatabaseProvider.init(applicationContext)
+        val activeTeacherId = AccountSessionManager.getActiveTeacherId()?.takeIf { it.isNotBlank() }
+            ?: return Result.success()
 
-        val user = try {
-            client.auth.currentUserOrNull()
-        } catch (e: Exception) {
-            null
-        }
-
-        val teacherId = SupabaseClientProvider.mockTeacherId ?: user?.id
-        if (teacherId == null || !com.example.data.auth.AccountSessionManager.isSessionActive(teacherId)) {
+        if (!AccountSessionManager.isSessionActive(activeTeacherId)) {
             return Result.success()
         }
 
-        val operations = try {
-            dao.getPendingOperationsForTeacher(teacherId)
-                .take(50)
-                .sortedWith(compareBy<OutboxEntity> { operationPriority(it) }.thenBy { it.createdAt })
+        val db = try {
+            DatabaseProvider.getDatabase()
         } catch (e: Exception) {
+            Log.e(TAG, "Cannot access AppDatabase in OutboxSyncWorker", e)
             return Result.retry()
         }
 
-        if (operations.isEmpty()) {
-            return Result.success()
-        }
+        val report = syncPendingOperations(
+            teacherId = activeTeacherId,
+            db = db,
+            remotes = OutboxRemoteDependencies(),
+            sessionChecker = { id -> AccountSessionManager.isSessionActive(id) }
+        )
 
-        val blockedEntities = mutableSetOf<String>()
-        var shouldRetryDueToTransientFailure = false
-
-        for (op in operations) {
-            if (isStopped || !com.example.data.auth.AccountSessionManager.isSessionActive(teacherId)) {
-                return Result.success()
-            }
-
-            val entityKey = getEntityKey(op)
-
-            // Skip operations that have already failed permanently or reached max retry threshold
-            if (op.status == "FAILED" || op.retryCount >= 5) {
-                blockedEntities.add(entityKey)
-                continue
-            }
-
-            // Entity-level dependency barrier: if an earlier operation on this entity failed, defer later operations
-            if (blockedEntities.contains(entityKey)) {
-                continue
-            }
-
-            // Parent-child dependency barrier: defer STUDENT UPDATE if its target GROUP failed
-            if (op.entityType.equals("STUDENT", ignoreCase = true) && op.operationType.equals("UPDATE", ignoreCase = true)) {
-                val targetGroupId = try {
-                    json.decodeFromString<UpdateStudentRequest>(op.payload).groupId
-                } catch (_: Exception) { null }
-                if (!targetGroupId.isNullOrBlank() && blockedEntities.contains("GROUP:$targetGroupId")) {
-                    continue
-                }
-            }
-
-            // Parent-child dependency barrier: defer ATTENDANCE UPSERT if its STUDENT or GROUP failed
-            if (op.entityType.equals("ATTENDANCE", ignoreCase = true) && op.operationType.equals("UPSERT", ignoreCase = true)) {
-                val attReq = try {
-                    json.decodeFromString<UpsertAttendanceRequest>(op.payload)
-                } catch (_: Exception) { null }
-                if (attReq != null) {
-                    if (blockedEntities.contains("STUDENT:${attReq.studentId}") ||
-                        (!attReq.groupId.isNullOrBlank() && blockedEntities.contains("GROUP:${attReq.groupId}"))
-                    ) {
-                        continue
-                    }
-                }
-            }
-
-            // Parent-child dependency barrier: defer RECITATION, EXAM, HOMEWORK if their STUDENT failed
-            if (op.operationType.equals("INSERT", ignoreCase = true) || op.operationType.equals("UPDATE", ignoreCase = true)) {
-                val studentId = when (op.entityType.uppercase()) {
-                    "RECITATION" -> try { json.decodeFromString<SupabaseRecitationDto>(op.payload).studentId } catch (_: Exception) { null }
-                    "EXAM" -> try { json.decodeFromString<com.example.core.model.SupabaseExamDto>(op.payload).studentId } catch (_: Exception) { null }
-                    "HOMEWORK" -> try { json.decodeFromString<com.example.core.model.SupabaseHomeworkDto>(op.payload).studentId } catch (_: Exception) { null }
-                    else -> null
-                }
-                if (!studentId.isNullOrBlank() && blockedEntities.contains("STUDENT:$studentId")) {
-                    continue
-                }
-            }
-
-            if (op.teacherId != null && op.teacherId != teacherId) {
-                dao.updateOperation(
-                    op.copy(
-                        status = "FAILED",
-                        lastError = "Tenant isolation mismatch"
-                    )
-                )
-                blockedEntities.add(entityKey)
-                continue
-            }
-
-            try {
-                val processor = operationProcessor
-                if (processor != null) {
-                    processor(op)
-                } else {
-                    processOperation(op)
-                }
-                dao.updateOperation(
-                    op.copy(
-                        status = "SYNCED",
-                        lastError = null
-                    )
-                )
-            } catch (e: Exception) {
-                val errorMsg = e.message ?: "Unknown error"
-                val isPermanent = isPermanentError(e)
-
-                val newRetryCount = op.retryCount + 1
-                val isMaxRetriesReached = newRetryCount >= 5
-                val newStatus = if (isPermanent || isMaxRetriesReached) "FAILED" else "PENDING"
-
-                dao.updateOperation(
-                    op.copy(
-                        status = newStatus,
-                        retryCount = newRetryCount,
-                        lastError = errorMsg
-                    )
-                )
-
-                blockedEntities.add(entityKey)
-
-                if (!isPermanent && !isMaxRetriesReached) {
-                    shouldRetryDueToTransientFailure = true
-                }
-            }
-        }
-
-        val remaining = dao.getPendingOperationsForTeacher(teacherId)
-        val hasPendingRemaining = remaining.any { it.status == "PENDING" && it.retryCount < 5 }
-        return if (shouldRetryDueToTransientFailure || hasPendingRemaining) {
-            Result.retry()
-        } else {
-            Result.success()
-        }
+        return if (report.retryableFailureCount > 0) Result.retry() else Result.success()
     }
 
-    private suspend fun processOperation(op: OutboxEntity) {
-        val entityType = op.entityType.uppercase()
-        val opType = op.operationType.uppercase()
-        val entityId = op.entityId
+    companion object {
+        private const val TAG = "OutboxSyncWorker"
+        private const val MAX_RETRIES = 10
+        private val json = Json { ignoreUnknownKeys = true }
 
-        when (entityType) {
-            "STUDENT" -> {
-                when (opType) {
+        fun dependencyPriority(op: OutboxEntity): Int {
+            val isDelete = op.operationType.equals("DELETE", ignoreCase = true)
+            val entity = op.entityType.uppercase()
+            return if (!isDelete) {
+                when (entity) {
+                    "GRADE" -> 1
+                    "GROUP" -> 2
+                    "GROUP_DAYS" -> 3
+                    "STUDENT" -> 4
+                    "ATTENDANCE" -> 5
+                    "RECITATION" -> 6
+                    "EXAM" -> 7
+                    "HOMEWORK" -> 8
+                    "PAYMENT" -> 9
+                    else -> 10
+                }
+            } else {
+                when (entity) {
+                    "PAYMENT" -> 11
+                    "HOMEWORK" -> 12
+                    "EXAM" -> 13
+                    "RECITATION" -> 14
+                    "ATTENDANCE" -> 15
+                    "STUDENT" -> 16
+                    "GROUP_DAYS" -> 17
+                    "GROUP" -> 18
+                    "GRADE" -> 19
+                    else -> 20
+                }
+            }
+        }
+
+        suspend fun syncPendingOperations(
+            teacherId: String,
+            db: AppDatabase,
+            remotes: OutboxRemoteDependencies = OutboxRemoteDependencies(),
+            sessionChecker: (String) -> Boolean = { AccountSessionManager.isSessionActive(it) }
+        ): OutboxSyncReport {
+            if (teacherId.isBlank() || !sessionChecker(teacherId)) {
+                return OutboxSyncReport()
+            }
+
+            val outboxDao = db.outboxDao()
+            val pendingOps = outboxDao.getUnsyncedOperationsForTeacher(teacherId)
+                .filter { it.status == "PENDING" || (it.status == "FAILED" && it.retryCount < MAX_RETRIES) }
+                .sortedWith(compareBy<OutboxEntity> { dependencyPriority(it) }.thenBy { it.createdAt })
+
+            var synced = 0
+            var retryable = 0
+            var permanent = 0
+
+            for (op in pendingOps) {
+                if (!sessionChecker(teacherId)) {
+                    break
+                }
+                if (op.teacherId != teacherId) {
+                    continue
+                }
+                val latest = outboxDao.getOperationById(op.id) ?: continue
+                if (latest.status == "SYNCED") continue
+
+                try {
+                    dispatchOperation(latest, db, remotes)
+
+                    val postOp = outboxDao.getOperationById(latest.id)
+                    if (postOp != null && postOp.createdAt == latest.createdAt) {
+                        outboxDao.updateOperation(
+                            postOp.copy(status = "SYNCED", lastError = null)
+                        )
+                    }
+                    synced++
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    val nextRetry = latest.retryCount + 1
+                    val isPermanent = isNonRetryableError(e) || nextRetry >= MAX_RETRIES
+                    outboxDao.updateOperation(
+                        latest.copy(
+                            status = if (isPermanent) "FAILED" else "PENDING",
+                            retryCount = nextRetry,
+                            lastError = e.message?.take(500) ?: e.javaClass.simpleName
+                        )
+                    )
+                    if (isPermanent) {
+                        permanent++
+                    } else {
+                        retryable++
+                    }
+                    Log.w(TAG, "Failed syncing outbox op ${latest.id} (${latest.entityType}/${latest.operationType}): ${e.message}")
+                }
+            }
+
+            return OutboxSyncReport(
+                syncedCount = synced,
+                retryableFailureCount = retryable,
+                permanentFailureCount = permanent
+            )
+        }
+
+        private fun isNonRetryableError(e: Exception): Boolean {
+            return e is SecurityException || e is IllegalArgumentException
+        }
+
+        private suspend fun dispatchOperation(
+            op: OutboxEntity,
+            db: AppDatabase,
+            remotes: OutboxRemoteDependencies
+        ) {
+            val teacherId = op.teacherId
+            val entityType = op.entityType.uppercase()
+            val opType = op.operationType.uppercase()
+
+            when (entityType) {
+                "GRADE" -> when (opType) {
                     "INSERT" -> {
-                        Log.d("SyncDiag", "WORKER INSERT START: entityId=$entityId, opId=${op.id}")
+                        val grade = json.decodeFromString<Grade>(op.payload)
+                        val saved = remotes.gradeRemote.insertGrade(
+                            teacherId = teacherId,
+                            id = grade.id,
+                            name = grade.name,
+                            displayOrder = grade.displayOrder
+                        ).copy(teacherId = teacherId)
+                        db.gradeDao().upsertGrade(saved.toEntity())
+                    }
+                    "UPDATE" -> {
+                        val grade = json.decodeFromString<Grade>(op.payload)
+                        val saved = remotes.gradeRemote.updateGrade(
+                            teacherId = teacherId,
+                            id = grade.id,
+                            name = grade.name,
+                            displayOrder = grade.displayOrder
+                        ).copy(teacherId = teacherId)
+                        db.gradeDao().upsertGrade(saved.toEntity())
+                    }
+                    "DELETE" -> remotes.gradeRemote.deleteGrade(teacherId, op.entityId)
+                }
+
+                "GROUP" -> when (opType) {
+                    "INSERT" -> {
+                        val dto = json.decodeFromString<SupabaseGroupDto>(op.payload)
+                        val created = remotes.groupRemote.createGroup(dto.toDomain().copy(teacherId = teacherId))
+                        db.groupDao().insertGroup(created.toEntity())
+                    }
+                    "UPDATE" -> {
+                        val dto = json.decodeFromString<SupabaseGroupDto>(op.payload)
+                        val updated = remotes.groupRemote.updateGroup(dto.toDomain().copy(teacherId = teacherId))
+                        db.groupDao().insertGroup(updated.toEntity())
+                    }
+                    "SET_ACTIVE" -> {
+                        val dto = json.decodeFromString<UpdateGroupActiveDto>(op.payload)
+                        val updated = remotes.groupRemote.setGroupActive(teacherId, op.entityId, dto.active)
+                        if (updated != null) {
+                            db.groupDao().insertGroup(updated.toEntity())
+                        }
+                    }
+                    "DELETE" -> {
+                        remotes.groupRemote.deleteGroupDays(teacherId, op.entityId)
+                        remotes.groupRemote.deleteGroupRow(teacherId, op.entityId)
+                    }
+                }
+
+                "GROUP_DAYS" -> if (opType == "REPLACE") {
+                    val dtos = json.decodeFromString<List<SupabaseGroupDayDto>>(op.payload)
+                    val canonicalDays = dtos.map { dto ->
+                        val canonical = GroupDayMapper.toCanonicalEnglishOrNull(dto.dayOfWeek)
+                            ?: throw IllegalArgumentException("Invalid day_of_week in outbox payload: '${dto.dayOfWeek}'")
+                        GroupDay(
+                            teacherId = teacherId,
+                            groupId = op.entityId,
+                            dayOfWeek = canonical
+                        )
+                    }.distinctBy { Triple(it.teacherId, it.groupId, it.dayOfWeek) }
+                    remotes.groupRemote.deleteGroupDays(teacherId, op.entityId)
+                    if (canonicalDays.isNotEmpty()) {
+                        remotes.groupRemote.insertGroupDays(canonicalDays)
+                    }
+                }
+
+                "STUDENT" -> when (opType) {
+                    "INSERT" -> {
                         val req = json.decodeFromString<InsertStudentRequest>(op.payload)
-                        val targetTeacherId = op.teacherId ?: req.teacherId
-                        val dto = SupabaseStudentInsertDto(
-                            id = if (req.id.isNotBlank()) req.id else entityId,
-                            teacherId = targetTeacherId,
+                        val insertDto = SupabaseStudentInsertDto(
+                            id = req.id.ifBlank { op.entityId },
+                            teacherId = teacherId,
                             gradeId = req.gradeId,
                             fullName = req.fullName,
                             parentPhone = req.parentPhone,
                             hasWhatsApp = req.hasWhatsApp,
                             alternativePhone = req.alternativePhone
                         )
-
-                        // Idempotent upsert on Supabase:
-                        // On first insert, server trigger generates official ST-XXXXX student_code.
-                        // On replay / retry, existing student row is updated without creating duplicates,
-                        // and trigger preserves original student_code.
-                        val response = client.postgrest["students"].upsert(dto) {
-                            select()
-                        }.decodeSingleOrNull<Student>()
-
-                        val reconciledStudent = response ?: try {
-                            client.postgrest["students"].select {
-                                filter {
-                                    eq("id", entityId)
-                                    eq("teacher_id", targetTeacherId)
-                                }
-                            }.decodeSingleOrNull<Student>()
-                        } catch (_: Exception) { null }
-
-                        if (reconciledStudent != null) {
-                            reconcileStudentInRoom(studentDao, reconciledStudent, targetTeacherId)
+                        val created = remotes.studentRemote.insertStudent(insertDto)
+                        val existingLocal = db.studentDao().getStudentByIdSync(teacherId, created.studentId)
+                        val merged = if (created.groupId == null && existingLocal?.groupId != null) {
+                            created.copy(groupId = existingLocal.groupId)
+                        } else {
+                            created
                         }
+                        db.studentDao().upsertStudent(merged.toEntity())
                     }
                     "UPDATE" -> {
                         val req = json.decodeFromString<UpdateStudentRequest>(op.payload)
-                        val targetTeacherId = op.teacherId ?: ""
-                        val response = client.postgrest["students"].update(req) {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", targetTeacherId)
-                            }
-                            select()
-                        }.decodeSingleOrNull<Student>()
-
-                        if (response != null) {
-                            reconcileStudentInRoom(studentDao, response, targetTeacherId)
-                        }
+                        val onlineDto = UpdateStudentOnlineDto(
+                            gradeId = req.gradeId,
+                            fullName = req.fullName,
+                            parentPhone = req.parentPhone,
+                            hasWhatsApp = req.hasWhatsApp,
+                            alternativePhone = req.alternativePhone,
+                            groupId = req.groupId
+                        )
+                        val updated = remotes.studentRemote.updateStudent(teacherId, op.entityId, onlineDto)
+                        db.studentDao().upsertStudent(updated.toEntity())
                     }
                     "DELETE" -> {
                         val req = json.decodeFromString<SoftDeleteStudentRequest>(op.payload)
-                        client.postgrest["students"].update(req) {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
+                        remotes.studentRemote.softDeleteStudent(teacherId, op.entityId, req.deletedAt)
                     }
                 }
-            }
-            "ATTENDANCE" -> {
-                when (opType) {
+
+                "ATTENDANCE" -> when (opType) {
                     "UPSERT" -> {
-                        val req = Json.decodeFromString<UpsertAttendanceRequest>(op.payload)
-                        val teacherId = op.teacherId ?: client.auth.currentUserOrNull()?.id ?: req.teacherId
-
-                        // 1. Query all attendance records for this student on this date for this teacher
-                        val existingList = client.postgrest["attendance"].select {
-                            filter {
-                                eq("student_id", req.studentId)
-                                eq("date", req.date)
-                                eq("teacher_id", teacherId)
-                            }
-                        }.decodeList<SupabaseAttendanceDto>()
-
-                        if (existingList.isNotEmpty()) {
-                            // There is an existing record for this student on this date.
-                            // Due to UNIQUE index (teacher_id, student_id, date), there should normally be at most one record.
-                            val existingRecord = existingList.first()
-
-                            // Check whether this operation is an exact idempotent retry of the same state,
-                            // or a conflict (different group, status, or note).
-                            val sameGroup = (existingRecord.groupId == req.groupId)
-                            val sameStatus = existingRecord.status.equals(req.status, ignoreCase = true)
-                            val sameNote = (existingRecord.note?.trim() ?: "") == (req.note?.trim() ?: "")
-
-                            if (sameGroup && sameStatus && sameNote) {
-                                // Idempotent replay: Server already has the identical record.
-                                // Do not update or overwrite anything; record is completely intact and safe.
-                                Log.i("OutboxSyncWorker", "Attendance record already exists identically for student ${req.studentId} on ${req.date}. No-op to preserve data integrity.")
-                            } else {
-                                // Conflict detected!
-                                // The record on server differs in group_id, status, or note.
-                                // Under strict non-destructive policy, we NEVER silently overwrite existing data.
-                                val conflictDetails = buildString {
-                                    append("Attendance conflict for student ${req.studentId} on ${req.date}: ")
-                                    if (!sameGroup) append("group mismatch (server=${existingRecord.groupId}, op=${req.groupId}); ")
-                                    if (!sameStatus) append("status mismatch (server=${existingRecord.status}, op=${req.status}); ")
-                                    if (!sameNote) append("note mismatch; ")
-                                }
-                                throw IllegalStateException("23505 conflict: $conflictDetails")
-                            }
+                        val req = json.decodeFromString<UpsertAttendanceRequest>(op.payload)
+                            .copy(teacherId = teacherId)
+                        val saved = remotes.attendanceRemote.upsertAttendance(req)
+                        db.withTransaction {
+                            db.attendanceDao().reconcileAttendance(teacherId, saved.toEntity())
+                        }
+                    }
+                    "DELETE" -> {
+                        val parts = op.entityId.split("_")
+                        if (parts.size >= 2 && parts[1].matches(Regex("\\d{4}-\\d{2}-\\d{2}"))) {
+                            remotes.attendanceRemote.deleteAttendanceByStudentAndDate(teacherId, parts[0], parts[1])
                         } else {
-                            // No existing record found during pre-check.
-                            // Use safe INSERT rather than UPSERT with onConflict, to prevent silently overwriting
-                            // an existing or concurrently created attendance record.
-                            try {
-                                client.postgrest["attendance"].insert(req)
-                            } catch (insEx: Exception) {
-                                // Specifically verify if the error is a UNIQUE constraint violation (23505)
-                                val isUnique = isUniqueViolation(insEx)
-                                if (isUnique) {
-                                    // Re-query server to inspect the competing record
-                                    val recheckList = client.postgrest["attendance"].select {
-                                        filter {
-                                            eq("student_id", req.studentId)
-                                            eq("date", req.date)
-                                            eq("teacher_id", teacherId)
-                                        }
-                                    }.decodeList<SupabaseAttendanceDto>()
-
-                                    val recheck = recheckList.firstOrNull()
-                                    if (recheck != null) {
-                                        val sameGroup = (recheck.groupId == req.groupId)
-                                        val sameStatus = recheck.status.equals(req.status, ignoreCase = true)
-                                        val sameNote = (recheck.note?.trim() ?: "") == (req.note?.trim() ?: "")
-
-                                        if (sameGroup && sameStatus && sameNote) {
-                                            Log.i("OutboxSyncWorker", "Concurrent insert resolved: record already matches on server.")
-                                        } else {
-                                            val conflictDetails = buildString {
-                                                append("Concurrent attendance conflict for student ${req.studentId} on ${req.date}: ")
-                                                if (!sameGroup) append("group mismatch (server=${recheck.groupId}, op=${req.groupId}); ")
-                                                if (!sameStatus) append("status mismatch (server=${recheck.status}, op=${req.status}); ")
-                                                if (!sameNote) append("note mismatch; ")
-                                            }
-                                            throw IllegalStateException("23505 conflict: $conflictDetails")
-                                        }
-                                    } else {
-                                        // Re-query did not reveal a record, preserve original unique constraint error
-                                        throw insEx
-                                    }
-                                } else {
-                                    // Foreign key, not-null, permission, or network error: preserve original exception
-                                    throw insEx
-                                }
-                            }
-                        }
-                    }
-                    "DELETE" -> {
-                        val parts = entityId.split("_")
-                        if (parts.size >= 2) {
-                            val studentId = parts[0]
-                            val date = parts[1]
-                            client.postgrest["attendance"].delete {
-                                filter {
-                                    eq("student_id", studentId)
-                                    eq("date", date)
-                                    eq("teacher_id", op.teacherId ?: "")
-                                }
-                            }
-                        } else {
-                            client.postgrest["attendance"].delete {
-                                filter {
-                                    eq("id", entityId)
-                                    eq("teacher_id", op.teacherId ?: "")
-                                }
-                            }
+                            remotes.attendanceRemote.deleteAttendanceById(teacherId, op.entityId)
                         }
                     }
                 }
-            }
-            "RECITATION" -> {
-                when (opType) {
+
+                "RECITATION" -> when (opType) {
                     "INSERT" -> {
-                        val dto = Json.decodeFromString<SupabaseRecitationDto>(op.payload)
-                        val fixedDto = dto.copy(id = entityId)
-                        client.postgrest["recitations"].upsert(fixedDto)
+                        val dto = json.decodeFromString<SupabaseRecitationDto>(op.payload).copy(teacherId = teacherId)
+                        val saved = remotes.recitationRemote.insertRecitation(dto)
+                        db.recitationDao().upsertSingleRecitation(saved.toEntity())
                     }
                     "UPDATE" -> {
-                        val dto = Json.decodeFromString<SupabaseRecitationDto>(op.payload)
-                        client.postgrest["recitations"].update(dto) {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
+                        val dto = json.decodeFromString<SupabaseRecitationDto>(op.payload).copy(teacherId = teacherId)
+                        val updated = remotes.recitationRemote.updateRecitation(teacherId, dto)
+                        db.recitationDao().upsertSingleRecitation(updated.toEntity())
                     }
-                    "DELETE" -> {
-                        client.postgrest["recitations"].delete {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
-                    }
+                    "DELETE" -> remotes.recitationRemote.deleteRecitation(teacherId, op.entityId)
                 }
-            }
-            "EXAM" -> {
-                val dto = Json.decodeFromString<com.example.core.model.SupabaseExamDto>(op.payload)
-                val fixedDto = dto.copy(id = entityId)
-                when (opType) {
+
+                "EXAM" -> when (opType) {
                     "INSERT" -> {
-                        client.postgrest["exams"].upsert(fixedDto)
+                        val dto = json.decodeFromString<SupabaseExamDto>(op.payload).copy(teacherId = teacherId)
+                        val saved = remotes.examRemote.insertExam(dto)
+                        db.examDao().upsertSingleExam(saved.toEntity())
                     }
                     "UPDATE" -> {
-                        client.postgrest["exams"].update(fixedDto) {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
+                        val dto = json.decodeFromString<SupabaseExamDto>(op.payload).copy(teacherId = teacherId)
+                        val updated = remotes.examRemote.updateExam(teacherId, dto)
+                        db.examDao().upsertSingleExam(updated.toEntity())
                     }
-                    "DELETE" -> {
-                        client.postgrest["exams"].delete {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
-                    }
+                    "DELETE" -> remotes.examRemote.deleteExam(teacherId, op.entityId)
                 }
-            }
-            "PAYMENT" -> {
-                when (opType) {
-                    "UPSERT" -> {
-                        val req = Json.decodeFromString<com.example.core.model.UpsertLessonPaymentRequest>(op.payload)
-                        client.postgrest["lesson_payments"].upsert(req) {
-                            onConflict = "student_id,year,month"
-                        }
-                    }
-                }
-            }
-            "GROUP" -> {
-                val dto = Json.decodeFromString<SupabaseGroupDto>(op.payload)
-                when (opType) {
-                    "INSERT", "UPDATE" -> {
-                        client.postgrest["groups"].upsert(dto)
-                    }
-                    "DELETE" -> {
-                        client.postgrest["groups"].delete {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
-                    }
-                }
-            }
-            "GROUP_DAYS" -> {
-                val dtos = Json.decodeFromString<List<SupabaseGroupDayDto>>(op.payload)
-                when (opType) {
-                    "REPLACE" -> {
-                        // Delete all days for this group first, then insert the new list
-                        client.postgrest["group_days"].delete {
-                            filter {
-                                eq("group_id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
-                        if (dtos.isNotEmpty()) {
-                            client.postgrest["group_days"].upsert(dtos)
-                        }
-                    }
-                }
-            }
-            "GRADE" -> {
-                val dto = Json.decodeFromString<com.example.core.model.Grade>(op.payload)
-                when (opType) {
+
+                "HOMEWORK" -> when (opType) {
                     "INSERT" -> {
-                        val dataMap = mapOf(
-                            "id" to entityId,
-                            "teacher_id" to dto.teacherId,
-                            "name" to dto.name,
-                            "display_order" to dto.displayOrder
-                        )
-                        client.postgrest["grades"].upsert(dataMap)
+                        val dto = json.decodeFromString<SupabaseHomeworkDto>(op.payload).copy(teacherId = teacherId)
+                        val saved = remotes.homeworkRemote.insertHomework(dto)
+                        db.homeworkDao().upsertSingleHomework(saved.toEntity())
                     }
                     "UPDATE" -> {
-                        val dataMap = mapOf(
-                            "name" to dto.name,
-                            "display_order" to dto.displayOrder
-                        )
-                        client.postgrest["grades"].update(dataMap) {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
+                        val dto = json.decodeFromString<SupabaseHomeworkDto>(op.payload).copy(teacherId = teacherId)
+                        val updated = remotes.homeworkRemote.updateHomework(teacherId, dto)
+                        db.homeworkDao().upsertSingleHomework(updated.toEntity())
                     }
-                    "DELETE" -> {
-                        client.postgrest["grades"].delete {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
-                    }
+                    "DELETE" -> remotes.homeworkRemote.deleteHomework(teacherId, op.entityId)
                 }
-            }
-            "HOMEWORK" -> {
-                when (opType) {
-                    "INSERT", "UPDATE" -> {
-                        val dto = Json.decodeFromString<com.example.core.model.SupabaseHomeworkDto>(op.payload)
-                        client.postgrest["homework"].upsert(dto)
-                    }
-                    "DELETE" -> {
-                        client.postgrest["homework"].delete {
-                            filter {
-                                eq("id", entityId)
-                                eq("teacher_id", op.teacherId ?: "")
-                            }
-                        }
-                    }
+
+                "PAYMENT" -> if (opType == "UPSERT") {
+                    val req = json.decodeFromString<UpsertLessonPaymentRequest>(op.payload)
+                        .copy(teacherId = teacherId)
+                    val saved = remotes.paymentRemote.upsertPayment(req)
+                    db.paymentDao().upsertSinglePayment(saved.toEntity())
                 }
             }
         }
-    }
-
-    private fun operationPriority(op: OutboxEntity): Int {
-        return when (op.entityType.uppercase()) {
-            "GRADE" -> 0
-            "GROUP" -> 1
-            "GROUP_DAYS" -> 2
-            "STUDENT" -> 3
-            else -> 4
-        }
-    }
-
-    private fun getEntityKey(op: OutboxEntity): String {
-        val rawId = op.entityId.trim()
-        if (rawId.isBlank()) return "OP:${op.id}"
-        val type = op.entityType.uppercase()
-        return if (type == "GROUP" || type == "GROUP_DAYS") {
-            "GROUP:$rawId"
-        } else {
-            "$type:$rawId"
-        }
-    }
-
-    private fun isUniqueViolation(e: Throwable): Boolean {
-        var current: Throwable? = e
-        while (current != null) {
-            val msg = current.message?.lowercase() ?: ""
-            if (msg.contains("violates unique constraint") ||
-                msg.contains("duplicate key value") ||
-                msg.contains("23505")
-            ) {
-                return true
-            }
-
-            if (current is RestException) {
-                val restError = current.error.lowercase()
-                val restDesc = current.description?.lowercase() ?: ""
-                val full = "$restError $restDesc"
-                if (full.contains("violates unique constraint") ||
-                    full.contains("duplicate key value") ||
-                    full.contains("23505")
-                ) {
-                    return true
-                }
-            }
-            current = current.cause
-        }
-        return false
-    }
-
-    /**
-     * Permanent = retrying can never succeed (constraint / schema / validation errors).
-     *
-     * IMPORTANT: never match bare numbers like "400" or "404" anywhere in the message. Error bodies
-     * contain UUIDs, timestamps and ids, so a transient failure whose text happened to contain
-     * those digits used to be marked FAILED forever and its data was never synced.
-     * Status codes only count when they appear together with their reason phrase, and SQLSTATE
-     * codes only as whole words.
-     */
-    private fun isPermanentError(e: Throwable): Boolean {
-        var current: Throwable? = e
-        var depth = 0
-        while (current != null && depth < 10) {
-            if (looksPermanent(current.message)) return true
-            if (current is RestException) {
-                if (looksPermanent("${current.error} ${current.description.orEmpty()}")) return true
-            }
-            current = current.cause
-            depth++
-        }
-        return false
-    }
-
-    private fun looksPermanent(raw: String?): Boolean {
-        val msg = raw?.lowercase() ?: return false
-        return PERMANENT_PHRASES.any { msg.contains(it) } ||
-            PERMANENT_SQLSTATE.containsMatchIn(msg) ||
-            PERMANENT_HTTP.containsMatchIn(msg)
     }
 }

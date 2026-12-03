@@ -32,7 +32,10 @@ import com.example.ui.theme.MidarBlue
 @Composable
 fun StatusScreen(
     status: String,
-    onLogout: () -> Unit
+    onLogout: () -> Unit,
+    onCheckStatus: () -> Unit = {},
+    isCheckingStatus: Boolean = false,
+    statusCheckMessage: String? = null
 ) {
     BackHandler {
         onLogout()
@@ -113,9 +116,66 @@ fun StatusScreen(
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
 
+            if (!statusCheckMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("status_check_feedback")
+                ) {
+                    Text(
+                        text = statusCheckMessage,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
+            }
+
             Spacer(modifier = Modifier.height(32.dp))
 
-            if (status == "pending" || status == "suspended") {
+             if (status == "pending" || status == "suspended") {
+                OutlinedButton(
+                    onClick = onCheckStatus,
+                    enabled = !isCheckingStatus,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("status_check_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = MidarBlue
+                    ),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, MidarBlue.copy(alpha = 0.5f))
+                ) {
+                    if (isCheckingStatus) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MidarBlue
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.HourglassEmpty,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isCheckingStatus) "جاري التحقق..." else "التحقق من حالة الحساب",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
+
                 Button(
                     onClick = {
                         val messageBody = if (status == "pending") {

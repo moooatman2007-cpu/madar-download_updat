@@ -12,6 +12,7 @@ import com.example.core.model.Recitation
 import com.example.core.model.Exam
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
+import com.example.core.model.GroupDayMapper
 import com.example.core.model.Homework
 import com.example.core.model.HomeworkStatus
 import com.example.data.repository.AttendanceRepository
@@ -265,19 +266,13 @@ class HomeViewModel(
 
                 val followUp = calculateFollowUpStudents(students, attendance, recitations, exams, homework)
 
-                val dayOfWeekArabic = when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
-                    Calendar.SATURDAY -> "السبت"
-                    Calendar.SUNDAY -> "الأحد"
-                    Calendar.MONDAY -> "الاثنين"
-                    Calendar.TUESDAY -> "الثلاثاء"
-                    Calendar.WEDNESDAY -> "الأربعاء"
-                    Calendar.THURSDAY -> "الخميس"
-                    Calendar.FRIDAY -> "الجمعة"
-                    else -> ""
-                }
+                val todayCalendarDay = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+                val dayOfWeekArabic = GroupDayMapper.arabicForCalendarDay(todayCalendarDay)
 
                 val groupsToday = groups.filter { g ->
-                    g.active && groupDays.any { gd -> gd.groupId == g.id && gd.dayOfWeek == dayOfWeekArabic }
+                    g.active && groupDays.any { gd ->
+                        gd.groupId == g.id && GroupDayMapper.matchesCalendarDay(gd.dayOfWeek, todayCalendarDay)
+                    }
                 }.map { g ->
                     val gradeName = updatedGrades.find { gd -> gd.id == g.gradeId }?.name ?: ""
                     val count = students.count { st -> st.groupId == g.id }

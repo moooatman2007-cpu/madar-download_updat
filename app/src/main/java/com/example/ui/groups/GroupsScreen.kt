@@ -29,6 +29,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.model.EducationalStages
 import com.example.core.model.Group
+import com.example.core.model.GroupDayMapper
 import com.example.core.model.OnlineLoadState
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.OnlineInlineErrorBanner
@@ -689,7 +690,7 @@ fun AddEditGroupDialog(
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                             modifier = Modifier.padding(bottom = 6.dp)
                         )
-                        val weekdays = listOf("السبت", "الأحد", "الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة")
+                        val weekdays = GroupDayMapper.ARABIC_WEEKDAYS
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -697,7 +698,9 @@ fun AddEditGroupDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             weekdays.forEach { day ->
-                                val isSelected = uiState.formDays.contains(day)
+                                val isSelected = uiState.formDays.any { selected ->
+                                    GroupDayMapper.toArabicDisplayOrNull(selected) == day || selected == day
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = if (isSelected) PrimaryIndigo else MaterialTheme.colorScheme.surfaceVariant,

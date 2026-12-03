@@ -309,15 +309,33 @@ class SupabaseExamRepository(
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب الامتحانات."))
             }
-            replaceScopedExamsInMemory(teacherId, list) {
-                it.studentId == studentId && it.date in startDate..endDate
+            val pendingIds = outboxDaoProvider()
+                ?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("EXAM", ignoreCase = true) }
+                ?.map { it.entityId }
+                ?.toSet()
+                ?: emptySet()
+            val safeRemote = list.filterNot { it.examId in pendingIds }
+            if (safeRemote.isNotEmpty()) {
+                examDaoProvider()?.upsertExams(safeRemote.map { it.toEntity() })
+            }
+            replaceScopedExamsInMemory(teacherId, safeRemote) {
+                it.studentId == studentId && it.date in startDate..endDate && it.examId !in pendingIds
             }
             Result.success(list)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseExamRepo", "fetchExamsForStudentByMonthResult failed: ${e.message}", e)
-            Result.failure(e)
+            val cached = examDaoProvider()
+                ?.getExamsByStudentAndRangeSync(teacherId, studentId, startDate, endDate)
+                ?.map { it.toDomain() }
+                ?: emptyList()
+            if (cached.isNotEmpty()) {
+                Result.success(cached)
+            } else {
+                Log.e("SupabaseExamRepo", "fetchExamsForStudentByMonthResult failed: ${e.message}", e)
+                Result.failure(e)
+            }
         }
     }
 
@@ -378,6 +396,16 @@ class SupabaseExamRepository(
             if (!isStillAuthorized(teacherId)) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب الامتحانات."))
+            }
+            val pendingIds = outboxDaoProvider()
+                ?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("EXAM", ignoreCase = true) }
+                ?.map { it.entityId }
+                ?.toSet()
+                ?: emptySet()
+            val safeRemote = list.filterNot { it.examId in pendingIds }
+            if (safeRemote.isNotEmpty()) {
+                examDaoProvider()?.upsertExams(safeRemote.map { it.toEntity() })
             }
             _sessionExams.value = teacherId to list.sortedByDescending { it.date }
             Result.success(list)
@@ -651,14 +679,21 @@ class SupabaseExamRepository(
                 return@withContext null
             }
             if (exam != null) {
+                val isPending = outboxDaoProvider()
+                    ?.getUnsyncedOperationsForTeacher(teacherId)
+                    ?.any { it.entityType.equals("EXAM", ignoreCase = true) && it.entityId == examId }
+                    ?: false
+                if (!isPending) {
+                    examDaoProvider()?.upsertSingleExam(exam.toEntity())
+                }
                 upsertExamInMemory(teacherId, exam)
             }
-            exam
+            exam ?: examDaoProvider()?.getExamByIdSync(teacherId, examId)?.toDomain()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseExamRepo", "getExamById failed: ${e.message}", e)
-            null
+            examDaoProvider()?.getExamByIdSync(teacherId, examId)?.toDomain()
         }
     }
 }

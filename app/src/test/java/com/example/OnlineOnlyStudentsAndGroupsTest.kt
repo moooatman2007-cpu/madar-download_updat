@@ -1,5 +1,8 @@
 package com.example
 
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.example.core.model.EducationalStages
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
@@ -10,6 +13,8 @@ import com.example.core.model.Teacher
 import com.example.core.model.UpdateStudentOnlineDto
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.AppDatabase
+import com.example.data.local.DatabaseProvider
 import com.example.data.repository.GradeRepository
 import com.example.data.repository.GroupDeletionBlockedException
 import com.example.data.repository.GroupRemoteDataSource
@@ -18,14 +23,14 @@ import com.example.data.repository.MockTeacherRepository
 import com.example.data.repository.StudentRemoteDataSource
 import com.example.data.repository.SupabaseGroupRepository
 import com.example.data.repository.SupabaseStudentRepository
-import com.example.ui.add_edit_student.AddEditStudentEvent
+import com.example.data.sync.OutboxRemoteDependencies
+import com.example.data.sync.OutboxSyncWorker
 import com.example.ui.add_edit_student.AddEditStudentViewModel
 import com.example.ui.groups.GroupsViewModel
 import com.example.ui.students.StudentListViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -49,6 +54,7 @@ import java.net.UnknownHostException
 class OnlineOnlyStudentsAndGroupsTest {
 
     private lateinit var testDispatcher: TestDispatcher
+    private lateinit var db: AppDatabase
 
     private class FakeBackend {
         val students = linkedMapOf<String, Student>()
@@ -237,6 +243,14 @@ class OnlineOnlyStudentsAndGroupsTest {
         testDispatcher = StandardTestDispatcher()
         Dispatchers.setMain(testDispatcher)
 
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .setTransactionExecutor(Runnable::run)
+            .setQueryExecutor(Runnable::run)
+            .build()
+        DatabaseProvider.setDatabase(db, context)
+
         activeTeacherId = "teacher_A"
         SupabaseClientProvider.mockTeacherId = activeTeacherId
         AccountSessionManager.setActiveTeacherId(activeTeacherId)
@@ -270,12 +284,14 @@ class OnlineOnlyStudentsAndGroupsTest {
     fun tearDown() {
         AccountSessionManager.setActiveTeacherId(null)
         SupabaseClientProvider.mockTeacherId = null
+        db.close()
+        DatabaseProvider.resetForTesting()
         Dispatchers.resetMain()
     }
 
-    // 1. جلب الطلاب مباشرة من Supabase
+    // 1. جلب الطلاب من Supabase وتحديث Room
     @Test
-    fun scenario01_fetchStudentsDirectlyFromSupabase() = runTest {
+    fun scenario01_fetchStudentsDirectlyFromSupabase() = runTest(testDispatcher) {
         backend.students["s1"] = Student(
             studentId = "s1",
             studentCode = "ST-00101",
@@ -301,9 +317,9 @@ class OnlineOnlyStudentsAndGroupsTest {
         assertEquals("grp_1", state.students[0].groupId)
     }
 
-    // 2. حالة عدم الاتصال تعرض شاشة Offline بدون أي بيانات محلية قديمة
+    // 2. حالة عدم الاتصال مع قاعدة بيانات فارغة تعرض حالة Offline
     @Test
-    fun scenario02_offlineShowsOfflineStateWithZeroLocalFallback() = runTest {
+    fun scenario02_offlineShowsOfflineStateWithZeroLocalFallback() = runTest(testDispatcher) {
         backend.failFetchStudents = UnknownHostException("Unable to resolve host")
         backend.failFetchGroups = UnknownHostException("Unable to resolve host")
 
@@ -326,26 +342,9 @@ class OnlineOnlyStudentsAndGroupsTest {
         assertTrue(groupsVm.uiState.value.loadState is OnlineLoadState.Offline)
     }
 
-    private fun withIsolatedRoomDb(block: suspend kotlinx.coroutines.test.TestScope.() -> Unit) = runTest(testDispatcher) {
-        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.local.AppDatabase::class.java)
-            .allowMainThreadQueries()
-            .setTransactionExecutor(Runnable::run)
-            .setQueryExecutor(Runnable::run)
-            .build()
-        com.example.data.local.DatabaseProvider.setDatabase(db, context)
-        try {
-            block()
-            advanceUntilIdle()
-        } finally {
-            db.close()
-            com.example.data.local.DatabaseProvider.resetForTesting()
-        }
-    }
-
-    // 3. إضافة وتعديل وحذف طالب + مجموعات مباشرة بدون ST-TMP-*
+    // 3. إضافة وتعديل وحذف طالب + مجموعات مع رمز الطالب الفعلي من السيرفر
     @Test
-    fun scenario03_addEditDeleteStudentAndGroupsOnlineWithRealServerCode() = withIsolatedRoomDb {
+    fun scenario03_addEditDeleteStudentAndGroupsOnlineWithRealServerCode() = runTest(testDispatcher) {
         val addVm = AddEditStudentViewModel(
             studentRepository = studentRepo,
             gradeRepository = gradeRepo,
@@ -366,12 +365,12 @@ class OnlineOnlyStudentsAndGroupsTest {
         assertFalse(created.studentCode.contains("TMP"))
         assertTrue(addVm.uiState.value.showSuccessDialog)
 
-        // Update directly on Supabase
+        // Update directly on Supabase & Room
         val updatedRes = studentRepo.updateStudent(created.copy(fullName = "يوسف خالد حسن"))
         assertTrue(updatedRes.isSuccess)
         assertEquals("يوسف خالد حسن", backend.students[created.studentId]?.fullName)
 
-        // Soft-delete directly on Supabase
+        // Soft-delete directly on Supabase & Room
         val delRes = studentRepo.deleteStudent(created.studentId)
         assertTrue(delRes.isSuccess)
         assertNotNull(backend.students[created.studentId]?.deletedAt)
@@ -398,7 +397,8 @@ class OnlineOnlyStudentsAndGroupsTest {
         assertEquals(1, backend.groups.size)
         val createdGroup = backend.groups.values.first()
         assertEquals("مجموعة الفجر", createdGroup.name)
-        assertEquals(listOf("السبت", "الاثنين"), backend.groupDays.filter { it.groupId == createdGroup.id }.map { it.dayOfWeek })
+        assertEquals(listOf("SATURDAY", "MONDAY"), backend.groupDays.filter { it.groupId == createdGroup.id }.map { it.dayOfWeek })
+        assertEquals(listOf("السبت", "الاثنين"), groupsVm.uiState.value.groupDays[createdGroup.id])
 
         groupsVm.toggleGroupActive(createdGroup)
         advanceUntilIdle()
@@ -407,7 +407,7 @@ class OnlineOnlyStudentsAndGroupsTest {
 
     // 4. ربط الطالب بمجموعة مباشرة
     @Test
-    fun scenario04_assignStudentToGroupUpdatesServerDirectly() = withIsolatedRoomDb {
+    fun scenario04_assignStudentToGroupUpdatesServerDirectly() = runTest(testDispatcher) {
         backend.groups["g_alpha"] = Group(
             id = "g_alpha",
             teacherId = "teacher_A",
@@ -441,9 +441,9 @@ class OnlineOnlyStudentsAndGroupsTest {
         assertEquals("g_alpha", studentRepo.getStudentById(savedStudent!!.studentId)?.groupId)
     }
 
-    // 5. فشل العملية عند عدم وجود إنترنت دون تحديث الحالة كنجاح
+    // 5. الحفظ المحلي في Room + Outbox عند انقطاع الإنترنت ثم المزامنة عند عودة الاتصال (Offline-First)
     @Test
-    fun scenario05_networkFailureDoesNotMarkUiOrMemoryAsSucceeded() = runTest(testDispatcher) {
+    fun scenario05_networkFailureQueuesOfflineInRoomOutboxAndSyncsWhenOnline() = runTest(testDispatcher) {
         val addVm = AddEditStudentViewModel(
             studentRepository = studentRepo,
             gradeRepository = gradeRepo,
@@ -452,9 +452,6 @@ class OnlineOnlyStudentsAndGroupsTest {
         )
         advanceUntilIdle()
 
-        val events = mutableListOf<AddEditStudentEvent>()
-        val collectJob = launch(testDispatcher) { addVm.events.collect { events.add(it) } }
-
         backend.failInsertStudent = UnknownHostException("Unable to resolve host")
         addVm.onFullNameChange("طالب بدون نت")
         addVm.onGradeSelected("grade_prep_1")
@@ -462,14 +459,18 @@ class OnlineOnlyStudentsAndGroupsTest {
         addVm.saveStudent()
         advanceUntilIdle()
 
-        assertFalse(addVm.uiState.value.showSuccessDialog)
-        assertNull(addVm.uiState.value.createdStudent)
-        assertTrue(events.any { it is AddEditStudentEvent.ShowError })
+        // Saved atomically into Room + Outbox while server was offline
+        val createdLocally = addVm.uiState.value.createdStudent
+        assertNotNull(createdLocally)
+        assertTrue(addVm.uiState.value.showSuccessDialog)
         assertTrue(backend.students.isEmpty())
-        assertTrue(studentRepo.getStudents().first().isEmpty())
-        collectJob.cancel()
+        assertEquals(1, db.studentDao().getAllStudents("teacher_A").first().size)
+        val studentOps = db.outboxDao().getUnsyncedOperationsForTeacher("teacher_A")
+            .filter { it.entityType == "STUDENT" && it.operationType == "INSERT" }
+        assertEquals(1, studentOps.size)
+        assertEquals("PENDING", studentOps[0].status)
 
-        // Group creation failure must also leave GroupsViewModel empty & dialog open with error
+        // Group creation while offline also queues GROUP and GROUP_DAYS in Outbox
         val groupsVm = GroupsViewModel(
             groupRepository = groupRepo,
             gradeRepository = gradeRepo,
@@ -478,6 +479,7 @@ class OnlineOnlyStudentsAndGroupsTest {
         )
         advanceUntilIdle()
         backend.failCreateGroup = UnknownHostException("offline")
+        backend.failInsertGroupDays = UnknownHostException("offline")
 
         groupsVm.openAddDialog()
         groupsVm.onFormNameChange("مجموعة أوفلاين")
@@ -486,14 +488,34 @@ class OnlineOnlyStudentsAndGroupsTest {
         groupsVm.saveGroup()
         advanceUntilIdle()
 
-        assertTrue(groupsVm.uiState.value.showAddEditDialog)
-        assertNotNull(groupsVm.uiState.value.formError)
+        assertFalse(groupsVm.uiState.value.showAddEditDialog)
         assertTrue(backend.groups.isEmpty())
+        assertEquals(1, db.groupDao().observeGroupsByTeacher("teacher_A").first().size)
+
+        // Network restored -> OutboxSyncWorker replays GROUP, GROUP_DAYS, STUDENT in dependency order
+        backend.failInsertStudent = null
+        backend.failCreateGroup = null
+        backend.failInsertGroupDays = null
+        val report = OutboxSyncWorker.syncPendingOperations(
+            teacherId = "teacher_A",
+            db = db,
+            remotes = OutboxRemoteDependencies(
+                studentRemote = backend.studentRemote,
+                groupRemote = backend.groupRemote
+            ),
+            sessionChecker = { id -> activeTeacherId == id }
+        )
+
+        assertTrue(report.syncedCount >= 3)
+        assertEquals(0, report.retryableFailureCount)
+        assertEquals(1, backend.groups.size)
+        assertEquals(1, backend.students.size)
+        assertTrue(db.outboxDao().getUnsyncedOperationsForTeacher("teacher_A").isEmpty())
     }
 
     // 6. إعادة المحاولة Retry
     @Test
-    fun scenario06_retryRecoversFromOfflineToSuccess() = runTest {
+    fun scenario06_retryRecoversFromOfflineToSuccess() = runTest(testDispatcher) {
         backend.failFetchStudents = UnknownHostException("Unable to resolve host")
         backend.failFetchGroups = UnknownHostException("Unable to resolve host")
 
@@ -549,7 +571,7 @@ class OnlineOnlyStudentsAndGroupsTest {
 
     // 7. منع عرض بيانات مدرس آخر
     @Test
-    fun scenario07_teacherTenantIsolationAndClearOnSwitch() = runTest {
+    fun scenario07_teacherTenantIsolationAndClearOnSwitch() = runTest(testDispatcher) {
         backend.students["sA"] = Student(
             studentId = "sA",
             studentCode = "ST-00001",
@@ -589,7 +611,7 @@ class OnlineOnlyStudentsAndGroupsTest {
         assertEquals(listOf("gA"), groupRepo.observeGroups("teacher_A").first().map { it.id })
         assertTrue(groupRepo.observeGroups("teacher_B").first().isEmpty())
 
-        // Switch active teacher to B -> caches cleared, only B data returned
+        // Switch active teacher to B -> Room queries and session state strictly isolated
         studentRepo.clearCache()
         groupRepo.clearCache()
         activeTeacherId = "teacher_B"
@@ -605,7 +627,7 @@ class OnlineOnlyStudentsAndGroupsTest {
 
     // 8. الحفاظ على group_id وعلاقات الطلاب وعدم دمج مجموعتين متشابهتي الاسم
     @Test
-    fun scenario08_preservesGroupIdAndDoesNotMergeDuplicateNamedGroups() = withIsolatedRoomDb {
+    fun scenario08_preservesGroupIdAndDoesNotMergeDuplicateNamedGroups() = runTest(testDispatcher) {
         backend.groups["grp_1"] = Group(
             id = "grp_1",
             teacherId = "teacher_A",
@@ -648,7 +670,7 @@ class OnlineOnlyStudentsAndGroupsTest {
 
     // 9. الحذف الآمن للمجموعة (عدم حذف group_days عند ارتباط طلاب أو حضور، واقتراح التعطيل)
     @Test
-    fun scenario09_safeGroupDeletionBlocksLinkedGroupWithoutDeletingGroupDaysAndOffersDeactivation() = runTest {
+    fun scenario09_safeGroupDeletionBlocksLinkedGroupWithoutDeletingGroupDaysAndOffersDeactivation() = runTest(testDispatcher) {
         val linkedGroup = Group(
             id = "grp_linked",
             teacherId = "teacher_A",
@@ -670,10 +692,10 @@ class OnlineOnlyStudentsAndGroupsTest {
         backend.groups[linkedGroup.id] = linkedGroup
         backend.groups[unlinkedGroup.id] = unlinkedGroup
         backend.groupDays.add(
-            GroupDay(teacherId = "teacher_A", groupId = "grp_linked", dayOfWeek = "الاثنين")
+            GroupDay(teacherId = "teacher_A", groupId = "grp_linked", dayOfWeek = "MONDAY")
         )
         backend.groupDays.add(
-            GroupDay(teacherId = "teacher_A", groupId = "grp_unlinked", dayOfWeek = "الثلاثاء")
+            GroupDay(teacherId = "teacher_A", groupId = "grp_unlinked", dayOfWeek = "TUESDAY")
         )
         backend.students["s_linked"] = Student(
             studentId = "s_linked",
@@ -729,7 +751,7 @@ class OnlineOnlyStudentsAndGroupsTest {
 
     // 10. بقاء البيانات المحفوظة محلياً في Room متاحة بعد إعادة إنشاء المستودع دون إنترنت (Offline-First)
     @Test
-    fun scenario10_noPermanentLocalPersistenceAcrossSessions() = withIsolatedRoomDb {
+    fun scenario10_offlineFirstLocalPersistenceAcrossRestarts() = runTest(testDispatcher) {
         val addRes = studentRepo.addStudent("مازن فؤاد", "grade_prep_1", "01066667777", true, null)
         assertTrue(addRes.isSuccess)
         val student = addRes.getOrThrow().data

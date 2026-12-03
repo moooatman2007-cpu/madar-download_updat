@@ -14,6 +14,7 @@ import com.example.data.local.entity.OutboxEntity
 import com.example.data.local.mapper.toDomain
 import com.example.data.local.mapper.toEntity
 import com.example.data.sync.OutboxSyncScheduler
+import com.example.util.isAuthOrForbiddenError
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import io.github.jan.supabase.SupabaseClient
@@ -223,7 +224,8 @@ class SupabaseGradeRepository(
                     remoteDataSource.fetchTeacherProfile(teacherId)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    if (e.isAuthOrForbiddenError()) throw e
                     null
                 }
             } else null
@@ -234,12 +236,19 @@ class SupabaseGradeRepository(
                 ?: metaStage?.ifBlank { null }
                 ?: EducationalStages.PREPARATORY
 
+            val pendingGradeIds = outboxDaoProvider()
+                ?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("GRADE", ignoreCase = true) }
+                ?.map { it.entityId }
+                ?.toSet()
+                ?: emptySet()
+
             val fetched = remoteDataSource.fetchGrades(teacherId)
             val ensured = ensureStageGrades(teacherId, resolvedStage, fetched)
 
             val normalized = ensured.map { g ->
                 val norm = EducationalStages.normalizeGradeName(g.name)
-                if (norm != g.name) {
+                if (norm != g.name && g.id !in pendingGradeIds) {
                     try {
                         remoteDataSource.updateGradeName(teacherId, g.id, norm)
                     } catch (e: CancellationException) {
@@ -266,6 +275,11 @@ class SupabaseGradeRepository(
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تحميل الصفوف الدراسية."))
             }
 
+            val safeGrades = stageGrades.filterNot { it.id in pendingGradeIds }
+            if (safeGrades.isNotEmpty()) {
+                gradeDaoProvider()?.upsertGrades(safeGrades.map { it.copy(teacherId = teacherId).toEntity() })
+            }
+
             _sessionGrades.value = teacherId to stageGrades
             Result.success(stageGrades)
         } catch (e: CancellationException) {
@@ -281,6 +295,25 @@ class SupabaseGradeRepository(
 
     override suspend fun refreshGrades(stage: String?): List<Grade> {
         return refreshGradesResult(stage).getOrDefault(emptyList())
+    }
+
+    private fun isUniqueConflictError(error: Throwable): Boolean {
+        var current: Throwable? = error
+        var depth = 0
+        while (current != null && depth < 8) {
+            val msg = "${current.message.orEmpty()} ${current.localizedMessage.orEmpty()}".lowercase()
+            if (msg.contains("23505") ||
+                msg.contains("duplicate key") ||
+                msg.contains("unique constraint") ||
+                msg.contains("already exists") ||
+                msg.contains("409")
+            ) {
+                return true
+            }
+            current = current.cause
+            depth++
+        }
+        return false
     }
 
     private suspend fun ensureStageGrades(
@@ -304,17 +337,13 @@ class SupabaseGradeRepository(
                     )
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Exception) {
-                    // Ignore duplicate on race
+                } catch (e: Exception) {
+                    if (!isUniqueConflictError(e)) {
+                        throw e
+                    }
                 }
             }
-            return try {
-                remoteDataSource.fetchGrades(userId)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                existingGrades
-            }
+            return remoteDataSource.fetchGrades(userId)
         }
         return existingGrades
     }
@@ -334,13 +363,27 @@ class SupabaseGradeRepository(
                 clearCache()
                 return@withContext emptyList()
             }
+            val pendingGradeIds = outboxDaoProvider()
+                ?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("GRADE", ignoreCase = true) }
+                ?.map { it.entityId }
+                ?.toSet()
+                ?: emptySet()
+            val safeGrades = filtered.filterNot { it.id in pendingGradeIds }
+            if (safeGrades.isNotEmpty()) {
+                gradeDaoProvider()?.upsertGrades(safeGrades.map { it.toEntity() })
+            }
             _sessionGrades.value = teacherId to filtered
             filtered
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseGradeRepo", "ensureGradesForStage failed: ${e.message}", e)
-            emptyList()
+            val targetStage = stage?.ifBlank { null } ?: EducationalStages.PREPARATORY
+            val cached = gradeDaoProvider()?.getAllGradesSync(teacherId)?.map { it.toDomain() } ?: emptyList()
+            val matching = cached.filter { EducationalStages.isGradeMatchingStage(it.name, targetStage) }
+                .sortedBy { it.displayOrder }
+            if (matching.isNotEmpty()) matching else cached.sortedBy { it.displayOrder }
         }
     }
 
@@ -378,12 +421,22 @@ class SupabaseGradeRepository(
                 clearCache()
                 return@withContext null
             }
-            fetched?.copy(teacherId = teacherId)
+            val result = fetched?.copy(teacherId = teacherId)
+            if (result != null) {
+                val isPending = outboxDaoProvider()
+                    ?.getUnsyncedOperationsForTeacher(teacherId)
+                    ?.any { it.entityType.equals("GRADE", ignoreCase = true) && it.entityId == id }
+                    ?: false
+                if (!isPending) {
+                    gradeDaoProvider()?.upsertGrade(result.toEntity())
+                }
+            }
+            result ?: gradeDaoProvider()?.getGradeByIdSync(teacherId, id)?.toDomain()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseGradeRepo", "getGradeById failed: ${e.message}", e)
-            null
+            gradeDaoProvider()?.getGradeByIdSync(teacherId, id)?.toDomain()
         }
     }
 
@@ -476,6 +529,33 @@ class SupabaseGradeRepository(
             return@withContext Result.failure(IllegalArgumentException("اسم الصف الدراسي مطلوب."))
         }
 
+        val localGrade = grade.copy(teacherId = teacherId, name = cleanName)
+        val gradeDao = gradeDaoProvider()
+        val outboxDao = outboxDaoProvider()
+        val nowMillis = System.currentTimeMillis()
+        val outboxId = "GRADE_UPDATE_${teacherId}_${localGrade.id}"
+
+        if (gradeDao != null && outboxDao != null) {
+            val outboxOp = OutboxEntity(
+                id = outboxId,
+                operationType = "UPDATE",
+                entityType = "GRADE",
+                entityId = localGrade.id,
+                payload = Json.encodeToString(localGrade),
+                createdAt = nowMillis,
+                status = "PENDING",
+                teacherId = teacherId
+            )
+            transactionRunner {
+                gradeDao.upsertGrade(localGrade.toEntity())
+                outboxDao.insertOperation(outboxOp)
+            }
+            val (owner, current) = _sessionGrades.value
+            val base = if (owner == teacherId) current else emptyList()
+            _sessionGrades.value = teacherId to (base.filterNot { it.id == localGrade.id } + localGrade).sortedBy { it.displayOrder }
+            outboxScheduler()
+        }
+
         try {
             val updated = remoteDataSource.updateGrade(
                 teacherId = teacherId,
@@ -489,16 +569,32 @@ class SupabaseGradeRepository(
             }
 
             val saved = updated.copy(teacherId = teacherId)
+            if (gradeDao != null && outboxDao != null) {
+                val latestOutbox = outboxDao.getOperationById(outboxId)
+                if (latestOutbox == null || latestOutbox.createdAt == nowMillis) {
+                    transactionRunner {
+                        gradeDao.upsertGrade(saved.toEntity())
+                        if (latestOutbox != null) {
+                            outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
+                        }
+                    }
+                }
+            }
             val (owner, current) = _sessionGrades.value
             val base = if (owner == teacherId) current else emptyList()
-            _sessionGrades.value = teacherId to base.map { if (it.id == saved.id) saved else it }.sortedBy { it.displayOrder }
+            _sessionGrades.value = teacherId to (base.filterNot { it.id == saved.id } + saved).sortedBy { it.displayOrder }
 
             Result.success(saved)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseGradeRepo", "updateGradeResult failed: ${e.message}", e)
-            Result.failure(e)
+            if (gradeDao != null && outboxDao != null) {
+                Log.w("SupabaseGradeRepo", "updateGradeResult remote failed, Outbox remains PENDING: ${e.message}")
+                Result.success(localGrade)
+            } else {
+                Log.e("SupabaseGradeRepo", "updateGradeResult failed: ${e.message}", e)
+                Result.failure(e)
+            }
         }
     }
 
@@ -507,6 +603,9 @@ class SupabaseGradeRepository(
     override suspend fun deleteGradeResult(id: String): Result<Unit> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+
+        val gradeDao = gradeDaoProvider()
+        val outboxDao = outboxDaoProvider()
 
         try {
             if (remoteDataSource.hasStudentsInGrade(teacherId, id) ||
@@ -524,6 +623,7 @@ class SupabaseGradeRepository(
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حذف الصف."))
             }
 
+            gradeDao?.deleteGradeById(teacherId, id)
             val (owner, current) = _sessionGrades.value
             if (owner == teacherId) {
                 _sessionGrades.value = teacherId to current.filterNot { it.id == id }
@@ -532,14 +632,41 @@ class SupabaseGradeRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e is GradeDeletionBlockedException) {
+                return@withContext Result.failure(e)
+            }
             val msg = "${e.message.orEmpty()} ${e.cause?.message.orEmpty()}".lowercase()
             if (msg.contains("23503") || msg.contains("foreign key") || msg.contains("is still referenced")) {
                 return@withContext Result.failure(
                     GradeDeletionBlockedException("لا يمكن حذف الصف لوجود طلاب أو مجموعات مرتبطة به.")
                 )
             }
-            Log.e("SupabaseGradeRepo", "deleteGradeResult failed: ${e.message}", e)
-            Result.failure(e)
+            if (gradeDao != null && outboxDao != null) {
+                val nowMillis = System.currentTimeMillis()
+                val outboxOp = OutboxEntity(
+                    id = "GRADE_DELETE_${teacherId}_${id}",
+                    operationType = "DELETE",
+                    entityType = "GRADE",
+                    entityId = id,
+                    payload = "{}",
+                    createdAt = nowMillis,
+                    status = "PENDING",
+                    teacherId = teacherId
+                )
+                transactionRunner {
+                    gradeDao.deleteGradeById(teacherId, id)
+                    outboxDao.insertOperation(outboxOp)
+                }
+                val (owner, current) = _sessionGrades.value
+                if (owner == teacherId) {
+                    _sessionGrades.value = teacherId to current.filterNot { it.id == id }
+                }
+                outboxScheduler()
+                Result.success(Unit)
+            } else {
+                Log.e("SupabaseGradeRepo", "deleteGradeResult failed: ${e.message}", e)
+                Result.failure(e)
+            }
         }
     }
 

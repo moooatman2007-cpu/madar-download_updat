@@ -11,50 +11,32 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface OutboxDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertOperation(operation: OutboxEntity)
+    suspend fun insertOperation(op: OutboxEntity)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertOperations(operations: List<OutboxEntity>)
+    suspend fun insertOperations(ops: List<OutboxEntity>)
 
     @Update
-    suspend fun updateOperation(operation: OutboxEntity)
+    suspend fun updateOperation(op: OutboxEntity)
 
-    @Query("SELECT * FROM outbox_operations WHERE status IN ('PENDING', 'FAILED') ORDER BY created_at ASC")
-    suspend fun getPendingOperations(): List<OutboxEntity>
-
-    @Query("SELECT * FROM outbox_operations WHERE teacher_id = :teacherId AND status IN ('PENDING', 'FAILED') ORDER BY created_at ASC")
-    suspend fun getPendingOperationsForTeacher(teacherId: String): List<OutboxEntity>
-
-    @Query("SELECT * FROM outbox_operations WHERE teacher_id = :teacherId AND (status IS NULL OR status != 'SYNCED') ORDER BY created_at ASC")
-    suspend fun getUnsyncedOperationsForTeacher(teacherId: String): List<OutboxEntity>
-
-    @Query("SELECT * FROM outbox_operations WHERE teacher_id = :teacherId AND (status IS NULL OR status != 'SYNCED') ORDER BY created_at ASC")
-    fun observeUnsyncedOperationsForTeacher(teacherId: String): Flow<List<OutboxEntity>>
-
-    @Query("SELECT * FROM outbox_operations WHERE id = :id")
+    @Query("SELECT * FROM outbox_operations WHERE id = :id LIMIT 1")
     suspend fun getOperationById(id: String): OutboxEntity?
 
-    @Query("SELECT * FROM outbox_operations")
-    suspend fun getAllOperations(): List<OutboxEntity>
+    @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status = 'PENDING' ORDER BY createdAt ASC")
+    suspend fun getPendingOperationsForTeacher(teacherId: String): List<OutboxEntity>
+
+    @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC")
+    suspend fun getUnsyncedOperationsForTeacher(teacherId: String): List<OutboxEntity>
+
+    @Query("SELECT DISTINCT teacherId FROM outbox_operations WHERE status IN ('PENDING', 'FAILED')")
+    suspend fun getTeachersWithUnsyncedOperations(): List<String>
+
+    @Query("DELETE FROM outbox_operations WHERE teacherId = :teacherId AND status = 'SYNCED'")
+    suspend fun purgeSyncedOperations(teacherId: String)
 
     @Query("SELECT COUNT(*) FROM outbox_operations WHERE status = 'PENDING'")
     fun observePendingCount(): Flow<Int>
 
     @Query("SELECT COUNT(*) FROM outbox_operations WHERE status = 'FAILED'")
     fun observeFailedCount(): Flow<Int>
-
-    @Query("SELECT COUNT(*) FROM outbox_operations WHERE status = 'PENDING' AND teacher_id = :teacherId")
-    fun observePendingCountForTeacher(teacherId: String): Flow<Int>
-
-    @Query("SELECT COUNT(*) FROM outbox_operations WHERE status = 'FAILED' AND teacher_id = :teacherId")
-    fun observeFailedCountForTeacher(teacherId: String): Flow<Int>
-
-    @Query("DELETE FROM outbox_operations WHERE id = :id")
-    suspend fun deleteOperation(id: String)
-
-    @Query("DELETE FROM outbox_operations WHERE teacher_id = :teacherId")
-    suspend fun clearOperationsForTeacher(teacherId: String)
-
-    @Query("DELETE FROM outbox_operations")
-    suspend fun clearAllOperations()
 }

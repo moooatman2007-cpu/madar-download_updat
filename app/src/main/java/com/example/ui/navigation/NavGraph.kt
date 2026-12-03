@@ -57,6 +57,7 @@ import com.example.ui.start_lesson.StartLessonScreen
 import com.example.ui.groups.GroupsScreen
 import com.example.ui.grades.GradesScreen
 import com.example.ui.subscription.SubscriptionPlansScreen
+import com.example.util.isAuthOrForbiddenError
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
 
@@ -118,9 +119,13 @@ fun MainAppNavigation(
                         }
                     }
                 } catch (e: Exception) {
-                    // On network failure or failure to fetch teacher record, do NOT grant access to Home!
-                    // Treat as pending / verification required until successfully verified as active.
-                    if (currentDestination == null || !currentDestination.startsWith("status/")) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    if (e.isAuthOrForbiddenError()) {
+                        AccountSessionManager.onSessionTerminated()
+                        navController.navigate(Screen.Auth.route) {
+                            popUpTo(0) { inclusive = true }
+                        }
+                    } else if (currentDestination == null || currentDestination == Screen.Auth.route) {
                         navController.navigate("status/pending") {
                             popUpTo(0) { inclusive = true }
                         }
@@ -247,6 +252,8 @@ fun MainAppNavigation(
             composable("status/{status}") { backStackEntry ->
                 val status = backStackEntry.arguments?.getString("status") ?: "pending"
                 val scope = rememberCoroutineScope()
+                var isCheckingStatus by remember(status) { mutableStateOf(false) }
+                var statusCheckMessage by remember(status) { mutableStateOf<String?>(null) }
                 StatusScreen(
                     status = status,
                     onLogout = {
@@ -256,7 +263,66 @@ fun MainAppNavigation(
                                 popUpTo(0) { inclusive = true }
                             }
                         }
-                    }
+                    },
+                    onCheckStatus = {
+                        if (!isCheckingStatus) {
+                            scope.launch {
+                                isCheckingStatus = true
+                                statusCheckMessage = null
+                                try {
+                                    val teacher = RepositoryProvider.teacherRepository.fetchCurrentTeacher()
+                                    when {
+                                        teacher == null -> {
+                                            statusCheckMessage = "انتهت الجلسة الحالية، يرجى تسجيل الدخول مرة أخرى."
+                                        }
+                                        teacher.accountStatus.equals("active", ignoreCase = true) -> {
+                                            navController.navigate(Screen.Home.route) {
+                                                popUpTo(0) { inclusive = true }
+                                            }
+                                        }
+                                        teacher.accountStatus.equals("pending", ignoreCase = true) -> {
+                                            statusCheckMessage = "حسابك لا يزال قيد المراجعة ولم تتم الموافقة عليه بعد."
+                                        }
+                                        teacher.accountStatus.equals("suspended", ignoreCase = true) -> {
+                                            if (status != "suspended") {
+                                                navController.navigate("status/suspended") {
+                                                    popUpTo(0) { inclusive = true }
+                                                }
+                                            } else {
+                                                statusCheckMessage = "الحساب لا يزال موقوفاً من قِبل إدارة مدار."
+                                            }
+                                        }
+                                        teacher.accountStatus.equals("rejected", ignoreCase = true) -> {
+                                            if (status != "rejected") {
+                                                navController.navigate("status/rejected") {
+                                                    popUpTo(0) { inclusive = true }
+                                                }
+                                            } else {
+                                                statusCheckMessage = "لم تتم الموافقة على تفعيل الحساب."
+                                            }
+                                        }
+                                        else -> {
+                                            statusCheckMessage = "حالة الحساب الحالية: ${teacher.accountStatus}"
+                                        }
+                                    }
+                                } catch (e: Exception) {
+                                    if (e is kotlinx.coroutines.CancellationException) throw e
+                                    if (e.isAuthOrForbiddenError()) {
+                                        AccountSessionManager.onSessionTerminated()
+                                        navController.navigate(Screen.Auth.route) {
+                                            popUpTo(0) { inclusive = true }
+                                        }
+                                    } else {
+                                        statusCheckMessage = "تعذر التحقق من حالة الحساب. يرجى التأكد من الاتصال بالإنترنت."
+                                    }
+                                } finally {
+                                    isCheckingStatus = false
+                                }
+                            }
+                        }
+                    },
+                    isCheckingStatus = isCheckingStatus,
+                    statusCheckMessage = statusCheckMessage
                 )
             }
 

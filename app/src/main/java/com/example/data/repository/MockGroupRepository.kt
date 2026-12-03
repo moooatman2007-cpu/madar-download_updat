@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
+import com.example.core.model.GroupDayMapper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,9 +91,19 @@ class MockGroupRepository(
     }
 
     override suspend fun replaceGroupDays(teacherId: String, groupId: String, days: List<String>): Result<Unit> {
+        val canonicalList = mutableListOf<String>()
+        for (raw in days) {
+            val canonical = GroupDayMapper.toCanonicalEnglishOrNull(raw)
+                ?: return Result.failure(IllegalArgumentException("قيمة اليوم غير معتمدة: $raw"))
+            canonicalList.add(canonical)
+        }
+        val ordered = GroupDayMapper.sortCanonicalEnglish(canonicalList)
+        if (ordered.isEmpty()) {
+            return Result.failure(IllegalArgumentException("يرجى اختيار يوم واحد على الأقل للمجموعة"))
+        }
         _groupDays.update { list ->
             list.filterNot { it.groupId == groupId && it.teacherId == teacherId } +
-                    days.map { GroupDay(teacherId = teacherId, groupId = groupId, dayOfWeek = it) }
+                ordered.map { GroupDay(teacherId = teacherId, groupId = groupId, dayOfWeek = it) }
         }
         return Result.success(Unit)
     }

@@ -96,6 +96,28 @@ fun Throwable.toArabicErrorMessage(): String {
     }
 }
 
+fun Throwable.isAuthOrForbiddenError(): Boolean {
+    var current: Throwable? = this
+    var depth = 0
+    while (current != null && depth < 8) {
+        val text = "${current.message.orEmpty()} ${current.localizedMessage.orEmpty()}".lowercase()
+        if (text.contains("401") ||
+            text.contains("403") ||
+            text.contains("unauthorized") ||
+            text.contains("forbidden") ||
+            text.contains("jwt") ||
+            text.contains("token") ||
+            text.contains("invalid login") ||
+            text.contains("bearer")
+        ) {
+            return true
+        }
+        current = current.cause
+        depth++
+    }
+    return false
+}
+
 private inline fun <reified T : Throwable> Throwable.hasCause(): Boolean {
     var current: Throwable? = this
     var depth = 0

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.model.EducationalStages
 import com.example.core.model.Grade
 import com.example.core.model.Group
+import com.example.core.model.GroupDayMapper
 import com.example.core.model.OnlineLoadState
 import com.example.data.SupabaseClientProvider
 import com.example.data.repository.GradeRepository
@@ -212,7 +213,7 @@ class GroupsViewModel(
                             .count { it.groupId == group.id && it.deletedAt == null }
                     }
                     val daysMap = days.groupBy { it.groupId }.mapValues { entry ->
-                        entry.value.map { it.dayOfWeek }
+                        GroupDayMapper.toArabicDisplayList(entry.value.map { it.dayOfWeek })
                     }
                     Triple(groups, studentCountMap, daysMap)
                 }.collectLatest { (groups, studentCounts, daysMap) ->
@@ -301,7 +302,7 @@ class GroupsViewModel(
                 editingGroup = null,
                 formName = "",
                 formGradeId = defaultGrade,
-                formDays = listOf("السبت"),
+                formDays = listOf(GroupDayMapper.ARABIC_WEEKDAYS.first()),
                 formStartTime = "13:00",
                 formEndTime = "14:00",
                 formCapacity = "20",
@@ -313,7 +314,7 @@ class GroupsViewModel(
     }
 
     fun openEditDialog(group: Group) {
-        val days = _uiState.value.groupDays[group.id] ?: emptyList()
+        val days = GroupDayMapper.toArabicDisplayList(_uiState.value.groupDays[group.id] ?: emptyList())
         _uiState.update {
             it.copy(
                 showAddEditDialog = true,
@@ -344,11 +345,13 @@ class GroupsViewModel(
     }
 
     fun onFormDayToggle(day: String) {
+        val normalizedArabic = GroupDayMapper.toArabicDisplayOrNull(day) ?: return
         _uiState.update { current ->
-            val updated = if (current.formDays.contains(day)) {
-                current.formDays - day
+            val currentArabic = GroupDayMapper.toArabicDisplayList(current.formDays)
+            val updated = if (currentArabic.contains(normalizedArabic)) {
+                currentArabic - normalizedArabic
             } else {
-                current.formDays + day
+                GroupDayMapper.toArabicDisplayList(currentArabic + normalizedArabic)
             }
             current.copy(formDays = updated, formError = null)
         }
@@ -474,7 +477,8 @@ class GroupsViewModel(
             _uiState.update { it.copy(formError = "يرجى اختيار صف دراسي صحيح تابع لك") }
             return
         }
-        if (state.formDays.isEmpty()) {
+        val canonicalDays = GroupDayMapper.toCanonicalEnglishList(state.formDays)
+        if (canonicalDays.isEmpty()) {
             _uiState.update { it.copy(formError = "يرجى اختيار يوم واحد على الأقل للمجموعة") }
             return
         }
@@ -520,7 +524,7 @@ class GroupsViewModel(
 
             if (result.isSuccess) {
                 val savedGroup = result.getOrNull() ?: group
-                val daysResult = groupRepository.replaceGroupDays(tId, savedGroup.id, state.formDays)
+                val daysResult = groupRepository.replaceGroupDays(tId, savedGroup.id, canonicalDays)
                 if (daysResult.isSuccess) {
                     _uiState.update {
                         it.copy(
