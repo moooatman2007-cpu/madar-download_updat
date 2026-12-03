@@ -31,7 +31,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 
 data class MoreUiState(
     val teacherName: String = "",
@@ -53,6 +56,10 @@ data class MoreUiState(
     val wahaQrBase64: String? = null,
     val wahaConnectedPhone: String? = null,
     val wahaPairingError: String? = null,
+    val isCheckingWahaStatus: Boolean = false,
+    val isPollingWahaStatus: Boolean = false,
+    val isPollingTimedOut: Boolean = false,
+    val wahaStatusError: String? = null,
     val selectedPairingTab: String = "CODE", // Default is "CODE" for 1-phone optimization
     val pairingPhoneNumber: String = "",
     val pairingCode: String? = null,
@@ -68,6 +75,17 @@ data class MoreUiState(
     val showLanguageDialog: Boolean = false
 )
 
+private data class TeacherSettingsSnapshot(
+    val teacherId: String?,
+    val teacherName: String,
+    val teacherPhone: String?,
+    val avatarUrl: String?,
+    val themeMode: ThemeMode,
+    val grades: List<Grade>,
+    val defaultMonthlyFee: Double,
+    val notificationPrefs: NotificationPreferences
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MoreViewModel(
     private val settingsRepository: SettingsRepository = RepositoryProvider.settingsRepository,
@@ -76,10 +94,16 @@ class MoreViewModel(
     private val okHttpClient: OkHttpClient = defaultOkHttpClient,
     private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
     private val runInitialCheck: Boolean = true,
-    edgeFunctionUrl: String? = null
+    edgeFunctionUrl: String? = null,
+    private val pollIntervalMs: Long = DEFAULT_POLL_INTERVAL_MS,
+    private val maxPollAttempts: Int = DEFAULT_MAX_POLL_ATTEMPTS
 ) : ViewModel() {
 
     companion object {
+        const val DEFAULT_POLL_INTERVAL_MS: Long = 3_000L
+        const val DEFAULT_MAX_POLL_ATTEMPTS: Int = 50
+        private const val MAX_CONSECUTIVE_POLL_ERRORS: Int = 3
+
         val defaultOkHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
@@ -93,7 +117,15 @@ class MoreViewModel(
     val uiState: StateFlow<MoreUiState> = _uiState.asStateFlow()
 
     private var pollingJob: Job? = null
+    private var startWahaJob: Job? = null
     private var pairingJob: Job? = null
+    private var immediateCheckJob: Job? = null
+    private val statusCheckMutex = Mutex()
+    private val operationGeneration = AtomicLong(0L)
+    @Volatile
+    private var activeTeacherId: String? = null
+    private var pollingAttemptCount = 0
+    private var consecutivePollErrors = 0
     // In-memory only reference to pairing code copied to clipboard (never logged/persisted)
     private var lastCopiedPairingCode: String? = null
 
@@ -106,11 +138,37 @@ class MoreViewModel(
         loadData()
     }
 
+    private fun resolveTeacherId(): String? {
+        return activeTeacherId?.takeIf { it.isNotBlank() }
+            ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
+            ?: try { SupabaseClientProvider.client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
+    }
+
+    private fun isResponseValidForSession(
+        resJson: JSONObject?,
+        expectedTeacherId: String?,
+        requestGen: Long
+    ): Boolean {
+        if (requestGen != operationGeneration.get()) return false
+        val currentTeacherId = resolveTeacherId()
+        if (expectedTeacherId != null && currentTeacherId != null && expectedTeacherId != currentTeacherId) {
+            return false
+        }
+        val respSessionName = resJson?.optString("session_name", "")
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        if (respSessionName != null && expectedTeacherId != null && respSessionName != "teacher_$expectedTeacherId") {
+            return false
+        }
+        return true
+    }
+
     private fun loadData() {
         viewModelScope.launch {
-            teacherRepository.fetchCurrentTeacher()
+            val teacher = teacherRepository.fetchCurrentTeacher()
+            if (!teacher?.id.isNullOrBlank()) {
+                activeTeacherId = teacher?.id
+            }
             (gradeRepository as? com.example.data.repository.SupabaseGradeRepository)?.fetchGrades()
-            // Check status on load
             if (runInitialCheck) {
                 fetchWahaStatus()
             }
@@ -126,7 +184,8 @@ class MoreViewModel(
             ) { teacher, theme, grades, defaultFee, notifPrefs ->
                 val name = teacher?.fullName?.ifBlank { null } ?: teacher?.email ?: ""
                 val phone = teacher?.phoneNumber?.ifBlank { null }
-                _uiState.value.copy(
+                TeacherSettingsSnapshot(
+                    teacherId = teacher?.id,
                     teacherName = name,
                     teacherPhone = phone,
                     avatarUrl = teacher?.avatarUrl,
@@ -135,44 +194,66 @@ class MoreViewModel(
                     defaultMonthlyFee = defaultFee,
                     notificationPrefs = notifPrefs
                 )
-            }.collect { newState ->
-                _uiState.value = newState
+            }.collect { snapshot ->
+                val previousTeacherId = activeTeacherId
+                val incomingTeacherId = snapshot.teacherId?.takeIf { it.isNotBlank() }
+                val switchedTeacher = previousTeacherId != null &&
+                    incomingTeacherId != null &&
+                    previousTeacherId != incomingTeacherId
+                if (incomingTeacherId != null) {
+                    activeTeacherId = incomingTeacherId
+                }
+                if (switchedTeacher) {
+                    operationGeneration.incrementAndGet()
+                    startWahaJob?.cancel()
+                    pairingJob?.cancel()
+                    immediateCheckJob?.cancel()
+                    stopWahaPolling()
+                    lastCopiedPairingCode = null
+                }
+                _uiState.update { current ->
+                    val base = if (switchedTeacher) {
+                        current.copy(
+                            showWahaPairingDialog = false,
+                            isStartingWaha = false,
+                            wahaSessionStatus = null,
+                            wahaQrBase64 = null,
+                            wahaConnectedPhone = null,
+                            wahaPairingError = null,
+                            isCheckingWahaStatus = false,
+                            isPollingWahaStatus = false,
+                            isPollingTimedOut = false,
+                            wahaStatusError = null,
+                            pairingCode = null,
+                            isRequestingPairingCode = false,
+                            pairingCodeError = null,
+                            isPairingCodeExpired = false,
+                            wahaSyncSuccessMessage = null,
+                            wahaSyncErrorMessage = null
+                        )
+                    } else {
+                        current
+                    }
+                    base.copy(
+                        teacherName = snapshot.teacherName,
+                        teacherPhone = snapshot.teacherPhone,
+                        avatarUrl = snapshot.avatarUrl,
+                        themeMode = snapshot.themeMode,
+                        grades = snapshot.grades,
+                        defaultMonthlyFee = snapshot.defaultMonthlyFee,
+                        notificationPrefs = snapshot.notificationPrefs
+                    )
+                }
             }
         }
     }
 
     private suspend fun fetchWahaStatus() {
-        try {
-            val token = SupabaseClientProvider.client.auth.currentAccessTokenOrNull()
-            val jsonObject = JSONObject().apply { put("action", "TEST_WAHA_CONNECTION") }
-            val requestBody = jsonObject.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
-
-            val requestBuilder = Request.Builder()
-                .url(wahaSessionUrl)
-                .post(requestBody)
-            if (!token.isNullOrBlank()) requestBuilder.header("Authorization", "Bearer $token")
-
-            val response = withContext(ioDispatcher) {
-                okHttpClient.newCall(requestBuilder.build()).execute()
-            }
-
-            response.use { res ->
-                if (res.isSuccessful) {
-                    val resJson = JSONObject(res.body?.string() ?: "")
-                    val isConnected = resJson.optBoolean("whatsapp_connected", false)
-                    val status = resJson.optString("session_status", resJson.optString("status", ""))
-                    val connectedPhone = resJson.optString("connected_phone", "")
-                    _uiState.update {
-                        it.copy(
-                            wahaSessionStatus = if (isConnected && status.isBlank()) "CONNECTED" else status,
-                            wahaConnectedPhone = if (connectedPhone.isNotBlank() && connectedPhone != "null") connectedPhone else null
-                        )
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // Silently fail if network is down on init
-        }
+        pollWahaStatusInternal(
+            expectedGen = operationGeneration.get(),
+            expectedTeacherId = resolveTeacherId(),
+            allowQrFetch = false
+        )
     }
 
     fun openThemeDialog() {
@@ -267,12 +348,24 @@ class MoreViewModel(
     fun performLogout(onSuccess: () -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoggingOut = true, logoutError = null) }
+            operationGeneration.incrementAndGet()
+            startWahaJob?.cancel()
+            pairingJob?.cancel()
+            immediateCheckJob?.cancel()
+            stopWahaPolling()
             val result = com.example.data.auth.AccountSessionManager.logout()
             if (result.isSuccess) {
+                activeTeacherId = null
+                lastCopiedPairingCode = null
                 _uiState.update {
                     it.copy(
                         isLoggingOut = false,
-                        showLogoutDialog = false
+                        showLogoutDialog = false,
+                        showWahaPairingDialog = false,
+                        wahaSessionStatus = null,
+                        wahaConnectedPhone = null,
+                        wahaQrBase64 = null,
+                        pairingCode = null
                     )
                 }
                 onSuccess()
@@ -449,27 +542,29 @@ class MoreViewModel(
             it.copy(
                 showWahaPairingDialog = true,
                 wahaPairingError = null,
+                wahaStatusError = null,
+                isPollingTimedOut = false,
                 wahaSyncSuccessMessage = null,
                 wahaSyncErrorMessage = null,
                 selectedPairingTab = "CODE",
                 pairingPhoneNumber = initialPhone,
                 pairingCode = null,
                 isRequestingPairingCode = false,
-                pairingCodeError = null
+                pairingCodeError = null,
+                isPairingCodeExpired = false
             )
         }
-        
-        // Only start if not already connected/working
-        val status = _uiState.value.wahaSessionStatus
-        if (status != "CONNECTED" && status != "WORKING") {
-            startWaha()
-        }
+
+        // Always verify live status against server instead of trusting stale local state
+        checkStatusImmediately(resumePollingIfWaiting = false)
     }
 
     fun syncWahaConfig() {
         if (_uiState.value.isSyncingWahaConfig) return // Prevent repeated clicks
 
         viewModelScope.launch {
+            val reqGen = operationGeneration.get()
+            val expectedTeacherId = resolveTeacherId()
             _uiState.update {
                 it.copy(
                     isSyncingWahaConfig = true,
@@ -481,11 +576,8 @@ class MoreViewModel(
             try {
                 val token = SupabaseClientProvider.client.auth.currentAccessTokenOrNull()
 
-                val jsonObject = JSONObject()
-                jsonObject.put("action", "START")
-                val bodyString = jsonObject.toString()
-
-                val requestBody = bodyString.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+                val jsonObject = JSONObject().apply { put("action", "START") }
+                val requestBody = jsonObject.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
 
                 val requestBuilder = Request.Builder()
                     .url(wahaSessionUrl)
@@ -507,6 +599,11 @@ class MoreViewModel(
                         null
                     }
 
+                    if (!isResponseValidForSession(resJson, expectedTeacherId, reqGen)) {
+                        _uiState.update { it.copy(isSyncingWahaConfig = false) }
+                        return@launch
+                    }
+
                     if (!res.isSuccessful) {
                         val errorMsg = resJson?.optString("message")?.takeIf { it.isNotBlank() }
                             ?: "فشل مزامنة إعدادات WhatsApp (رمز الخطأ: ${res.code})"
@@ -521,16 +618,23 @@ class MoreViewModel(
 
                     val success = resJson?.optBoolean("success", false) ?: false
                     if (success) {
-                        val status = resJson?.optString("session_status", resJson.optString("status", "")) ?: ""
+                        val normalizedStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
                         val connectedPhone = resJson?.optString("connected_phone", "")
+                            ?.takeIf { it.isNotBlank() && it != "null" }
 
                         _uiState.update {
                             it.copy(
                                 isSyncingWahaConfig = false,
                                 wahaSyncSuccessMessage = "تمت مزامنة إعدادات WhatsApp بنجاح",
-                                wahaSessionStatus = if (status.isNotBlank()) status else it.wahaSessionStatus,
-                                wahaConnectedPhone = if (!connectedPhone.isNullOrBlank() && connectedPhone != "null") connectedPhone else it.wahaConnectedPhone
+                                wahaSessionStatus = normalizedStatus ?: it.wahaSessionStatus,
+                                wahaConnectedPhone = if (WahaSessionNormalizer.isConnected(normalizedStatus)) {
+                                    connectedPhone ?: it.wahaConnectedPhone
+                                } else null,
+                                wahaStatusError = null
                             )
+                        }
+                        if (WahaSessionNormalizer.isConnected(normalizedStatus)) {
+                            stopWahaPolling()
                         }
                     } else {
                         val errorMsg = resJson?.optString("message")?.takeIf { it.isNotBlank() }
@@ -565,20 +669,36 @@ class MoreViewModel(
 
     fun closeWahaPairingDialog() {
         stopWahaPolling()
-        _uiState.update { it.copy(showWahaPairingDialog = false) }
+        startWahaJob?.cancel()
+        immediateCheckJob?.cancel()
+        _uiState.update {
+            it.copy(
+                showWahaPairingDialog = false,
+                isPollingWahaStatus = false
+            )
+        }
     }
 
     fun startWaha() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStartingWaha = true, wahaPairingError = null) }
+        startWahaJob?.cancel()
+        stopWahaPolling()
+        val reqGen = operationGeneration.incrementAndGet()
+        val expectedTeacherId = resolveTeacherId()
+
+        startWahaJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isStartingWaha = true,
+                    wahaPairingError = null,
+                    wahaStatusError = null,
+                    isPollingTimedOut = false
+                )
+            }
             try {
                 val token = SupabaseClientProvider.client.auth.currentAccessTokenOrNull()
 
-                val jsonObject = JSONObject()
-                jsonObject.put("action", "START")
-                val bodyString = jsonObject.toString()
-
-                val requestBody = bodyString.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+                val jsonObject = JSONObject().apply { put("action", "START") }
+                val requestBody = jsonObject.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
 
                 val requestBuilder = Request.Builder()
                     .url(wahaSessionUrl)
@@ -593,86 +713,151 @@ class MoreViewModel(
                 }
 
                 response.use { res ->
+                    val responseStr = res.body?.string() ?: ""
+                    val resJson = try {
+                        if (responseStr.isNotBlank()) JSONObject(responseStr) else null
+                    } catch (_: Exception) {
+                        null
+                    }
+
+                    if (!isResponseValidForSession(resJson, expectedTeacherId, reqGen)) {
+                        return@launch
+                    }
+
                     if (!res.isSuccessful) {
-                        _uiState.update {
-                            it.copy(
+                        val serverMsg = resJson?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
+                        val errStatus = if (res.code == 401 || res.code == 403) {
+                            WahaSessionNormalizer.STATUS_UNAUTHORIZED
+                        } else {
+                            WahaSessionNormalizer.STATUS_NETWORK_ERROR
+                        }
+                        _uiState.update { current ->
+                            current.copy(
                                 isStartingWaha = false,
-                                wahaPairingError = "تعذر الاتصال بخادم واتساب حالياً. يرجى التحقق من الاتصال بالإنترنت."
+                                wahaSessionStatus = if (WahaSessionNormalizer.isConnected(current.wahaSessionStatus) || current.wahaSessionStatus == null) {
+                                    errStatus
+                                } else {
+                                    current.wahaSessionStatus
+                                },
+                                wahaPairingError = serverMsg ?: "تعذر الاتصال بخادم واتساب حالياً. يرجى التحقق من الاتصال بالإنترنت."
                             )
                         }
                         return@launch
                     }
 
-                    val responseStr = res.body?.string() ?: ""
-                    val resJson = JSONObject(responseStr)
-
-                    val success = resJson.optBoolean("success", false)
+                    val success = resJson?.optBoolean("success", false) ?: false
                     if (!success) {
-                        val msg = resJson.optString("message", "تعذر الاتصال بخدمة واتساب")
+                        val msg = resJson?.optString("message", "تعذر الاتصال بخدمة واتساب")
+                            ?: "تعذر الاتصال بخدمة واتساب"
+                        val extractedErrStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
                         val isQrPending = msg.contains("not available yet", ignoreCase = true) ||
-                                msg.contains("QR code is not available", ignoreCase = true) ||
-                                msg.contains("جاري تجهيز", ignoreCase = true) ||
-                                msg.contains("started but QR", ignoreCase = true)
+                            msg.contains("QR code is not available", ignoreCase = true) ||
+                            msg.contains("جاري تجهيز", ignoreCase = true) ||
+                            msg.contains("started but QR", ignoreCase = true) ||
+                            extractedErrStatus == WahaSessionNormalizer.STATUS_STARTING
 
                         if (isQrPending) {
-                            // WAHA session is running and generating the QR code in background
+                            val waitingStatus = if (extractedErrStatus == WahaSessionNormalizer.STATUS_STARTING) {
+                                WahaSessionNormalizer.STATUS_STARTING
+                            } else {
+                                WahaSessionNormalizer.STATUS_SCAN_QR_CODE
+                            }
                             _uiState.update {
                                 it.copy(
                                     isStartingWaha = false,
-                                    wahaSessionStatus = "SCAN_QR_CODE",
-                                    wahaPairingError = null
+                                    wahaSessionStatus = waitingStatus,
+                                    wahaPairingError = null,
+                                    wahaStatusError = null
                                 )
                             }
                             startWahaPolling()
                             return@launch
                         }
 
+                        val errStatus = extractedErrStatus ?: WahaSessionNormalizer.STATUS_FAILED
                         _uiState.update {
                             it.copy(
                                 isStartingWaha = false,
+                                wahaSessionStatus = errStatus,
+                                wahaConnectedPhone = null,
                                 wahaPairingError = msg
                             )
                         }
                         return@launch
                     }
 
-                    val status = resJson.optString("session_status", resJson.optString("status", ""))
-                    val connectedPhone = resJson.optString("connected_phone", "")
-                    val qrData = if (resJson.has("qr") && !resJson.isNull("qr")) {
-                        val qrObj = resJson.optJSONObject("qr")
-                        if (qrObj != null) {
-                            qrObj.optString("data", qrObj.optString("qr", ""))
-                        } else {
-                            resJson.optString("qr", "")
+                    val normalizedStatus = WahaSessionNormalizer.extractStatusFromJson(
+                        resJson,
+                        defaultIfConnected = WahaSessionNormalizer.STATUS_CONNECTED
+                    ) ?: WahaSessionNormalizer.STATUS_SCAN_QR_CODE
+                    val connectedPhone = resJson?.optString("connected_phone", "")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                    val qrData = extractQrData(resJson)
+
+                    if (WahaSessionNormalizer.isConnected(normalizedStatus)) {
+                        _uiState.update {
+                            it.copy(
+                                isStartingWaha = false,
+                                wahaSessionStatus = WahaSessionNormalizer.STATUS_CONNECTED,
+                                wahaConnectedPhone = connectedPhone ?: it.wahaConnectedPhone,
+                                wahaQrBase64 = null,
+                                pairingCode = null,
+                                isPairingCodeExpired = false,
+                                isPollingTimedOut = false,
+                                wahaPairingError = null,
+                                pairingCodeError = null,
+                                wahaStatusError = null
+                            )
                         }
-                    } else null
-
-                    _uiState.update {
-                        it.copy(
-                            isStartingWaha = false,
-                            wahaSessionStatus = status,
-                            wahaConnectedPhone = if (connectedPhone.isNotBlank() && connectedPhone != "null") connectedPhone else null,
-                            wahaQrBase64 = if (!qrData.isNullOrBlank()) qrData else null
-                        )
-                    }
-
-                    if (status == "CONNECTED" || status == "WORKING") {
                         stopWahaPolling()
-                    } else if (status == "SCAN_QR_CODE" && _uiState.value.selectedPairingTab == "QR") {
+                        refreshTeacherSessionSilently()
+                    } else if (WahaSessionNormalizer.isWaitingForPairing(normalizedStatus)) {
+                        _uiState.update {
+                            it.copy(
+                                isStartingWaha = false,
+                                wahaSessionStatus = normalizedStatus,
+                                wahaConnectedPhone = null,
+                                wahaQrBase64 = qrData ?: it.wahaQrBase64,
+                                wahaPairingError = null,
+                                wahaStatusError = null
+                            )
+                        }
                         startWahaPolling()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isStartingWaha = false,
+                                wahaSessionStatus = normalizedStatus,
+                                wahaConnectedPhone = null,
+                                wahaQrBase64 = qrData
+                            )
+                        }
+                        stopWahaPolling()
                     }
                 }
             } catch (e: java.io.IOException) {
-                _uiState.update {
-                    it.copy(
+                if (reqGen != operationGeneration.get()) return@launch
+                _uiState.update { current ->
+                    current.copy(
                         isStartingWaha = false,
+                        wahaSessionStatus = if (WahaSessionNormalizer.isConnected(current.wahaSessionStatus) || current.wahaSessionStatus == null) {
+                            WahaSessionNormalizer.STATUS_NETWORK_ERROR
+                        } else {
+                            current.wahaSessionStatus
+                        },
                         wahaPairingError = "تعذر الاتصال بالخادم. يرجى التحقق من اتصال الإنترنت."
                     )
                 }
             } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
+                if (reqGen != operationGeneration.get()) return@launch
+                _uiState.update { current ->
+                    current.copy(
                         isStartingWaha = false,
+                        wahaSessionStatus = if (WahaSessionNormalizer.isConnected(current.wahaSessionStatus) || current.wahaSessionStatus == null) {
+                            WahaSessionNormalizer.STATUS_FAILED
+                        } else {
+                            current.wahaSessionStatus
+                        },
                         wahaPairingError = "حدث خطأ غير متوقع: ${e.localizedMessage ?: "خطأ بالاتصال"}"
                     )
                 }
@@ -680,50 +865,152 @@ class MoreViewModel(
         }
     }
 
-    private var pollingAttemptCount = 0
+    private fun extractQrData(resJson: JSONObject?): String? {
+        if (resJson == null || !resJson.has("qr") || resJson.isNull("qr")) return null
+        val qrObj = resJson.optJSONObject("qr")
+        val raw = if (qrObj != null) {
+            qrObj.optString("data", qrObj.optString("qr", ""))
+        } else {
+            resJson.optString("qr", "")
+        }
+        return raw.takeIf { it.isNotBlank() && it != "null" }
+    }
+
+    private fun refreshTeacherSessionSilently() {
+        viewModelScope.launch {
+            try {
+                teacherRepository.fetchCurrentTeacher()
+            } catch (_: Exception) {
+                // Keep live WAHA connected state; teacher profile refresh is best-effort
+            }
+        }
+    }
 
     fun startWahaPolling() {
         if (pollingJob?.isActive == true) return
-        pollingJob?.cancel()
+        val startGen = operationGeneration.get()
+        val expectedTeacherId = resolveTeacherId()
         pollingAttemptCount = 0
+        consecutivePollErrors = 0
+        _uiState.update {
+            it.copy(
+                isPollingWahaStatus = true,
+                isPollingTimedOut = false
+            )
+        }
         pollingJob = viewModelScope.launch {
-            // Poll for up to 60 iterations (~2.5 minutes timeout)
-            while (isActive && pollingAttemptCount < 60) {
-                kotlinx.coroutines.delay(2500)
-                pollingAttemptCount++
-                pollWahaStatus()
-            }
-            if (pollingAttemptCount >= 60 && isActive) {
-                val currentStatus = _uiState.value.wahaSessionStatus
-                if (currentStatus != "CONNECTED" && currentStatus != "WORKING") {
-                    _uiState.update {
-                        it.copy(
-                            isPairingCodeExpired = true,
-                            pairingCodeError = "انتهت صلاحية الكود"
+            try {
+                while (isActive && pollingAttemptCount < maxPollAttempts) {
+                    kotlinx.coroutines.delay(pollIntervalMs)
+                    if (!isActive || startGen != operationGeneration.get()) break
+                    pollingAttemptCount++
+                    pollWahaStatusInternal(
+                        expectedGen = startGen,
+                        expectedTeacherId = expectedTeacherId,
+                        allowQrFetch = true
+                    )
+                    val currentStatus = _uiState.value.wahaSessionStatus
+                    if (WahaSessionNormalizer.isConnected(currentStatus) ||
+                        currentStatus == WahaSessionNormalizer.STATUS_FAILED ||
+                        currentStatus == WahaSessionNormalizer.STATUS_UNAUTHORIZED
+                    ) {
+                        break
+                    }
+                    if (consecutivePollErrors >= MAX_CONSECUTIVE_POLL_ERRORS) {
+                        _uiState.update {
+                            it.copy(
+                                wahaPairingError = it.wahaStatusError
+                                    ?: "تعذر التحقق من حالة واتساب. تحقق من الإنترنت وأعد المحاولة."
+                            )
+                        }
+                        break
+                    }
+                }
+                if (pollingAttemptCount >= maxPollAttempts &&
+                    isActive &&
+                    startGen == operationGeneration.get() &&
+                    !WahaSessionNormalizer.isConnected(_uiState.value.wahaSessionStatus)
+                ) {
+                    _uiState.update { current ->
+                        val hasActiveCode = !current.pairingCode.isNullOrBlank()
+                        current.copy(
+                            isPollingWahaStatus = false,
+                            isPollingTimedOut = true,
+                            isPairingCodeExpired = hasActiveCode || current.isPairingCodeExpired,
+                            pairingCodeError = if (hasActiveCode) "انتهت صلاحية الكود" else current.pairingCodeError,
+                            wahaPairingError = if (!hasActiveCode && current.selectedPairingTab == "QR") {
+                                "انتهت مهلة انتظار مسح رمز QR. يمكنك متابعة الفحص أو تحديث الرمز."
+                            } else {
+                                current.wahaPairingError
+                            }
                         )
                     }
-                    stopWahaPolling()
+                }
+            } finally {
+                if (startGen == operationGeneration.get()) {
+                    _uiState.update { it.copy(isPollingWahaStatus = false) }
                 }
             }
         }
     }
 
-    fun checkStatusImmediately() {
-        viewModelScope.launch {
-            pollWahaStatus()
-            val currentStatus = _uiState.value.wahaSessionStatus
-            if (currentStatus != "CONNECTED" && currentStatus != "WORKING" && currentStatus != "FAILED") {
-                if (pollingJob?.isActive != true) {
-                    startWahaPolling()
+    fun checkStatusImmediately(resumePollingIfWaiting: Boolean = true) {
+        immediateCheckJob?.cancel()
+        val reqGen = operationGeneration.get()
+        val expectedTeacherId = resolveTeacherId()
+        immediateCheckJob = viewModelScope.launch {
+            _uiState.update { it.copy(isCheckingWahaStatus = true) }
+            try {
+                pollWahaStatusInternal(
+                    expectedGen = reqGen,
+                    expectedTeacherId = expectedTeacherId,
+                    allowQrFetch = _uiState.value.showWahaPairingDialog && _uiState.value.selectedPairingTab == "QR"
+                )
+                if (reqGen == operationGeneration.get()) {
+                    val state = _uiState.value
+                    val currentStatus = state.wahaSessionStatus
+                    val shouldResume = resumePollingIfWaiting &&
+                        !WahaSessionNormalizer.isConnected(currentStatus) &&
+                        !WahaSessionNormalizer.isError(currentStatus) &&
+                        !WahaSessionNormalizer.isStoppedOrDisconnectedState(currentStatus) &&
+                        (WahaSessionNormalizer.isWaitingForPairing(currentStatus) ||
+                            (!state.pairingCode.isNullOrBlank() && !state.isPairingCodeExpired))
+                    if (shouldResume && pollingJob?.isActive != true) {
+                        startWahaPolling()
+                    }
                 }
+            } finally {
+                _uiState.update { it.copy(isCheckingWahaStatus = false) }
             }
         }
+    }
+
+    fun onScreenResumed() {
+        val dialogOpen = _uiState.value.showWahaPairingDialog
+        checkStatusImmediately(resumePollingIfWaiting = dialogOpen)
+    }
+
+    fun onScreenStopped() {
+        stopWahaPolling()
+    }
+
+    fun continueWahaPolling() {
+        _uiState.update {
+            it.copy(
+                isPollingTimedOut = false,
+                wahaPairingError = null,
+                wahaStatusError = null
+            )
+        }
+        checkStatusImmediately(resumePollingIfWaiting = true)
     }
 
     fun stopWahaPolling() {
         pollingJob?.cancel()
         pollingJob = null
         pollingAttemptCount = 0
+        consecutivePollErrors = 0
+        _uiState.update { it.copy(isPollingWahaStatus = false) }
     }
 
     fun recordPairingCodeCopied(code: String) {
@@ -740,85 +1027,39 @@ class MoreViewModel(
     }
 
     fun requestNewPairingCode() {
+        stopWahaPolling()
         _uiState.update {
             it.copy(
                 pairingCode = null,
                 isPairingCodeExpired = false,
-                pairingCodeError = null
+                isPollingTimedOut = false,
+                pairingCodeError = null,
+                wahaStatusError = null
             )
         }
         requestPairingCode()
     }
 
-    private suspend fun pollWahaStatus() {
-        try {
-            val token = SupabaseClientProvider.client.auth.currentAccessTokenOrNull()
-
-            val jsonObject = JSONObject()
-            jsonObject.put("action", "START")
-            val bodyString = jsonObject.toString()
-
-            val requestBody = bodyString.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
-
-            val requestBuilder = Request.Builder()
-                .url(wahaSessionUrl)
-                .post(requestBody)
-
-            if (!token.isNullOrBlank()) {
-                requestBuilder.header("Authorization", "Bearer $token")
-            }
-
-            val response = withContext(ioDispatcher) {
-                okHttpClient.newCall(requestBuilder.build()).execute()
-            }
-
-            response.use { res ->
-                if (res.isSuccessful) {
-                    val responseStr = res.body?.string() ?: ""
-                    val resJson = JSONObject(responseStr)
-
-                    if (resJson.optBoolean("success", false)) {
-                        val status = resJson.optString("session_status", resJson.optString("status", ""))
-                        val connectedPhone = resJson.optString("connected_phone", "")
-                        val qrData = if (resJson.has("qr") && !resJson.isNull("qr")) {
-                            val qrObj = resJson.optJSONObject("qr")
-                            if (qrObj != null) {
-                                qrObj.optString("data", qrObj.optString("qr", ""))
-                            } else {
-                                resJson.optString("qr", "")
-                            }
-                        } else null
-
-                        _uiState.update {
-                            it.copy(
-                                wahaSessionStatus = status,
-                                wahaConnectedPhone = if (connectedPhone.isNotBlank() && connectedPhone != "null") connectedPhone else null,
-                                wahaQrBase64 = if (!qrData.isNullOrBlank()) qrData else null
-                            )
-                        }
-
-                        if (status == "CONNECTED" || status == "WORKING" || status == "FAILED") {
-                            stopWahaPolling()
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            // Ignore temporary network glitches during polling
-        }
-    }
-
-    fun logoutWaha() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isStartingWaha = true, wahaPairingError = null) }
+    private suspend fun pollWahaStatusInternal(
+        expectedGen: Long,
+        expectedTeacherId: String?,
+        allowQrFetch: Boolean
+    ) {
+        statusCheckMutex.withLock {
+            if (expectedGen != operationGeneration.get()) return
             try {
                 val token = SupabaseClientProvider.client.auth.currentAccessTokenOrNull()
 
-                val jsonObject = JSONObject()
-                jsonObject.put("action", "LOGOUT")
-                val bodyString = jsonObject.toString()
+                val snapshot = _uiState.value
+                val shouldFetchMissingQr = allowQrFetch &&
+                    snapshot.showWahaPairingDialog &&
+                    snapshot.selectedPairingTab == "QR" &&
+                    snapshot.wahaQrBase64.isNullOrBlank() &&
+                    !WahaSessionNormalizer.isConnected(snapshot.wahaSessionStatus)
 
-                val requestBody = bodyString.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+                val action = if (shouldFetchMissingQr) "GET_QR" else "TEST_WAHA_CONNECTION"
+                val jsonObject = JSONObject().apply { put("action", action) }
+                val requestBody = jsonObject.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
 
                 val requestBuilder = Request.Builder()
                     .url(wahaSessionUrl)
@@ -833,22 +1074,253 @@ class MoreViewModel(
                 }
 
                 response.use { res ->
-                    if (res.isSuccessful) {
-                        val responseStr = res.body?.string() ?: ""
-                        val resJson = JSONObject(responseStr)
+                    val responseStr = res.body?.string() ?: ""
+                    val resJson = try {
+                        if (responseStr.isNotBlank()) JSONObject(responseStr) else null
+                    } catch (_: Exception) {
+                        null
+                    }
 
-                        if (resJson.optBoolean("success", false)) {
+                    if (!isResponseValidForSession(resJson, expectedTeacherId, expectedGen)) {
+                        return
+                    }
+
+                    if (!res.isSuccessful) {
+                        val isAuthErr = res.code == 401 || res.code == 403
+                        val errStatus = if (isAuthErr) {
+                            WahaSessionNormalizer.STATUS_UNAUTHORIZED
+                        } else {
+                            WahaSessionNormalizer.STATUS_NETWORK_ERROR
+                        }
+                        val errMsg = resJson?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
+                            ?: if (isAuthErr) {
+                                "انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول مرة أخرى."
+                            } else {
+                                "تعذر التحقق من حالة واتساب (رمز الخطأ: ${res.code})"
+                            }
+                        consecutivePollErrors++
+                        _uiState.update { current ->
+                            current.copy(
+                                wahaSessionStatus = if (isAuthErr ||
+                                    WahaSessionNormalizer.isConnected(current.wahaSessionStatus) ||
+                                    current.wahaSessionStatus == null
+                                ) {
+                                    errStatus
+                                } else {
+                                    current.wahaSessionStatus
+                                },
+                                wahaConnectedPhone = if (isAuthErr) null else current.wahaConnectedPhone,
+                                wahaStatusError = errMsg,
+                                wahaPairingError = if (isAuthErr) errMsg else current.wahaPairingError
+                            )
+                        }
+                        if (isAuthErr) {
+                            stopWahaPolling()
+                        }
+                        return
+                    }
+
+                    if (resJson == null) return
+
+                    val normalizedStatus = WahaSessionNormalizer.extractStatusFromJson(
+                        resJson = resJson,
+                        defaultIfConnected = WahaSessionNormalizer.STATUS_CONNECTED
+                    ) ?: return
+
+                    val connectedPhone = resJson.optString("connected_phone", "")
+                        .takeIf { it.isNotBlank() && it != "null" }
+                    val qrData = extractQrData(resJson)
+
+                    when {
+                        normalizedStatus == WahaSessionNormalizer.STATUS_NETWORK_ERROR -> {
+                            consecutivePollErrors++
+                            val msg = resJson.optString("message").takeIf { it.isNotBlank() && it != "null" }
+                                ?: "تعذر الوصول إلى خادم واتساب. يرجى التحقق من اتصال الإنترنت."
+                            _uiState.update { current ->
+                                current.copy(
+                                    wahaSessionStatus = if (WahaSessionNormalizer.isConnected(current.wahaSessionStatus) || current.wahaSessionStatus == null) {
+                                        WahaSessionNormalizer.STATUS_NETWORK_ERROR
+                                    } else {
+                                        current.wahaSessionStatus
+                                    },
+                                    wahaStatusError = msg
+                                )
+                            }
+                        }
+
+                        normalizedStatus == WahaSessionNormalizer.STATUS_UNAUTHORIZED -> {
+                            consecutivePollErrors = 0
+                            val msg = "انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول مرة أخرى."
                             _uiState.update {
                                 it.copy(
-                                    isStartingWaha = false,
-                                    wahaSessionStatus = "DISCONNECTED",
+                                    wahaSessionStatus = WahaSessionNormalizer.STATUS_UNAUTHORIZED,
                                     wahaConnectedPhone = null,
-                                    wahaQrBase64 = null
+                                    wahaStatusError = msg,
+                                    wahaPairingError = msg
                                 )
                             }
                             stopWahaPolling()
-                            return@launch
                         }
+
+                        normalizedStatus == WahaSessionNormalizer.STATUS_FAILED -> {
+                            consecutivePollErrors = 0
+                            val msg = resJson.optString("message").takeIf { it.isNotBlank() && it != "null" }
+                                ?: "فشلت جلسة واتساب. يرجى المحاولة مرة أخرى."
+                            _uiState.update {
+                                it.copy(
+                                    wahaSessionStatus = WahaSessionNormalizer.STATUS_FAILED,
+                                    wahaConnectedPhone = null,
+                                    wahaStatusError = msg,
+                                    wahaPairingError = msg
+                                )
+                            }
+                            stopWahaPolling()
+                        }
+
+                        WahaSessionNormalizer.isConnected(normalizedStatus) -> {
+                            consecutivePollErrors = 0
+                            val wasConnected = WahaSessionNormalizer.isConnected(_uiState.value.wahaSessionStatus)
+                            _uiState.update {
+                                it.copy(
+                                    wahaSessionStatus = WahaSessionNormalizer.STATUS_CONNECTED,
+                                    wahaConnectedPhone = connectedPhone ?: it.wahaConnectedPhone,
+                                    wahaQrBase64 = null,
+                                    pairingCode = null,
+                                    isPairingCodeExpired = false,
+                                    isPollingTimedOut = false,
+                                    pairingCodeError = null,
+                                    wahaPairingError = null,
+                                    wahaStatusError = null
+                                )
+                            }
+                            stopWahaPolling()
+                            if (!wasConnected) {
+                                refreshTeacherSessionSilently()
+                            }
+                        }
+
+                        WahaSessionNormalizer.isWaitingForPairing(normalizedStatus) -> {
+                            consecutivePollErrors = 0
+                            _uiState.update {
+                                it.copy(
+                                    wahaSessionStatus = normalizedStatus,
+                                    wahaConnectedPhone = null,
+                                    wahaQrBase64 = qrData ?: it.wahaQrBase64,
+                                    wahaStatusError = null,
+                                    wahaPairingError = null
+                                )
+                            }
+                        }
+
+                        else -> {
+                            // STOPPED / DISCONNECTED / NOT_FOUND
+                            consecutivePollErrors = 0
+                            _uiState.update {
+                                it.copy(
+                                    wahaSessionStatus = normalizedStatus,
+                                    wahaConnectedPhone = null,
+                                    wahaQrBase64 = null,
+                                    wahaStatusError = null
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (e: java.io.IOException) {
+                if (expectedGen != operationGeneration.get()) return
+                consecutivePollErrors++
+                val msg = "تعذر الاتصال بالخادم. يرجى التحقق من اتصال الإنترنت."
+                _uiState.update { current ->
+                    current.copy(
+                        wahaSessionStatus = if (WahaSessionNormalizer.isConnected(current.wahaSessionStatus) || current.wahaSessionStatus == null) {
+                            WahaSessionNormalizer.STATUS_NETWORK_ERROR
+                        } else {
+                            current.wahaSessionStatus
+                        },
+                        wahaStatusError = msg
+                    )
+                }
+            } catch (e: Exception) {
+                if (expectedGen != operationGeneration.get()) return
+                consecutivePollErrors++
+                val msg = "تعذر التحقق من حالة واتساب حالياً."
+                _uiState.update { current ->
+                    current.copy(
+                        wahaSessionStatus = if (WahaSessionNormalizer.isConnected(current.wahaSessionStatus) || current.wahaSessionStatus == null) {
+                            WahaSessionNormalizer.STATUS_NETWORK_ERROR
+                        } else {
+                            current.wahaSessionStatus
+                        },
+                        wahaStatusError = msg
+                    )
+                }
+            }
+        }
+    }
+
+    fun logoutWaha() {
+        startWahaJob?.cancel()
+        pairingJob?.cancel()
+        immediateCheckJob?.cancel()
+        stopWahaPolling()
+        val reqGen = operationGeneration.incrementAndGet()
+        val expectedTeacherId = resolveTeacherId()
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isStartingWaha = true,
+                    wahaPairingError = null,
+                    wahaStatusError = null
+                )
+            }
+            try {
+                val token = SupabaseClientProvider.client.auth.currentAccessTokenOrNull()
+
+                val jsonObject = JSONObject().apply { put("action", "LOGOUT") }
+                val requestBody = jsonObject.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+
+                val requestBuilder = Request.Builder()
+                    .url(wahaSessionUrl)
+                    .post(requestBody)
+
+                if (!token.isNullOrBlank()) {
+                    requestBuilder.header("Authorization", "Bearer $token")
+                }
+
+                val response = withContext(ioDispatcher) {
+                    okHttpClient.newCall(requestBuilder.build()).execute()
+                }
+
+                response.use { res ->
+                    val responseStr = res.body?.string() ?: ""
+                    val resJson = try {
+                        if (responseStr.isNotBlank()) JSONObject(responseStr) else null
+                    } catch (_: Exception) {
+                        null
+                    }
+
+                    if (!isResponseValidForSession(resJson, expectedTeacherId, reqGen)) {
+                        return@launch
+                    }
+
+                    if (res.isSuccessful && resJson?.optBoolean("success", false) == true) {
+                        _uiState.update {
+                            it.copy(
+                                isStartingWaha = false,
+                                wahaSessionStatus = WahaSessionNormalizer.STATUS_DISCONNECTED,
+                                wahaConnectedPhone = null,
+                                wahaQrBase64 = null,
+                                pairingCode = null,
+                                isPairingCodeExpired = false,
+                                isPollingTimedOut = false,
+                                wahaPairingError = null,
+                                wahaStatusError = null
+                            )
+                        }
+                        stopWahaPolling()
+                        refreshTeacherSessionSilently()
+                        return@launch
                     }
 
                     _uiState.update {
@@ -859,6 +1331,7 @@ class MoreViewModel(
                     }
                 }
             } catch (e: Exception) {
+                if (reqGen != operationGeneration.get()) return@launch
                 _uiState.update {
                     it.copy(
                         isStartingWaha = false,
@@ -870,7 +1343,27 @@ class MoreViewModel(
     }
 
     fun selectPairingTab(tab: String) {
-        _uiState.update { it.copy(selectedPairingTab = tab, pairingCodeError = null) }
+        _uiState.update {
+            it.copy(
+                selectedPairingTab = tab,
+                pairingCodeError = null,
+                wahaPairingError = null,
+                wahaStatusError = null
+            )
+        }
+        val state = _uiState.value
+        if (tab == "QR" &&
+            state.showWahaPairingDialog &&
+            !WahaSessionNormalizer.isConnected(state.wahaSessionStatus)
+        ) {
+            if (state.wahaQrBase64.isNullOrBlank() && !state.isStartingWaha) {
+                startWaha()
+            } else if (WahaSessionNormalizer.isWaitingForPairing(state.wahaSessionStatus) &&
+                pollingJob?.isActive != true
+            ) {
+                startWahaPolling()
+            }
+        }
     }
 
     fun onPairingPhoneNumberChange(num: String) {
@@ -896,18 +1389,31 @@ class MoreViewModel(
             return
         }
 
-        _uiState.update { it.copy(isRequestingPairingCode = true, pairingCodeError = null, pairingCode = null) }
+        stopWahaPolling()
+        val reqGen = operationGeneration.incrementAndGet()
+        val expectedTeacherId = resolveTeacherId()
+
+        _uiState.update {
+            it.copy(
+                isRequestingPairingCode = true,
+                pairingCodeError = null,
+                wahaPairingError = null,
+                wahaStatusError = null,
+                isPollingTimedOut = false,
+                isPairingCodeExpired = false,
+                pairingCode = null
+            )
+        }
 
         pairingJob = viewModelScope.launch {
             try {
                 val token = SupabaseClientProvider.client.auth.currentAccessTokenOrNull()
 
-                val jsonObject = JSONObject()
-                jsonObject.put("action", "REQUEST_PAIRING_CODE")
-                jsonObject.put("phoneNumber", formattedPhone)
-                val bodyString = jsonObject.toString()
-
-                val requestBody = bodyString.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+                val jsonObject = JSONObject().apply {
+                    put("action", "REQUEST_PAIRING_CODE")
+                    put("phoneNumber", formattedPhone)
+                }
+                val requestBody = jsonObject.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
 
                 val requestBuilder = Request.Builder()
                     .url(wahaSessionUrl)
@@ -929,9 +1435,13 @@ class MoreViewModel(
                         null
                     }
 
+                    if (!isResponseValidForSession(resJson, expectedTeacherId, reqGen)) {
+                        return@launch
+                    }
+
                     if (!res.isSuccessful) {
                         val code = res.code
-                        val serverMsg = resJson?.optString("message")?.takeIf { it.isNotBlank() }
+                        val serverMsg = resJson?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
                         val wahaResp = resJson?.optJSONObject("waha_response")
                         val wahaArrayMsg = wahaResp?.optJSONArray("message")?.let { arr ->
                             (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }.joinToString(", ").takeIf { it.isNotBlank() }
@@ -958,9 +1468,11 @@ class MoreViewModel(
                             else -> "فشل طلب كود الربط. رمز الخطأ: $code"
                         }
 
-                        _uiState.update {
-                            it.copy(
+                        val reportedErrStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
+                        _uiState.update { current ->
+                            current.copy(
                                 isRequestingPairingCode = false,
+                                wahaSessionStatus = reportedErrStatus ?: current.wahaSessionStatus,
                                 pairingCodeError = errorDescription
                             )
                         }
@@ -979,21 +1491,26 @@ class MoreViewModel(
                         return@launch
                     }
 
-                    // Check if the session was already connected
                     val alreadyConnected = resJson?.optBoolean("alreadyConnected", false) ?: false
-                    val status = resJson?.optString("status", "") ?: ""
-                    if (alreadyConnected || status == "CONNECTED" || status == "WORKING") {
-                        val connectedPhone = resJson?.optString("connected_phone")?.takeIf { it.isNotBlank() && it != "null" }
+                    val normalizedStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
+                    if (alreadyConnected || WahaSessionNormalizer.isConnected(normalizedStatus)) {
+                        val connectedPhone = resJson?.optString("connected_phone")
+                            ?.takeIf { it.isNotBlank() && it != "null" }
                         stopWahaPolling()
                         _uiState.update {
                             it.copy(
                                 isRequestingPairingCode = false,
                                 pairingCode = null,
-                                wahaSessionStatus = "CONNECTED",
+                                wahaSessionStatus = WahaSessionNormalizer.STATUS_CONNECTED,
                                 wahaConnectedPhone = connectedPhone ?: it.wahaConnectedPhone,
-                                pairingCodeError = null
+                                wahaQrBase64 = null,
+                                isPairingCodeExpired = false,
+                                isPollingTimedOut = false,
+                                pairingCodeError = null,
+                                wahaStatusError = null
                             )
                         }
+                        refreshTeacherSessionSilently()
                         return@launch
                     }
 
@@ -1025,13 +1542,17 @@ class MoreViewModel(
                             isRequestingPairingCode = false,
                             pairingCode = code,
                             isPairingCodeExpired = false,
-                            wahaSessionStatus = "SCAN_QR_CODE"
+                            isPollingTimedOut = false,
+                            wahaStatusError = null,
+                            wahaPairingError = null,
+                            wahaSessionStatus = normalizedStatus ?: WahaSessionNormalizer.STATUS_SCAN_QR_CODE
                         )
                     }
 
                     startWahaPolling()
                 }
             } catch (e: java.io.IOException) {
+                if (reqGen != operationGeneration.get()) return@launch
                 _uiState.update {
                     it.copy(
                         isRequestingPairingCode = false,
@@ -1039,6 +1560,7 @@ class MoreViewModel(
                     )
                 }
             } catch (e: Exception) {
+                if (reqGen != operationGeneration.get()) return@launch
                 _uiState.update {
                     it.copy(
                         isRequestingPairingCode = false,
@@ -1051,7 +1573,10 @@ class MoreViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        operationGeneration.incrementAndGet()
+        startWahaJob?.cancel()
         pairingJob?.cancel()
+        immediateCheckJob?.cancel()
         stopWahaPolling()
     }
 }

@@ -57,7 +57,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import android.content.Context
 import com.example.BuildConfig
 import com.example.data.repository.NotificationPreferences
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -78,6 +82,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
@@ -102,6 +108,18 @@ fun MoreScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.onScreenResumed()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        viewModel.onScreenStopped()
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            viewModel.stopWahaPolling()
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -338,16 +356,34 @@ fun MoreScreen(
                         )
 
                         // 6. ربط WhatsApp
+                        val wahaConnected = WahaSessionNormalizer.isConnected(uiState.wahaSessionStatus)
+                        val wahaHasError = !uiState.wahaStatusError.isNullOrBlank() ||
+                            WahaSessionNormalizer.isError(uiState.wahaSessionStatus)
+                        val wahaWaiting = WahaSessionNormalizer.isWaitingForPairing(uiState.wahaSessionStatus)
                         SettingMenuItem(
-                            icon = Icons.Default.Language,
-                            title = "ربط WhatsApp",
-                            subtitle = if (uiState.wahaSessionStatus == "CONNECTED" || uiState.wahaSessionStatus == "WORKING") {
-                                "واتساب متصل (${uiState.wahaConnectedPhone ?: "جاهز"}) • إدارة الحساب"
-                            } else {
-                                "ربط حسابك لإشعارات الرسائل والتقارير"
+                            icon = when {
+                                wahaConnected -> Icons.Default.CheckCircle
+                                wahaHasError -> Icons.Default.ErrorOutline
+                                else -> Icons.Default.Language
                             },
-                            iconBg = Color(0xFFE8F5E9),
-                            iconColor = Color(0xFF2E7D32),
+                            title = "ربط WhatsApp",
+                            subtitle = WahaSessionNormalizer.formatArabicSubtitle(
+                                status = uiState.wahaSessionStatus,
+                                connectedPhone = uiState.wahaConnectedPhone,
+                                statusError = uiState.wahaStatusError
+                            ),
+                            iconBg = when {
+                                wahaConnected -> Color(0xFFDCFCE7)
+                                wahaHasError -> Color(0xFFFEE2E2)
+                                wahaWaiting -> Color(0xFFFEF3C7)
+                                else -> Color(0xFFE8F5E9)
+                            },
+                            iconColor = when {
+                                wahaConnected -> Color(0xFF16A34A)
+                                wahaHasError -> Color(0xFFDC2626)
+                                wahaWaiting -> Color(0xFFD97706)
+                                else -> Color(0xFF2E7D32)
+                            },
                             onClick = viewModel::openWahaPairingDialog,
                             testTag = "setting_waha_pairing"
                         )
@@ -809,7 +845,7 @@ fun MoreScreen(
             // Auto-clear clipboard on connection success ONLY if it still holds the pairing code MIDAR copied
             LaunchedEffect(uiState.wahaSessionStatus) {
                 val status = uiState.wahaSessionStatus
-                if (status == "CONNECTED" || status == "WORKING") {
+                if (WahaSessionNormalizer.isConnected(status)) {
                     try {
                         if (clipboardManager.hasPrimaryClip()) {
                             val clip = clipboardManager.primaryClip
@@ -829,13 +865,6 @@ fun MoreScreen(
                 }
             }
 
-            // Lifecycle check: when returning from WhatsApp to MIDAR, poll status immediately
-            androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
-                if (uiState.showWahaPairingDialog && (uiState.wahaSessionStatus == "SCAN_QR_CODE" || uiState.pairingCode != null)) {
-                    viewModel.checkStatusImmediately()
-                }
-            }
-
             val qrBitmap = remember(uiState.wahaQrBase64) {
                 uiState.wahaQrBase64?.let { base64Str ->
                     try {
@@ -851,6 +880,8 @@ fun MoreScreen(
                     }
                 }
             }
+
+            val isDialogConnected = WahaSessionNormalizer.isConnected(uiState.wahaSessionStatus)
 
             AlertDialog(
                 onDismissRequest = viewModel::closeWahaPairingDialog,
@@ -868,7 +899,91 @@ fun MoreScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
                     ) {
-                        if (uiState.wahaSessionStatus == "CONNECTED" || uiState.wahaSessionStatus == "WORKING") {
+                        if (uiState.isCheckingWahaStatus) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("waha_status_checking")
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = PrimaryIndigo
+                                )
+                                Spacer(modifier = Modifier.width(Dimens.Spacing8))
+                                Text(
+                                    text = "جاري التحقق من حالة الجلسة...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        if (!isDialogConnected &&
+                            (!uiState.wahaStatusError.isNullOrBlank() || WahaSessionNormalizer.isError(uiState.wahaSessionStatus))
+                        ) {
+                            val statusErrText = uiState.wahaStatusError
+                                ?: when (uiState.wahaSessionStatus) {
+                                    WahaSessionNormalizer.STATUS_UNAUTHORIZED -> "انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول مرة أخرى."
+                                    WahaSessionNormalizer.STATUS_FAILED -> "فشلت جلسة واتساب. يرجى المحاولة مرة أخرى."
+                                    else -> "تعذر التحقق من حالة واتساب. تحقق من الاتصال بالإنترنت."
+                                }
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("waha_status_error_banner")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(Dimens.Spacing12),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(Dimens.Spacing8)
+                                ) {
+                                    Text(
+                                        text = statusErrText,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    OutlinedButton(
+                                        onClick = { viewModel.checkStatusImmediately(resumePollingIfWaiting = true) },
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.testTag("retry_waha_status_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Refresh,
+                                            contentDescription = "إعادة التحقق من حالة واتساب",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(Dimens.Spacing6))
+                                        Text("إعادة التحقق", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        } else if (!isDialogConnected &&
+                            uiState.wahaSessionStatus == WahaSessionNormalizer.STATUS_STARTING
+                        ) {
+                            Surface(
+                                color = Color(0xFFFEF3C7),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("waha_starting_banner")
+                            ) {
+                                Text(
+                                    text = "جاري تشغيل جلسة واتساب... يرجى الانتظار",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color(0xFFB45309),
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = Dimens.Spacing12, vertical = Dimens.Spacing8)
+                                )
+                            }
+                        }
+
+                        if (isDialogConnected) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier.padding(vertical = Dimens.Spacing8)
@@ -1078,6 +1193,52 @@ fun MoreScreen(
                                                 textAlign = TextAlign.Center
                                             )
                                         }
+                                    } else if (uiState.isPollingTimedOut) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(Dimens.Spacing8),
+                                            modifier = Modifier
+                                                .padding(vertical = Dimens.Spacing8)
+                                                .testTag("qr_timeout_container")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Info,
+                                                contentDescription = null,
+                                                tint = Color(0xFFD97706),
+                                                modifier = Modifier.size(40.dp)
+                                            )
+                                            Text(
+                                                text = uiState.wahaPairingError
+                                                    ?: "انتهت مهلة انتظار مسح رمز QR. يمكنك متابعة الفحص أو تحديث الرمز.",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                textAlign = TextAlign.Center
+                                            )
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Button(
+                                                    onClick = viewModel::continueWahaPolling,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("continue_waha_polling_button")
+                                                ) {
+                                                    Text("متابعة الفحص")
+                                                }
+                                                OutlinedButton(
+                                                    onClick = viewModel::startWaha,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("start_waha_button")
+                                                ) {
+                                                    Text("تحديث QR")
+                                                }
+                                            }
+                                        }
                                     } else if (uiState.wahaPairingError != null) {
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1133,31 +1294,49 @@ fun MoreScreen(
                                                 CircularProgressIndicator(color = PrimaryIndigo)
                                                 Spacer(modifier = Modifier.height(Dimens.Spacing8))
                                                 Text(
-                                                    text = "جاري تجهيز رمز QR...",
+                                                    text = if (uiState.wahaSessionStatus == WahaSessionNormalizer.STATUS_STARTING) {
+                                                        "جاري تشغيل الجلسة وتجهيز QR..."
+                                                    } else {
+                                                        "جاري تجهيز رمز QR..."
+                                                    },
                                                     style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    textAlign = TextAlign.Center
                                                 )
                                             }
                                         }
                                     }
 
-                                    Spacer(modifier = Modifier.height(Dimens.Spacing8))
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.Center,
-                                        modifier = Modifier.fillMaxWidth()
+                                    if ((uiState.isPollingWahaStatus ||
+                                            uiState.isStartingWaha ||
+                                            WahaSessionNormalizer.isWaitingForPairing(uiState.wahaSessionStatus)) &&
+                                        !uiState.isPollingTimedOut &&
+                                        uiState.wahaPairingError == null
                                     ) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = PrimaryIndigo
-                                        )
-                                        Spacer(modifier = Modifier.width(Dimens.Spacing8))
-                                        Text(
-                                            text = "جاري فحص حالة الاتصال تلقائياً...",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Spacer(modifier = Modifier.height(Dimens.Spacing8))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("qr_polling_indicator")
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = PrimaryIndigo
+                                            )
+                                            Spacer(modifier = Modifier.width(Dimens.Spacing8))
+                                            Text(
+                                                text = if (uiState.wahaSessionStatus == WahaSessionNormalizer.STATUS_STARTING) {
+                                                    "جاري تشغيل جلسة واتساب وفحص الحالة تلقائياً..."
+                                                } else {
+                                                    "جاري فحص حالة الاتصال تلقائياً..."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             } else {
@@ -1391,22 +1570,31 @@ fun MoreScreen(
                                         }
 
                                         // Polling Progress Indicator
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center,
-                                            modifier = Modifier.fillMaxWidth().padding(top = Dimens.Spacing4)
-                                        ) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = PrimaryIndigo
-                                            )
-                                            Spacer(modifier = Modifier.width(Dimens.Spacing8))
-                                            Text(
-                                                text = "جاري ربط واتساب... أكمل الخطوات في التطبيق وسيتحدث الحساب تلقائيًا.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                        if (uiState.isPollingWahaStatus || WahaSessionNormalizer.isWaitingForPairing(uiState.wahaSessionStatus)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = Dimens.Spacing4)
+                                                    .testTag("code_polling_indicator")
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = PrimaryIndigo
+                                                )
+                                                Spacer(modifier = Modifier.width(Dimens.Spacing8))
+                                                Text(
+                                                    text = if (uiState.wahaSessionStatus == WahaSessionNormalizer.STATUS_STARTING) {
+                                                        "جاري تشغيل الجلسة وفحص الاتصال تلقائياً..."
+                                                    } else {
+                                                        "جاري ربط واتساب... أكمل الخطوات في التطبيق وسيتحدث الحساب تلقائيًا."
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
 
                                         // Action when needed: "إنشاء كود جديد"
@@ -1421,7 +1609,7 @@ fun MoreScreen(
                             }
                         }
 
-                        if (uiState.wahaSessionStatus != "CONNECTED" && uiState.wahaSessionStatus != "WORKING") {
+                        if (!isDialogConnected) {
                             Spacer(modifier = Modifier.height(Dimens.Spacing8))
                             if (uiState.wahaSyncSuccessMessage != null) {
                                 Surface(

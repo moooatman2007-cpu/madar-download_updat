@@ -146,18 +146,18 @@ class MoreViewModelWahaPollingTest {
         // Start polling once
         viewModel.startWahaPolling()
 
-        // Advance past 1 interval (2500ms)
-        testDispatcher.scheduler.advanceTimeBy(2600)
+        // Advance past 1 interval (3000ms)
+        testDispatcher.scheduler.advanceTimeBy(3100)
         assertEquals(1, requestCount.get())
         assertEquals(1, bodiesClosedCount.get())
 
-        // Advance past 2nd interval (5000ms total)
-        testDispatcher.scheduler.advanceTimeBy(2500)
+        // Advance past 2nd interval (6000ms total)
+        testDispatcher.scheduler.advanceTimeBy(3000)
         assertEquals(2, requestCount.get())
         assertEquals(2, bodiesClosedCount.get())
 
         viewModel.stopWahaPolling()
-        testDispatcher.scheduler.advanceTimeBy(5000)
+        testDispatcher.scheduler.advanceTimeBy(6000)
 
         // No more requests after stop
         assertEquals(2, requestCount.get())
@@ -183,14 +183,14 @@ class MoreViewModelWahaPollingTest {
         viewModel.startWahaPolling()
         viewModel.startWahaPolling()
 
-        // Advance 1 cycle (2500ms)
-        testDispatcher.scheduler.advanceTimeBy(2600)
+        // Advance 1 cycle (3000ms)
+        testDispatcher.scheduler.advanceTimeBy(3100)
 
         // Must only be 1 request per cycle, not 3!
         assertEquals(1, requestCount.get())
 
         // Advance another cycle
-        testDispatcher.scheduler.advanceTimeBy(2500)
+        testDispatcher.scheduler.advanceTimeBy(3000)
         assertEquals(2, requestCount.get())
 
         viewModel.stopWahaPolling()
@@ -211,7 +211,7 @@ class MoreViewModelWahaPollingTest {
         requestCount.set(0)
 
         viewModel.startWahaPolling()
-        testDispatcher.scheduler.advanceTimeBy(2600)
+        testDispatcher.scheduler.advanceTimeBy(3100)
         assertEquals(1, requestCount.get())
 
         // Stop polling
@@ -239,7 +239,7 @@ class MoreViewModelWahaPollingTest {
         requestCount.set(0)
 
         viewModel.startWahaPolling()
-        testDispatcher.scheduler.advanceTimeBy(2600)
+        testDispatcher.scheduler.advanceTimeBy(3100)
         assertEquals(1, requestCount.get())
 
         val countBeforeClose = requestCount.get()
@@ -269,14 +269,14 @@ class MoreViewModelWahaPollingTest {
         requestCount.set(0)
 
         viewModel.startWahaPolling()
-        testDispatcher.scheduler.advanceTimeBy(2600)
+        testDispatcher.scheduler.advanceTimeBy(3100)
 
         assertEquals(1, requestCount.get())
         assertEquals("CONNECTED", viewModel.uiState.value.wahaSessionStatus)
         assertEquals("201012345678", viewModel.uiState.value.wahaConnectedPhone)
 
         // Polling should auto-stop because status reached CONNECTED
-        testDispatcher.scheduler.advanceTimeBy(10000)
+        testDispatcher.scheduler.advanceTimeBy(12000)
         assertEquals(1, requestCount.get())
     }
 
@@ -294,7 +294,7 @@ class MoreViewModelWahaPollingTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         viewModel.startWahaPolling()
-        testDispatcher.scheduler.advanceTimeBy(10500) // 4 cycles
+        testDispatcher.scheduler.advanceTimeBy(12500) // 4 cycles at 3000ms each
 
         assertEquals(4, requestCount.get())
         // Max concurrent requests must never exceed 1
@@ -367,7 +367,7 @@ class MoreViewModelWahaPollingTest {
         // Advance time just enough to complete the immediate poll without draining all polling intervals
         testDispatcher.scheduler.advanceTimeBy(100)
 
-        // Immediate check executed 1 request right away without waiting 2500ms
+        // Immediate check executed 1 request right away without waiting 3000ms
         assertEquals(1, requestCount.get())
 
         viewModel.stopWahaPolling()
@@ -376,7 +376,7 @@ class MoreViewModelWahaPollingTest {
     @Test
     fun testPairingCodeTimeoutSetsExpiredStateAndStopsPolling() = runTest {
         val client = createTestOkHttpClient(
-            responseJson = """{"success":true,"status":"SCAN_QR_CODE"}"""
+            responseJson = """{"success":true,"code":"TIME-1234","status":"SCAN_QR_CODE"}"""
         )
         val viewModel = MoreViewModel(
             settingsRepository = settingsRepository,
@@ -388,17 +388,21 @@ class MoreViewModelWahaPollingTest {
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
-        viewModel.startWahaPolling()
+        viewModel.onPairingPhoneNumberChange("01012345678")
+        viewModel.requestPairingCode()
+        testDispatcher.scheduler.advanceTimeBy(100)
+        assertEquals("TIME-1234", viewModel.uiState.value.pairingCode)
 
-        // Advance past all 60 iterations (60 * 2500ms = 150,000ms)
-        testDispatcher.scheduler.advanceTimeBy(160000)
+        // Advance past all 50 iterations (50 * 3000ms = 150,000ms)
+        testDispatcher.scheduler.advanceTimeBy(155000)
 
         // Status must indicate expired code
         assertTrue(viewModel.uiState.value.isPairingCodeExpired)
+        assertTrue(viewModel.uiState.value.isPollingTimedOut)
         assertEquals("انتهت صلاحية الكود", viewModel.uiState.value.pairingCodeError)
 
         val countAtTimeout = requestCount.get()
-        testDispatcher.scheduler.advanceTimeBy(10000)
+        testDispatcher.scheduler.advanceTimeBy(12000)
         // Polling has stopped
         assertEquals(countAtTimeout, requestCount.get())
     }
@@ -420,7 +424,7 @@ class MoreViewModelWahaPollingTest {
 
         viewModel.onPairingPhoneNumberChange("01012345678")
         viewModel.requestNewPairingCode()
-        // Advance time to complete the request without draining all 60 polling intervals
+        // Advance time to complete the request without draining all 50 polling intervals
         testDispatcher.scheduler.advanceTimeBy(500)
 
         assertEquals("NEW-5678", viewModel.uiState.value.pairingCode)
