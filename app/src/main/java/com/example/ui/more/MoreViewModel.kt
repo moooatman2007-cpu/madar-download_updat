@@ -684,6 +684,14 @@ class MoreViewModel(
         stopWahaPolling()
         val reqGen = operationGeneration.incrementAndGet()
         val expectedTeacherId = resolveTeacherId()
+        val stateBefore = _uiState.value.wahaSessionStatus
+
+        if (com.example.BuildConfig.DEBUG) {
+            android.util.Log.d(
+                "WahaSession",
+                "[START] Phase: DISPATCH_REQUEST | Action: START | StateBefore: $stateBefore"
+            )
+        }
 
         startWahaJob = viewModelScope.launch {
             _uiState.update {
@@ -721,16 +729,31 @@ class MoreViewModel(
                     }
 
                     if (!isResponseValidForSession(resJson, expectedTeacherId, reqGen)) {
+                        if (com.example.BuildConfig.DEBUG) {
+                            android.util.Log.w(
+                                "WahaSession",
+                                "[START] Phase: REJECTED_STALE_SESSION | Gen: $reqGen != ${operationGeneration.get()} or teacher mismatch"
+                            )
+                        }
                         return@launch
                     }
 
                     if (!res.isSuccessful) {
                         val serverMsg = resJson?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
-                        val errStatus = if (res.code == 401 || res.code == 403) {
-                            WahaSessionNormalizer.STATUS_UNAUTHORIZED
-                        } else {
-                            WahaSessionNormalizer.STATUS_NETWORK_ERROR
+                        val extractedStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
+                        val errStatus = when {
+                            res.code == 401 || res.code == 403 -> WahaSessionNormalizer.STATUS_UNAUTHORIZED
+                            extractedStatus != null -> extractedStatus
+                            else -> WahaSessionNormalizer.STATUS_FAILED
                         }
+
+                        if (com.example.BuildConfig.DEBUG) {
+                            android.util.Log.e(
+                                "WahaSession",
+                                "[START] Phase: HTTP_ERROR | HTTP: ${res.code} | ExtractedError: ${serverMsg ?: "empty"} | StateBefore: $stateBefore | StateAfter: $errStatus"
+                            )
+                        }
+
                         _uiState.update { current ->
                             current.copy(
                                 isStartingWaha = false,
@@ -762,6 +785,14 @@ class MoreViewModel(
                             } else {
                                 WahaSessionNormalizer.STATUS_SCAN_QR_CODE
                             }
+
+                            if (com.example.BuildConfig.DEBUG) {
+                                android.util.Log.d(
+                                    "WahaSession",
+                                    "[START] Phase: QR_PENDING | HTTP: ${res.code} | Message: $msg | StateBefore: $stateBefore | StateAfter: $waitingStatus"
+                                )
+                            }
+
                             _uiState.update {
                                 it.copy(
                                     isStartingWaha = false,
@@ -775,6 +806,14 @@ class MoreViewModel(
                         }
 
                         val errStatus = extractedErrStatus ?: WahaSessionNormalizer.STATUS_FAILED
+
+                        if (com.example.BuildConfig.DEBUG) {
+                            android.util.Log.e(
+                                "WahaSession",
+                                "[START] Phase: WAHA_REJECTED | HTTP: ${res.code} | ExtractedError: $msg | StateBefore: $stateBefore | StateAfter: $errStatus"
+                            )
+                        }
+
                         _uiState.update {
                             it.copy(
                                 isStartingWaha = false,
@@ -793,6 +832,13 @@ class MoreViewModel(
                     val connectedPhone = resJson?.optString("connected_phone", "")
                         ?.takeIf { it.isNotBlank() && it != "null" }
                     val qrData = extractQrData(resJson)
+
+                    if (com.example.BuildConfig.DEBUG) {
+                        android.util.Log.d(
+                            "WahaSession",
+                            "[START] Phase: SUCCESS | HTTP: ${res.code} | StateBefore: $stateBefore | StateAfter: $normalizedStatus | HasQr: ${qrData != null}"
+                        )
+                    }
 
                     if (WahaSessionNormalizer.isConnected(normalizedStatus)) {
                         _uiState.update {
@@ -837,6 +883,12 @@ class MoreViewModel(
                 }
             } catch (e: java.io.IOException) {
                 if (reqGen != operationGeneration.get()) return@launch
+                if (com.example.BuildConfig.DEBUG) {
+                    android.util.Log.e(
+                        "WahaSession",
+                        "[START] Phase: NETWORK_EXCEPTION | Error: ${e.javaClass.simpleName}: ${e.message} | StateBefore: $stateBefore | StateAfter: NETWORK_ERROR"
+                    )
+                }
                 _uiState.update { current ->
                     current.copy(
                         isStartingWaha = false,
@@ -850,6 +902,12 @@ class MoreViewModel(
                 }
             } catch (e: Exception) {
                 if (reqGen != operationGeneration.get()) return@launch
+                if (com.example.BuildConfig.DEBUG) {
+                    android.util.Log.e(
+                        "WahaSession",
+                        "[START] Phase: UNEXPECTED_EXCEPTION | Error: ${e.javaClass.simpleName}: ${e.message} | StateBefore: $stateBefore | StateAfter: FAILED"
+                    )
+                }
                 _uiState.update { current ->
                     current.copy(
                         isStartingWaha = false,
@@ -1131,6 +1189,13 @@ class MoreViewModel(
                         .takeIf { it.isNotBlank() && it != "null" }
                     val qrData = extractQrData(resJson)
 
+                    if (com.example.BuildConfig.DEBUG) {
+                        android.util.Log.d(
+                            "WahaSession",
+                            "[POLL] Action: $action | HTTP: ${res.code} | NormalizedStatus: $normalizedStatus | HasPhone: ${!connectedPhone.isNullOrBlank()} | HasQr: ${qrData != null}"
+                        )
+                    }
+
                     when {
                         normalizedStatus == WahaSessionNormalizer.STATUS_NETWORK_ERROR -> {
                             consecutivePollErrors++
@@ -1392,6 +1457,14 @@ class MoreViewModel(
         stopWahaPolling()
         val reqGen = operationGeneration.incrementAndGet()
         val expectedTeacherId = resolveTeacherId()
+        val stateBefore = _uiState.value.wahaSessionStatus
+
+        if (com.example.BuildConfig.DEBUG) {
+            android.util.Log.d(
+                "WahaSession",
+                "[PAIRING_CODE] Phase: DISPATCH_REQUEST | Action: REQUEST_PAIRING_CODE | StateBefore: $stateBefore"
+            )
+        }
 
         _uiState.update {
             it.copy(
@@ -1436,6 +1509,12 @@ class MoreViewModel(
                     }
 
                     if (!isResponseValidForSession(resJson, expectedTeacherId, reqGen)) {
+                        if (com.example.BuildConfig.DEBUG) {
+                            android.util.Log.w(
+                                "WahaSession",
+                                "[PAIRING_CODE] Phase: REJECTED_STALE_SESSION | Gen: $reqGen != ${operationGeneration.get()} or teacher mismatch"
+                            )
+                        }
                         return@launch
                     }
 
@@ -1469,6 +1548,14 @@ class MoreViewModel(
                         }
 
                         val reportedErrStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
+
+                        if (com.example.BuildConfig.DEBUG) {
+                            android.util.Log.e(
+                                "WahaSession",
+                                "[PAIRING_CODE] Phase: HTTP_ERROR | HTTP: $code | ExtractedError: $errorDescription | StateBefore: $stateBefore | StateAfter: ${reportedErrStatus ?: _uiState.value.wahaSessionStatus}"
+                            )
+                        }
+
                         _uiState.update { current ->
                             current.copy(
                                 isRequestingPairingCode = false,
@@ -1549,10 +1636,23 @@ class MoreViewModel(
                         )
                     }
 
+                    if (com.example.BuildConfig.DEBUG) {
+                        android.util.Log.d(
+                            "WahaSession",
+                            "[PAIRING_CODE] Phase: SUCCESS | CodeReceived: true | StateBefore: $stateBefore | StateAfter: ${normalizedStatus ?: WahaSessionNormalizer.STATUS_SCAN_QR_CODE}"
+                        )
+                    }
+
                     startWahaPolling()
                 }
             } catch (e: java.io.IOException) {
                 if (reqGen != operationGeneration.get()) return@launch
+                if (com.example.BuildConfig.DEBUG) {
+                    android.util.Log.e(
+                        "WahaSession",
+                        "[PAIRING_CODE] Phase: NETWORK_EXCEPTION | Error: ${e.javaClass.simpleName}: ${e.message} | StateBefore: $stateBefore"
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         isRequestingPairingCode = false,
@@ -1561,6 +1661,12 @@ class MoreViewModel(
                 }
             } catch (e: Exception) {
                 if (reqGen != operationGeneration.get()) return@launch
+                if (com.example.BuildConfig.DEBUG) {
+                    android.util.Log.e(
+                        "WahaSession",
+                        "[PAIRING_CODE] Phase: UNEXPECTED_EXCEPTION | Error: ${e.javaClass.simpleName}: ${e.message} | StateBefore: $stateBefore"
+                    )
+                }
                 _uiState.update {
                     it.copy(
                         isRequestingPairingCode = false,
