@@ -5,6 +5,8 @@ import com.example.core.model.NotificationEvent
 import com.example.core.model.NotificationEventType
 import com.example.core.model.NotificationRecipient
 import com.example.core.model.Teacher
+import com.example.data.repository.ApproveRecitationResult
+import com.example.data.repository.ManualNotificationRequestResult
 import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockExamRepository
 import com.example.data.repository.MockGradeRepository
@@ -13,11 +15,10 @@ import com.example.data.repository.MockHomeworkRepository
 import com.example.data.repository.MockRecitationRepository
 import com.example.data.repository.MockStudentRepository
 import com.example.data.repository.MockTeacherRepository
-import com.example.ui.reports.NotificationBatchSummary
-import com.example.data.repository.ApproveRecitationResult
 import com.example.data.repository.NotificationEventCreationResult
 import com.example.data.repository.NotificationEventRepository
 import com.example.data.repository.NotificationWorkerResult
+import com.example.ui.reports.NotificationBatchSummary
 import com.example.ui.reports.ReportsViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -28,7 +29,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -64,15 +64,23 @@ class ReportsNotificationWorkerRetryTest {
     }
 
     private class TestNotificationEventRepository(
-        var creationResultBuilder: (NotificationEvent) -> NotificationEventCreationResult,
+        var manualRequestResultBuilder: (String, String, String) -> Result<ManualNotificationRequestResult>,
         var workerResultBuilder: suspend () -> NotificationWorkerResult = { NotificationWorkerResult.Success("OK") }
     ) : NotificationEventRepository {
-        val createdEvents = mutableListOf<NotificationEvent>()
+        val manualRequests = mutableListOf<Triple<String, String, String>>()
         val workerTriggerCount = AtomicInteger(0)
 
         override suspend fun createNotificationEvent(event: NotificationEvent): NotificationEventCreationResult {
-            createdEvents.add(event)
-            return creationResultBuilder(event)
+            return NotificationEventCreationResult.Created(event)
+        }
+
+        override suspend fun requestManualNotification(
+            eventType: String,
+            sourceId: String,
+            requestKey: String
+        ): Result<ManualNotificationRequestResult> {
+            manualRequests.add(Triple(eventType, sourceId, requestKey))
+            return manualRequestResultBuilder(eventType, sourceId, requestKey)
         }
 
         override suspend fun triggerNotificationWorker(eventType: String?): NotificationWorkerResult {
@@ -104,13 +112,15 @@ class ReportsNotificationWorkerRetryTest {
     }
 
     @Test
-    fun testWorkerIsTriggeredWhenEventsAlreadyExistAndNoNewEventsCreated() = runTest {
-        // Simulates the exact bug: event is already in DB (AlreadyExists)
+    fun testWorkerIsTriggeredWhenManualRequestIsIdempotentRetryable() = runTest {
         val testRepo = TestNotificationEventRepository(
-            creationResultBuilder = { event ->
-                NotificationEventCreationResult.AlreadyExists(
-                    sourceId = event.sourceId,
-                    eventType = event.eventType
+            manualRequestResultBuilder = { _, sourceId, _ ->
+                Result.success(
+                    ManualNotificationRequestResult.Idempotent(
+                        eventId = "ev_$sourceId",
+                        status = "PENDING",
+                        manualRetry = false
+                    )
                 )
             }
         )
@@ -135,13 +145,9 @@ class ReportsNotificationWorkerRetryTest {
         }
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // 1. Verify that createNotificationEvent was invoked
-        assertEquals(1, testRepo.createdEvents.size)
-
-        // 2. CRITICAL: Verify that triggerNotificationWorker was invoked despite created == 0!
+        assertEquals(1, testRepo.manualRequests.size)
         assertEquals(1, testRepo.workerTriggerCount.get())
 
-        // 3. Verify batch summary reports existing event without errors
         assertNotNull(completedSummary)
         assertEquals(0, completedSummary?.createdCount)
         assertEquals(1, completedSummary?.alreadyExistsCount)
@@ -150,10 +156,15 @@ class ReportsNotificationWorkerRetryTest {
     }
 
     @Test
-    fun testWorkerIsTriggeredWhenNewEventsAreCreated() = runTest {
+    fun testWorkerIsTriggeredWhenNewManualRequestIsRegistered() = runTest {
         val testRepo = TestNotificationEventRepository(
-            creationResultBuilder = { event ->
-                NotificationEventCreationResult.Created(event)
+            manualRequestResultBuilder = { _, sourceId, _ ->
+                Result.success(
+                    ManualNotificationRequestResult.Requested(
+                        eventId = "ev_$sourceId",
+                        status = "PENDING"
+                    )
+                )
             }
         )
 
@@ -177,8 +188,7 @@ class ReportsNotificationWorkerRetryTest {
         }
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Verify creation and worker trigger
-        assertEquals(1, testRepo.createdEvents.size)
+        assertEquals(1, testRepo.manualRequests.size)
         assertEquals(1, testRepo.workerTriggerCount.get())
 
         assertNotNull(completedSummary)
@@ -189,7 +199,9 @@ class ReportsNotificationWorkerRetryTest {
     @Test
     fun testWorkerNotTriggeredWhenNoEligibleEvents() = runTest {
         val testRepo = TestNotificationEventRepository(
-            creationResultBuilder = { NotificationEventCreationResult.Created(it) }
+            manualRequestResultBuilder = { _, sourceId, _ ->
+                Result.success(ManualNotificationRequestResult.Requested("ev_$sourceId", "PENDING"))
+            }
         )
 
         val vm = createViewModel(testRepo)
@@ -213,7 +225,7 @@ class ReportsNotificationWorkerRetryTest {
         }
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(0, testRepo.createdEvents.size)
+        assertEquals(0, testRepo.manualRequests.size)
         assertEquals(0, testRepo.workerTriggerCount.get())
         assertNotNull(completedSummary)
         assertEquals(1, completedSummary?.skippedCount)
@@ -226,10 +238,12 @@ class ReportsNotificationWorkerRetryTest {
         val proceedWorker = CompletableDeferred<Unit>()
 
         val testRepo = TestNotificationEventRepository(
-            creationResultBuilder = { NotificationEventCreationResult.Created(it) },
+            manualRequestResultBuilder = { _, sourceId, _ ->
+                Result.success(ManualNotificationRequestResult.Requested("ev_$sourceId", "PENDING"))
+            },
             workerResultBuilder = {
                 workerStarted.complete(Unit)
-                proceedWorker.await() // Hold execution in-flight
+                proceedWorker.await()
                 NotificationWorkerResult.Success("Done")
             }
         )
@@ -246,23 +260,18 @@ class ReportsNotificationWorkerRetryTest {
             previewDetails = "غياب"
         )
 
-        // Trigger first call
         vm.sendBatchNotifications(listOf(recipient))
         testDispatcher.scheduler.runCurrent()
 
-        // Worker started and is blocked waiting for proceedWorker
         assertTrue(workerStarted.isCompleted)
 
-        // Attempt second concurrent call while first is in-flight - MUST BE REJECTED
         vm.sendBatchNotifications(listOf(recipient))
         testDispatcher.scheduler.runCurrent()
 
-        // Unblock worker and let first call finish
         proceedWorker.complete(Unit)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Verify only 1 event created and 1 worker invocation occurred, not 2!
-        assertEquals(1, testRepo.createdEvents.size)
+        assertEquals(1, testRepo.manualRequests.size)
         assertEquals(1, testRepo.workerTriggerCount.get())
     }
 }

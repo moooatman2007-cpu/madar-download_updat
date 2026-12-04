@@ -21,6 +21,7 @@ import com.example.core.model.Recitation
 import com.example.core.model.Student
 import com.example.core.model.Teacher
 import com.example.data.repository.ApproveRecitationResult
+import com.example.data.repository.ManualNotificationRequestResult
 import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockExamRepository
 import com.example.data.repository.MockGradeRepository
@@ -106,9 +107,19 @@ class ReportsAndPdfTest {
 
     private class CapturingNotificationEventRepository : NotificationEventRepository {
         val triggeredEventTypes = mutableListOf<String?>()
+        val manualRequests = mutableListOf<Triple<String, String, String>>()
 
         override suspend fun createNotificationEvent(event: NotificationEvent): NotificationEventCreationResult =
             NotificationEventCreationResult.Created(event)
+
+        override suspend fun requestManualNotification(
+            eventType: String,
+            sourceId: String,
+            requestKey: String
+        ): Result<ManualNotificationRequestResult> {
+            manualRequests += Triple(eventType, sourceId, requestKey)
+            return Result.success(ManualNotificationRequestResult.Requested("ev_$sourceId", "PENDING"))
+        }
 
         override suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>> =
             Result.success(emptyList())
@@ -149,12 +160,12 @@ class ReportsAndPdfTest {
     }
 
     @Test
-    fun testReportsBatchNotificationPassesActualEventTypeAndNullWhenMixed() = runTest {
+    fun testReportsBatchNotificationPassesActualEventTypeAndCallsOncePerTypeWhenMixed() = runTest {
         val repo = CapturingNotificationEventRepository()
         val vm = buildVm(repo)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Homogeneous ABSENCE batch -> "ABSENCE" (not hardcoded MONTHLY_REPORT)
+        // Homogeneous ABSENCE batch -> "ABSENCE"
         vm.sendBatchNotifications(
             listOf(
                 NotificationRecipient(
@@ -182,7 +193,7 @@ class ReportsAndPdfTest {
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Mixed ABSENCE + RECITATION -> null
+        // Mixed ABSENCE + RECITATION -> one worker call per required type
         vm.sendBatchNotifications(
             listOf(
                 NotificationRecipient(
@@ -203,10 +214,11 @@ class ReportsAndPdfTest {
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(3, repo.triggeredEventTypes.size)
+        assertEquals(4, repo.triggeredEventTypes.size)
         assertEquals("ABSENCE", repo.triggeredEventTypes[0])
         assertEquals("EXAM", repo.triggeredEventTypes[1])
-        assertNull(repo.triggeredEventTypes[2])
+        assertEquals("ABSENCE", repo.triggeredEventTypes[2])
+        assertEquals("RECITATION", repo.triggeredEventTypes[3])
     }
 
     @Test

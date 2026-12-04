@@ -1622,6 +1622,15 @@ class StartLessonViewModel(
                             }
                             onComplete?.invoke()
                         }
+                        is NotificationWorkerResult.NoEligibleEvents -> {
+                            _uiState.update {
+                                it.copy(
+                                    isSubmittingNotifications = false,
+                                    notificationCreationSummary = summary,
+                                    errorMessage = "تم حفظ الحدث في قاعدة البيانات، لكن لم يعثر العامل على حدث مؤهل حاليًا: ${workerResult.message}"
+                                )
+                            }
+                        }
                         is NotificationWorkerResult.Error -> {
                             _uiState.update {
                                 it.copy(

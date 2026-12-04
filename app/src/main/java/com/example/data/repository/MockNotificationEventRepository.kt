@@ -4,15 +4,41 @@ import com.example.core.model.NotificationEvent
 
 typealias NotificationEventRepositoryMock = MockNotificationEventRepository
 
+data class RecordedManualNotificationCall(
+    val eventType: String,
+    val sourceId: String,
+    val requestKey: String
+)
+
 class MockNotificationEventRepository : NotificationEventRepository {
     private val createdEvents = mutableListOf<NotificationEvent>()
+    private val manualRequests = mutableListOf<RecordedManualNotificationCall>()
     private val pendingRecitations = mutableListOf<com.example.core.model.PendingRecitationNotificationDto>()
     var getPendingFailure: Throwable? = null
     var approveResultBuilder: ((String) -> Result<ApproveRecitationResult>)? = null
+    var manualRequestResultBuilder: ((String, String, String) -> Result<ManualNotificationRequestResult>)? = null
+    var workerResultBuilder: ((String?) -> NotificationWorkerResult)? = null
 
     override suspend fun createNotificationEvent(event: NotificationEvent): NotificationEventCreationResult {
         createdEvents.add(event)
         return NotificationEventCreationResult.Created(event)
+    }
+
+    override suspend fun requestManualNotification(
+        eventType: String,
+        sourceId: String,
+        requestKey: String
+    ): Result<ManualNotificationRequestResult> {
+        manualRequests.add(RecordedManualNotificationCall(eventType, sourceId, requestKey))
+        val custom = manualRequestResultBuilder?.invoke(eventType, sourceId, requestKey)
+        if (custom != null) return custom
+        return Result.success(
+            ManualNotificationRequestResult.Requested(
+                eventId = "event_mock_$sourceId",
+                status = "PENDING",
+                manualRetry = false
+            )
+        )
     }
 
     override suspend fun getPendingRecitations(): Result<List<com.example.core.model.PendingRecitationNotificationDto>> {
@@ -24,7 +50,13 @@ class MockNotificationEventRepository : NotificationEventRepository {
     }
 
     override suspend fun triggerNotificationWorker(eventType: String?): NotificationWorkerResult {
-        return NotificationWorkerResult.Success("Mock worker trigger success")
+        workerResultBuilder?.let { return it(eventType) }
+        return NotificationWorkerResult.Success(
+            message = "تم إرسال الرسالة بنجاح (تجريبي)",
+            claimedCount = 1,
+            successCount = 1,
+            failedCount = 0
+        )
     }
 
     override suspend fun approveRecitation(recitationId: String): Result<ApproveRecitationResult> {
@@ -49,10 +81,15 @@ class MockNotificationEventRepository : NotificationEventRepository {
     }
 
     fun getCreatedEvents(): List<NotificationEvent> = createdEvents.toList()
+    fun getManualRequests(): List<RecordedManualNotificationCall> = manualRequests.toList()
+
     fun clear() {
         createdEvents.clear()
+        manualRequests.clear()
         pendingRecitations.clear()
         getPendingFailure = null
         approveResultBuilder = null
+        manualRequestResultBuilder = null
+        workerResultBuilder = null
     }
 }

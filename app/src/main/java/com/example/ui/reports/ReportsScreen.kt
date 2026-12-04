@@ -599,8 +599,10 @@ fun ReportsScreen(
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(6.dp))
+                        Text(uiState.notificationStatus.labelAr)
+                    } else {
+                        Text("تأكيد تجهيز الإشعار ($validPhoneCount)")
                     }
-                    Text("تأكيد تجهيز الإشعار ($validPhoneCount)")
                 }
             },
             dismissButton = {
@@ -715,8 +717,10 @@ fun ReportsScreen(
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(6.dp))
+                        Text(uiState.notificationStatus.labelAr)
+                    } else {
+                        Text("تأكيد الإرسال")
                     }
-                    Text("تأكيد الإرسال")
                 }
             },
             dismissButton = {
@@ -831,8 +835,10 @@ fun ReportsScreen(
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(6.dp))
+                        Text(uiState.notificationStatus.labelAr)
+                    } else {
+                        Text("تأكيد الإرسال")
                     }
-                    Text("تأكيد الإرسال")
                 }
             },
             dismissButton = {
@@ -2536,8 +2542,10 @@ fun LazyListScope.studentReportContent(
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(6.dp))
+                            Text(uiState.notificationStatus.labelAr)
+                        } else {
+                            Text("تأكيد الإرسال")
                         }
-                        Text("تأكيد الإرسال")
                     }
                 },
                 dismissButton = {

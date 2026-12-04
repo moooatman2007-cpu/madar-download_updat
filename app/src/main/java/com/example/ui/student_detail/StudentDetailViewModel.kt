@@ -950,11 +950,14 @@ class StudentDetailViewModel(
                     when (workerResult) {
                         is com.example.data.repository.NotificationWorkerResult.Success -> {
                             val msg = if (isAlreadyApproved) {
-                                "تم اعتماد التسميع مسبقاً وبدء المعالجة بنجاح ✅"
+                                "تم اعتماد التسميع مسبقاً وإرسال الإشعار بنجاح ✅"
                             } else {
-                                "تم اعتماد التسميع وبدء إرسال الإشعار بنجاح ✅"
+                                "تم اعتماد التسميع وإرسال الإشعار بنجاح ✅"
                             }
                             _events.emit(StudentDetailEvent.ShowMessage(msg))
+                        }
+                        is com.example.data.repository.NotificationWorkerResult.NoEligibleEvents -> {
+                            _events.emit(StudentDetailEvent.ShowMessage("تم حفظ الاعتماد، ولم يعثر العامل على حدث مؤهل حاليًا: ${workerResult.message}"))
                         }
                         is com.example.data.repository.NotificationWorkerResult.Skipped -> {
                             _events.emit(StudentDetailEvent.ShowMessage("تم اعتماد التسميع بنجاح ✅"))
@@ -988,7 +991,10 @@ class StudentDetailViewModel(
                 when (workerResult) {
                     is com.example.data.repository.NotificationWorkerResult.Success -> {
                         _uiState.update { it.copy(failedWorkerRecitationIds = it.failedWorkerRecitationIds - recitationId) }
-                        _events.emit(StudentDetailEvent.ShowMessage("تمت إعادة تشغيل معالج الإرسال بنجاح ✅"))
+                        _events.emit(StudentDetailEvent.ShowMessage("تمت إعادة تشغيل معالج الإرسال وإرسال الرسالة بنجاح ✅"))
+                    }
+                    is com.example.data.repository.NotificationWorkerResult.NoEligibleEvents -> {
+                        _events.emit(StudentDetailEvent.ShowMessage("لم يعثر العامل على حدث مؤهل حاليًا: ${workerResult.message}"))
                     }
                     is com.example.data.repository.NotificationWorkerResult.Skipped -> {
                         _uiState.update { it.copy(failedWorkerRecitationIds = it.failedWorkerRecitationIds - recitationId) }

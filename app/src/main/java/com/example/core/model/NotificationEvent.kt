@@ -123,10 +123,11 @@ sealed interface NotificationEvent {
 @Serializable
 enum class NotificationDeliveryStatus(val labelAr: String) {
     IDLE("جاهز للإرسال"),
-    QUEUED("في الانتظار"),
-    SENDING("جارٍ الإرسال..."),
-    SENT("تم الإرسال بنجاح ✅"),
+    QUEUED("تم تسجيل طلب الإرسال"),
+    SENDING("جارٍ معالجة الإشعار..."),
+    SENT("تم إرسال الرسالة بنجاح ✅"),
     FAILED("فشل الإرسال ❌"),
+    NO_ELIGIBLE_EVENT("لم يعثر العامل على حدث مؤهل"),
     NO_PHONE("لا يوجد رقم هاتف ⚠️"),
     ALREADY_SENT("تم الإرسال مسبقاً ✓")
 }

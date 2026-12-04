@@ -6,6 +6,7 @@ import com.example.core.model.ApproveRecitationResultDto
 import com.example.core.model.ExamNotificationEventInsertDto
 import com.example.core.model.HomeworkNotificationEventInsertDto
 import com.example.core.model.MonthlyReportNotificationEventInsertDto
+import com.example.core.model.ManualNotificationResultDto
 import com.example.core.model.NotificationEvent
 import com.example.core.model.PendingRecitationNotificationDto
 import com.example.core.model.RecitationNotificationEventInsertDto
@@ -28,9 +29,187 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+private val ALLOWED_MANUAL_NOTIFICATION_EVENT_TYPES = setOf(
+    "ABSENCE",
+    "HOMEWORK",
+    "RECITATION",
+    "EXAM",
+    "MONTHLY_REPORT"
+)
+
+fun buildNotificationWorkerRequest(
+    workerUrl: String,
+    accessToken: String,
+    publishableKey: String,
+    eventType: String?
+): Request {
+    val payloadObj = JSONObject().apply {
+        if (!eventType.isNullOrBlank()) {
+            put("event_type", eventType.trim())
+        }
+    }
+    val requestBody = payloadObj.toString()
+        .toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+    val builder = Request.Builder()
+        .url(workerUrl)
+        .post(requestBody)
+        .header("Authorization", "Bearer $accessToken")
+        .header("Accept", "application/json")
+    if (publishableKey.isNotBlank()) {
+        builder.header("apikey", publishableKey)
+    }
+    return builder.build()
+}
+
+fun sanitizeNotificationWorkerErrorBody(rawBody: String, maxLength: Int = 500): String {
+    if (rawBody.isBlank()) return ""
+    var sanitized = rawBody
+        .replace(Regex("""Bearer\s+[A-Za-z0-9\-._~+/]+=*""", RegexOption.IGNORE_CASE), "Bearer [REDACTED]")
+        .replace(Regex("""eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){1,2}"""), "[REDACTED]")
+        .replace(Regex("""sb_(?:publishable|secret)_[A-Za-z0-9_-]+""", RegexOption.IGNORE_CASE), "[REDACTED]")
+    if (sanitized.length > maxLength) {
+        sanitized = sanitized.take(maxLength)
+    }
+    return sanitized
+}
+
+internal fun mapManualNotificationDto(dto: ManualNotificationResultDto): ManualNotificationRequestResult {
+    val eventId = dto.eventId?.trim().orEmpty()
+    val status = dto.status?.trim()
+    if (!dto.ok) {
+        val reason = dto.error?.takeIf { it.isNotBlank() }
+            ?: dto.message?.takeIf { it.isNotBlank() }
+            ?: status?.takeIf { it.isNotBlank() }
+            ?: "فشل تسجيل طلب إشعار واتساب"
+        return ManualNotificationRequestResult.Failed(
+            error = IllegalStateException(reason),
+            message = reason,
+            status = status
+        )
+    }
+    if (dto.alreadySent) {
+        return ManualNotificationRequestResult.AlreadySent(
+            eventId = eventId,
+            status = status
+        )
+    }
+    if (dto.idempotent) {
+        return ManualNotificationRequestResult.Idempotent(
+            eventId = eventId,
+            status = status,
+            manualRetry = dto.manualRetry
+        )
+    }
+    return ManualNotificationRequestResult.Requested(
+        eventId = eventId,
+        status = status,
+        manualRetry = dto.manualRetry
+    )
+}
+
+internal fun parseNotificationWorkerResponse(bodyStr: String): NotificationWorkerResult {
+    return try {
+        val json = JSONObject(bodyStr)
+        val ok = json.optBoolean("ok", false)
+        if (!ok) {
+            val errMessage = json.optString("error", "خطأ غير معروف في المعالج")
+            return NotificationWorkerResult.Error(
+                IOException(errMessage),
+                "فشل معالج الإشعارات: $errMessage"
+            )
+        }
+
+        val summary = json.optJSONObject("summary")
+            ?: return NotificationWorkerResult.Error(
+                IOException("استجابة معالج الإشعارات مفقودة (summary مفقود)"),
+                "استجابة غير مكتملة من معالج الإشعارات (ملخص التنفيذ مفقود)"
+            )
+
+        val eventTypes = arrayOf("ABSENCE", "HOMEWORK", "RECITATION", "EXAM", "MONTHLY_REPORT")
+        var totalClaimedCount = 0
+        var totalSuccessCount = 0
+        var totalFailedCount = 0
+        var processedCount = 0
+        var processedSuccessCount = 0
+        val failureDetails = mutableListOf<String>()
+
+        for (type in eventTypes) {
+            val typeObj = summary.optJSONObject(type) ?: continue
+            totalClaimedCount += typeObj.optInt("claimedCount", 0)
+            totalSuccessCount += typeObj.optInt("successCount", 0)
+            totalFailedCount += typeObj.optInt("failedCount", 0)
+
+            val typeErr = typeObj.optString("error", "")
+            if (typeErr.isNotBlank()) {
+                failureDetails.add("$type: $typeErr")
+            }
+
+            val processedArray = typeObj.optJSONArray("processed")
+            if (processedArray != null) {
+                for (i in 0 until processedArray.length()) {
+                    processedCount++
+                    val item = processedArray.optJSONObject(i)
+                    val outcome = item?.optJSONObject("outcome")
+                    if (outcome != null) {
+                        val success = outcome.optBoolean("success", false)
+                        if (success) {
+                            processedSuccessCount++
+                        } else {
+                            val err = outcome.optString("error", "فشل إرسال الإشعار")
+                            failureDetails.add("$type: $err")
+                        }
+                    } else if (item?.optBoolean("success", false) == true) {
+                        processedSuccessCount++
+                    } else {
+                        failureDetails.add("$type: نتيجة معالجة غير مكتملة")
+                    }
+                }
+            }
+        }
+
+        if (failureDetails.isNotEmpty() || totalFailedCount > 0) {
+            val detailMsg = failureDetails.joinToString("; ")
+                .ifBlank { "تعذر إرسال $totalFailedCount رسالة واتساب" }
+            return NotificationWorkerResult.Error(
+                IOException("فشل إرسال بعض رسائل واتساب: $detailMsg"),
+                "فشل الإرسال: $detailMsg"
+            )
+        }
+
+        if (totalClaimedCount == 0 && processedCount == 0) {
+            return NotificationWorkerResult.NoEligibleEvents(
+                message = "لم يعثر العامل على حدث مؤهل للمعالجة",
+                detailsJson = bodyStr
+            )
+        }
+
+        val effectiveSuccessCount = maxOf(totalSuccessCount, processedSuccessCount)
+        if (effectiveSuccessCount <= 0) {
+            return NotificationWorkerResult.Error(
+                IOException("تم سحب $totalClaimedCount حدث دون أي نجاح مؤكد"),
+                "فشل الإرسال: لم ينجح إرسال أي رسالة واتساب"
+            )
+        }
+
+        NotificationWorkerResult.Success(
+            message = "تم إرسال الرسالة بنجاح ($effectiveSuccessCount)",
+            detailsJson = bodyStr,
+            claimedCount = totalClaimedCount,
+            successCount = effectiveSuccessCount,
+            failedCount = totalFailedCount
+        )
+    } catch (e: Exception) {
+        NotificationWorkerResult.Error(
+            e,
+            "فشل تحليل استجابة معالج الإشعارات: ${e.message ?: "خطأ غير معروف"}"
+        )
+    }
+}
+
 /**
  * Production implementation of NotificationEventRepository communicating directly
- * with Supabase PostgREST for inserting PENDING events.
+ * with Supabase PostgREST for inserting PENDING events, requesting manual WhatsApp
+ * notifications via RPC, and invoking the notification worker Edge Function.
  */
 class SupabaseNotificationEventRepository(
     private val client: SupabaseClient = SupabaseClientProvider.client,
@@ -41,7 +220,14 @@ class SupabaseNotificationEventRepository(
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
     },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val publishableKeyProvider: () -> String = {
+        try {
+            com.example.BuildConfig.SUPABASE_PUBLISHABLE_KEY
+        } catch (_: Exception) {
+            ""
+        }
+    }
 ) : NotificationEventRepository {
 
     private fun resolveActiveTeacherId(): String? {
@@ -154,6 +340,48 @@ class SupabaseNotificationEventRepository(
         }
     }
 
+    override suspend fun requestManualNotification(
+        eventType: String,
+        sourceId: String,
+        requestKey: String
+    ): Result<ManualNotificationRequestResult> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+
+        val normalizedType = eventType.trim().uppercase()
+        if (normalizedType !in ALLOWED_MANUAL_NOTIFICATION_EVENT_TYPES) {
+            return@withContext Result.failure(IllegalArgumentException("نوع إشعار غير صالح: $eventType"))
+        }
+        val cleanSourceId = sourceId.trim()
+        val cleanRequestKey = requestKey.trim()
+        if (cleanSourceId.isBlank() || cleanRequestKey.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("معرف السجل المصدر ومفتاح الطلب مطلوبان."))
+        }
+
+        try {
+            val params = buildJsonObject {
+                put("p_event_type", normalizedType)
+                put("p_source_id", cleanSourceId)
+                put("p_request_key", cleanRequestKey)
+            }
+            val response = client.postgrest
+                .rpc("request_manual_whatsapp_notification", parameters = params)
+                .decodeSingle<ManualNotificationResultDto>()
+
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء إرسال طلب إشعار واتساب."))
+            }
+
+            Result.success(mapManualNotificationDto(response))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseNotifRepo", "requestManualNotification failed: ${e.message}", e)
+            Result.failure(Exception("فشل طلب إشعار واتساب: ${e.message ?: "خطأ غير معروف"}", e))
+        }
+    }
+
+
     override suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
@@ -252,19 +480,36 @@ class SupabaseNotificationEventRepository(
             }
         }
 
-        try {
-            val payloadObj = JSONObject().apply {
-                if (!eventType.isNullOrBlank()) {
-                    put("event_type", eventType.trim())
-                }
+        val publishableKey = publishableKeyProvider().trim()
+        if (publishableKey.isBlank() || publishableKey.contains("placeholder", ignoreCase = true)) {
+            val mockId = SupabaseClientProvider.mockTeacherId
+            return@withContext if (mockId != null && com.example.BuildConfig.DEBUG) {
+                NotificationWorkerResult.Skipped("مفتاح Supabase العام غير مهيأ في بيئة الاختبار")
+            } else {
+                NotificationWorkerResult.Error(
+                    IllegalStateException("SUPABASE_PUBLISHABLE_KEY مفقود أو غير صالح"),
+                    "إعدادات الاتصال بمعالج الإشعارات غير مكتملة (مفتاح Supabase مفقود)."
+                )
             }
-            val requestBody = payloadObj.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
-            val requestBuilder = Request.Builder()
-                .url(workerUrl)
-                .post(requestBody)
-                .header("Authorization", "Bearer $token")
+        }
+        if (publishableKey.startsWith("sb_secret_", ignoreCase = true) ||
+            publishableKey.contains("service_role", ignoreCase = true)
+        ) {
+            return@withContext NotificationWorkerResult.Error(
+                SecurityException("ممنوع استخدام Service Role Key داخل تطبيق Android"),
+                "إعدادات أمان غير صالحة: لا يُسمح باستخدام مفتاح خادم سري في التطبيق."
+            )
+        }
 
-            workerHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+        try {
+            val request = buildNotificationWorkerRequest(
+                workerUrl = workerUrl,
+                accessToken = token,
+                publishableKey = publishableKey,
+                eventType = eventType
+            )
+
+            workerHttpClient.newCall(request).execute().use { response ->
                 val bodyStr = response.body?.string() ?: ""
                 if (!isStillAuthorized(teacherId)) {
                     return@withContext NotificationWorkerResult.Error(
@@ -273,76 +518,13 @@ class SupabaseNotificationEventRepository(
                     )
                 }
                 if (response.isSuccessful) {
-                    try {
-                        val json = JSONObject(bodyStr)
-                        val ok = json.optBoolean("ok", false)
-                        if (!ok) {
-                            val errMessage = json.optString("error", "خطأ غير معروف في المعالج")
-                            return@withContext NotificationWorkerResult.Error(
-                                IOException(errMessage),
-                                "فشل معالج الإشعارات: $errMessage"
-                            )
-                        }
-
-                        val summary = json.optJSONObject("summary")
-                        if (summary == null) {
-                            return@withContext NotificationWorkerResult.Error(
-                                IOException("استجابة معالج الإشعارات مفقودة (summary مفقود)"),
-                                "استجابة غير مكتملة من معالج الإشعارات (ملخص التنفيذ مفقود)"
-                            )
-                        }
-
-                        val eventTypes = arrayOf("ABSENCE", "HOMEWORK", "RECITATION", "EXAM", "MONTHLY_REPORT")
-                        var hasFailure = false
-                        val failureDetails = mutableListOf<String>()
-
-                        for (type in eventTypes) {
-                            val typeObj = summary.optJSONObject(type)
-                            if (typeObj != null) {
-                                val typeErr = typeObj.optString("error", "")
-                                if (typeErr.isNotBlank()) {
-                                    hasFailure = true
-                                    failureDetails.add("$type: $typeErr")
-                                }
-                                val processedArray = typeObj.optJSONArray("processed")
-                                if (processedArray != null) {
-                                    for (i in 0 until processedArray.length()) {
-                                        val item = processedArray.optJSONObject(i)
-                                        val outcome = item?.optJSONObject("outcome")
-                                        if (outcome != null) {
-                                            val success = outcome.optBoolean("success", false)
-                                            if (!success) {
-                                                hasFailure = true
-                                                val err = outcome.optString("error", "فشل إرسال الإشعار")
-                                                failureDetails.add("$type item: $err")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        if (hasFailure) {
-                            val detailMsg = failureDetails.joinToString("; ")
-                            return@withContext NotificationWorkerResult.Error(
-                                IOException("فشل إرسال بعض رسائل واتساب: $detailMsg"),
-                                "تم تشغيل المعالج ولكن تعذر إرسال بعض رسائل واتساب: $detailMsg"
-                            )
-                        }
-
-                        NotificationWorkerResult.Success("تم تشغيل معالج الإشعارات بنجاح", bodyStr)
-                    } catch (e: Exception) {
-                        return@withContext NotificationWorkerResult.Error(
-                            e,
-                            "فشل تحليل استجابة معالج الإشعارات: ${e.message ?: "خطأ غير معروف"}"
-                        )
-                    }
+                    parseNotificationWorkerResponse(bodyStr)
                 } else {
                     val statusCode = response.code
                     val requestId = response.header("x-request-id") ?: "none"
                     val cfRay = response.header("cf-ray") ?: "none"
                     val sbErrorCode = response.header("sb-error-code") ?: "none"
-                    val sanitizedBody = bodyStr.take(500)
+                    val sanitizedBody = sanitizeNotificationWorkerErrorBody(bodyStr)
                     val projectRef = try {
                         workerUrl.substringAfter("https://").substringBefore(".supabase.co")
                     } catch (_: Exception) {
@@ -353,7 +535,7 @@ class SupabaseNotificationEventRepository(
                         "Notification worker failed: status=$statusCode, url=$workerUrl, projectRef=$projectRef, requestId=$requestId, cfRay=$cfRay, sbErrorCode=$sbErrorCode, body=$sanitizedBody"
                     )
                     NotificationWorkerResult.Error(
-                        IOException("HTTP $statusCode: $bodyStr"),
+                        IOException("HTTP $statusCode: $sanitizedBody"),
                         "فشل تشغيل معالج الإشعارات (رمز الخطأ: $statusCode)"
                     )
                 }

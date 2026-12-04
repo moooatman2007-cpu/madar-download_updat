@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.core.model.NotificationEvent
 import com.example.core.model.NotificationEventType
+import com.example.core.model.PendingRecitationNotificationDto
 
 /**
  * Result abstraction for Notification Event creation operations.
@@ -31,16 +32,58 @@ sealed interface NotificationEventCreationResult {
 }
 
 /**
+ * Result abstraction for manual WhatsApp notification requests via Supabase RPC
+ * `request_manual_whatsapp_notification`.
+ */
+sealed interface ManualNotificationRequestResult {
+    data class Requested(
+        val eventId: String,
+        val status: String?,
+        val manualRetry: Boolean = false
+    ) : ManualNotificationRequestResult
+
+    data class AlreadySent(
+        val eventId: String,
+        val status: String?
+    ) : ManualNotificationRequestResult
+
+    data class Idempotent(
+        val eventId: String,
+        val status: String?,
+        val manualRetry: Boolean = false
+    ) : ManualNotificationRequestResult
+
+    data class Failed(
+        val error: Throwable,
+        val message: String,
+        val status: String? = null
+    ) : ManualNotificationRequestResult
+}
+
+/**
  * Result abstraction for triggering the Supabase notification worker.
  */
 sealed interface NotificationWorkerResult {
-    data class Success(val message: String, val detailsJson: String? = null) : NotificationWorkerResult
+    data class Success(
+        val message: String,
+        val detailsJson: String? = null,
+        val claimedCount: Int = 1,
+        val successCount: Int = 1,
+        val failedCount: Int = 0
+    ) : NotificationWorkerResult
+
+    data class NoEligibleEvents(
+        val message: String = "لم يعثر العامل على حدث مؤهل للمعالجة",
+        val detailsJson: String? = null
+    ) : NotificationWorkerResult
+
     data class Skipped(val reason: String) : NotificationWorkerResult
     data class Error(val error: Throwable, val message: String) : NotificationWorkerResult
 }
 
 /**
- * Contract for inserting notification events into Supabase event tables and triggering processing.
+ * Contract for inserting notification events, requesting manual WhatsApp delivery via RPC,
+ * and triggering processing.
  */
 interface NotificationEventRepository {
     /**
@@ -49,9 +92,20 @@ interface NotificationEventRepository {
     suspend fun createNotificationEvent(event: NotificationEvent): NotificationEventCreationResult
 
     /**
+     * Requests manual WhatsApp notification via Supabase RPC `request_manual_whatsapp_notification`.
+     */
+    suspend fun requestManualNotification(
+        eventType: String,
+        sourceId: String,
+        requestKey: String
+    ): Result<ManualNotificationRequestResult> = Result.failure(
+        UnsupportedOperationException("requestManualNotification is not implemented")
+    )
+
+    /**
      * Retrieves all pending recitation notification events awaiting teacher approval.
      */
-    suspend fun getPendingRecitations(): Result<List<com.example.core.model.PendingRecitationNotificationDto>>
+    suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>>
 
     /**
      * Approves a recitation notification event for sending.
@@ -63,7 +117,8 @@ interface NotificationEventRepository {
      * Optionally filters execution to a specific event type (e.g. "ABSENCE").
      * Safe no-op in test/mock environments or when configured with placeholder endpoints.
      */
-    suspend fun triggerNotificationWorker(eventType: String? = null): NotificationWorkerResult = NotificationWorkerResult.Skipped("Default implementation")
+    suspend fun triggerNotificationWorker(eventType: String? = null): NotificationWorkerResult =
+        NotificationWorkerResult.Skipped("Default implementation")
 }
 
 sealed interface ApproveRecitationResult {
