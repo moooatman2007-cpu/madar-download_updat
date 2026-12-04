@@ -5,10 +5,12 @@ import com.example.core.model.AttendanceStatus
 import com.example.core.model.AttendanceSummary
 import com.example.core.model.EducationalStages
 import com.example.core.model.Grade
+import com.example.core.model.Group
 import com.example.core.model.Student
 import com.example.data.repository.AttendanceRepository
 import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockGradeRepository
+import com.example.data.repository.MockGroupRepository
 import com.example.data.repository.MockPaymentRepository
 import com.example.data.repository.MockStudentRepository
 import com.example.ui.attendance.FastAttendanceViewModel
@@ -34,6 +36,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.LocalDate
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE)
@@ -763,4 +766,141 @@ class FastAttendanceAndBarcodeTest {
         assertNotNull(viewModel.uiState.value.saveSummary)
         assertEquals(1, viewModel.uiState.value.saveSummary?.totalCount)
     }
+    @Test
+    fun groupAttendance_rejectsScannedAndManuallyAddedStudentsFromOtherGroups() = runTest {
+        val grade = gradeRepository.getGrades().first().first()
+        val selectedGroupId = "group_selected"
+        val otherGroupId = "group_other"
+        val selectedGroup = Group(
+            id = selectedGroupId,
+            teacherId = "t1",
+            gradeId = grade.id,
+            name = "المجموعة المحددة",
+            startTime = "09:00",
+            endTime = "10:00"
+        )
+        val member = Student(
+            studentId = "group_member",
+            teacherId = "t1",
+            gradeId = grade.id,
+            groupId = selectedGroupId,
+            fullName = "طالب من المجموعة",
+            studentCode = "GROUP_MEMBER"
+        )
+        val nonMember = Student(
+            studentId = "other_group_student",
+            teacherId = "t1",
+            gradeId = grade.id,
+            groupId = otherGroupId,
+            fullName = "طالب من مجموعة أخرى",
+            studentCode = "OTHER_GROUP"
+        )
+
+        val viewModel = FastAttendanceViewModel(
+            studentRepository = studentRepository,
+            gradeRepository = gradeRepository,
+            attendanceRepository = attendanceRepository,
+            paymentRepository = paymentRepository,
+            groupRepository = MockGroupRepository(initialGroups = listOf(selectedGroup))
+        )
+        advanceUntilIdle()
+
+        viewModel.setInitialGroupId(selectedGroupId, selectedGroup.name)
+        advanceUntilIdle()
+        viewModel.setStudentsForScope(listOf(member), listOf(member, nonMember))
+        advanceUntilIdle()
+
+        assertEquals(listOf(member.studentId), viewModel.uiState.value.allStudentsInScope.map { it.studentId })
+
+        viewModel.processScannedBarcode(nonMember.studentCode)
+        assertEquals(ScanResultType.WRONG_GROUP, viewModel.uiState.value.scanFeedback?.type)
+        assertFalse(viewModel.uiState.value.presentStudentIds.contains(nonMember.studentId))
+
+        viewModel.addStudentToCurrentSession(nonMember.studentId)
+        assertFalse(viewModel.uiState.value.presentStudentIds.contains(nonMember.studentId))
+        assertTrue(viewModel.uiState.value.errorMessage?.contains("ليس ضمن المجموعة المحددة") == true)
+
+        viewModel.finishAttendance()
+        advanceUntilIdle()
+        val saved = attendanceRepository.getAttendanceForDateAndGroup(
+            LocalDate.now().format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE),
+            selectedGroupId
+        )
+        assertEquals(1, saved.size)
+        assertEquals(member.studentId, saved.single().studentId)
+    }
+
+    @Test
+    fun groupAttendance_studentAbsentInLastGroupLessonGetsDistinctFeedback() = runTest {
+        val grade = gradeRepository.getGrades().first().first()
+        val selectedGroupId = "group_history"
+        val selectedGroup = Group(
+            id = selectedGroupId,
+            teacherId = "t1",
+            gradeId = grade.id,
+            name = "مجموعة سجل الغياب",
+            startTime = "11:00",
+            endTime = "12:00"
+        )
+        val absentLastLesson = Student(
+            studentId = "absent_last_lesson",
+            teacherId = "t1",
+            gradeId = grade.id,
+            groupId = selectedGroupId,
+            fullName = "طالب غائب آخر حصة",
+            studentCode = "ABSENT_LAST"
+        )
+        val presentLastLesson = Student(
+            studentId = "present_last_lesson",
+            teacherId = "t1",
+            gradeId = grade.id,
+            groupId = selectedGroupId,
+            fullName = "طالب حاضر آخر حصة",
+            studentCode = "PRESENT_LAST"
+        )
+        val previousDate = LocalDate.now().minusDays(1).format(java.time.format.DateTimeFormatter.ISO_LOCAL_DATE)
+        attendanceRepository.recordOrUpdateAttendance(
+            absentLastLesson.studentId,
+            previousDate,
+            AttendanceStatus.ABSENT,
+            groupId = selectedGroupId
+        )
+        attendanceRepository.recordOrUpdateAttendance(
+            presentLastLesson.studentId,
+            previousDate,
+            AttendanceStatus.PRESENT,
+            groupId = selectedGroupId
+        )
+
+        val viewModel = FastAttendanceViewModel(
+            studentRepository = studentRepository,
+            gradeRepository = gradeRepository,
+            attendanceRepository = attendanceRepository,
+            paymentRepository = paymentRepository,
+            groupRepository = MockGroupRepository(initialGroups = listOf(selectedGroup))
+        )
+        advanceUntilIdle()
+
+        viewModel.setInitialGroupId(selectedGroupId, selectedGroup.name)
+        advanceUntilIdle()
+        viewModel.setStudentsForScope(
+            listOf(absentLastLesson, presentLastLesson),
+            listOf(absentLastLesson, presentLastLesson)
+        )
+        advanceUntilIdle()
+
+        assertTrue(viewModel.uiState.value.previousLessonAbsentStudentIds.contains(absentLastLesson.studentId))
+        assertFalse(viewModel.uiState.value.previousLessonAbsentStudentIds.contains(presentLastLesson.studentId))
+
+        viewModel.processScannedBarcode(absentLastLesson.studentCode)
+        assertEquals(
+            ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE,
+            viewModel.uiState.value.scanFeedback?.type
+        )
+        assertTrue(viewModel.uiState.value.presentStudentIds.contains(absentLastLesson.studentId))
+
+        viewModel.processScannedBarcode(presentLastLesson.studentCode)
+        assertEquals(ScanResultType.SUCCESS_PRESENT, viewModel.uiState.value.scanFeedback?.type)
+    }
+
 }
