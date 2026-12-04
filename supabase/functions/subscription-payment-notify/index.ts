@@ -47,7 +47,7 @@ Deno.serve(async (req) => {
     const destination = Deno.env.get('SUBSCRIPTION_RECEIPT_WHATSAPP');
     if (!serviceKey || !wahaUrl || !destination) return json({ error: 'receipt delivery is not configured' }, 503);
 
-    const admin = createClient(Deno.env.get('SUPABASE_URL')!, serviceKey);
+    const admin = createClient<any>(Deno.env.get('SUPABASE_URL')!, serviceKey);
     let request: SubscriptionReceiptRequestRow | null = null;
     let readError: { message: string } | null = null;
 
@@ -56,7 +56,7 @@ Deno.serve(async (req) => {
         .select('id,teacher_id,plan_id,price_at_request,billing_period,payer_phone,transfer_reference,receipt_path,status,receipt_delivery_status,receipt_delivery_reference,subscription_plans(name)')
         .eq('id', requestId)
         .maybeSingle();
-      request = result.data as SubscriptionReceiptRequestRow | null;
+      request = result.data as unknown as SubscriptionReceiptRequestRow | null;
       readError = result.error;
     } else {
       const result = await admin.from('subscription_payment_requests')
@@ -75,7 +75,7 @@ Deno.serve(async (req) => {
           .select('id,teacher_id,plan_id,price_at_request,billing_period,payer_phone,transfer_reference,receipt_path,status,receipt_delivery_status,receipt_delivery_reference,subscription_plans(name)')
           .eq('id', requestId)
           .maybeSingle();
-        request = fallback.data as SubscriptionReceiptRequestRow | null;
+        request = fallback.data as unknown as SubscriptionReceiptRequestRow | null;
         readError = fallback.error;
       }
     }
