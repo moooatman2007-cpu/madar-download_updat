@@ -33,3 +33,15 @@ export function extractProviderMessageId(value: unknown): string | null {
   if (typeof body._serialized === "string" && body._serialized.trim()) return body._serialized.trim();
   return null;
 }
+
+export function receiptFileMetaFromPath(path: string): { mimetype: string; filename: string } {
+  const ext = path.split(".").pop()?.toLowerCase() || "jpg";
+  const mimetype = ext === "pdf"
+    ? "application/pdf"
+    : ext === "png"
+    ? "image/png"
+    : ext === "webp"
+    ? "image/webp"
+    : "image/jpeg";
+  return { mimetype, filename: `payment-receipt.${ext}` };
+}
