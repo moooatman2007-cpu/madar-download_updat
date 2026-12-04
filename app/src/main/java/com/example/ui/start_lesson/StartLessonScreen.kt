@@ -1,5 +1,7 @@
 package com.example.ui.start_lesson
 
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -57,6 +59,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -101,6 +104,27 @@ fun StartLessonScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val toneGenerator = remember {
+        runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90) }.getOrNull()
+    }
+
+    DisposableEffect(toneGenerator) {
+        onDispose { toneGenerator?.release() }
+    }
+
+    LaunchedEffect(uiState.scanFeedback?.eventId) {
+        val feedback = uiState.scanFeedback ?: return@LaunchedEffect
+        val tone = when (feedback.type) {
+            ScanResultType.SUCCESS_PRESENT -> ToneGenerator.TONE_PROP_ACK
+            ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE -> ToneGenerator.TONE_PROP_BEEP2
+            ScanResultType.MARKED_ABSENT -> ToneGenerator.TONE_PROP_BEEP
+            ScanResultType.WRONG_GROUP, ScanResultType.NOT_FOUND -> ToneGenerator.TONE_PROP_NACK
+            ScanResultType.ALREADY_PRESENT, ScanResultType.ALREADY_ABSENT -> null
+        }
+        if (tone != null) {
+            toneGenerator?.startTone(tone, 220)
+        }
+    }
 
     LaunchedEffect(uiState.errorMessage) {
         uiState.errorMessage?.let { err ->
