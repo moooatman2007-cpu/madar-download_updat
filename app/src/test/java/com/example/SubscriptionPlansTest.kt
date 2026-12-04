@@ -582,7 +582,7 @@ class SubscriptionPlansTest {
     }
 
     @Test
-    fun \`supabase repository locally validates receipt and submits the paid request with one durable Edge Function call\`() = runBlocking {
+    fun `supabase repository locally validates receipt and submits the paid request with one durable Edge Function call`() = runBlocking {
         var serverHitCount = 0
         var capturedBody: String? = null
         var capturedAuth: String? = null
@@ -675,7 +675,7 @@ class SubscriptionPlansTest {
     }
 
     @Test
-    fun \`combined paid receipt request reports server and network errors without claiming delivery\`() = runBlocking {
+    fun `combined paid receipt request reports server and network errors without claiming delivery`() = runBlocking {
         val serverHitCount = AtomicInteger(0)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/functions/v1/send-subscription-receipt") { exchange ->
