@@ -326,7 +326,7 @@ internal fun ReceiptUploadSection(
                             )
                             Spacer(modifier = Modifier.width(Dimens.Spacing8))
                             Text(
-                                text = "تم اختيار الإيصال وتظهر معاينته. اضغط على «رفع الإيصال» لتأكيد الرفع.",
+                                text = "تم اختيار الإيصال وتظهر معاينته. اضغط على «تجهيز الإيصال» للتحقق من الملف.",
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = PrimaryIndigo,
                                 modifier = Modifier.testTag("receipt_status_selected")
@@ -349,7 +349,7 @@ internal fun ReceiptUploadSection(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(Dimens.Spacing8))
-                        Text("رفع الإيصال", fontWeight = FontWeight.Bold)
+                        Text("تجهيز الإيصال", fontWeight = FontWeight.Bold)
                     }
                     ReceiptActionButtons(
                         enabled = enabled,
@@ -384,7 +384,7 @@ internal fun ReceiptUploadSection(
                             )
                             Spacer(modifier = Modifier.width(Dimens.Spacing10))
                             Text(
-                                text = "جاري رفع الإيصال إلى الخادم...",
+                                text = "جاري فحص ملف الإيصال محليًا...",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = PrimaryIndigo,
                                 modifier = Modifier.testTag("receipt_status_uploading")
@@ -434,7 +434,7 @@ internal fun ReceiptUploadSection(
                             )
                             Spacer(modifier = Modifier.width(Dimens.Spacing8))
                             Text(
-                                text = "تم رفع الإيصال بنجاح",
+                                text = "تم التحقق من الملف وجاهز للإرسال مع الطلب",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                 color = EmeraldGreen,
                                 modifier = Modifier.testTag("receipt_status_uploaded")
