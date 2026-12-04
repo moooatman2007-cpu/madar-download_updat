@@ -119,20 +119,22 @@ class BarcodePdfExportTest {
 
     @Test
     fun testBarcodeMatrices_containDarkModulesForPdfRendering() {
-        val linear = BarcodeGenerator.generateCode128BitMatrix(
-            content = "ST-1001",
-            width = 1200,
-            height = 360
+        val linear = requireNotNull(
+            BarcodeGenerator.generateCode128BitMatrix(
+                content = "ST-1001",
+                width = 1200,
+                height = 360
+            )
         )
-        assertNotNull(linear)
-        assertTrue((0 until linear!!.width).any { linear.get(it, linear.height / 2) })
+        assertTrue((0 until linear.width).any { x -> linear.get(x, linear.height / 2) })
 
-        val qr = BarcodeGenerator.generateQRCodeBitMatrix(
-            content = "ST-1001",
-            size = 320
+        val qr = requireNotNull(
+            BarcodeGenerator.generateQRCodeBitMatrix(
+                content = "ST-1001",
+                size = 320
+            )
         )
-        assertNotNull(qr)
-        assertTrue((0 until qr!!.height).any { y ->
+        assertTrue((0 until qr.height).any { y ->
             (0 until qr.width).any { x -> qr.get(x, y) }
         })
     }
