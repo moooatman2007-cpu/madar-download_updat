@@ -162,6 +162,16 @@ class StudentBarcodesViewModel(
             return
         }
 
+        val studentsWithoutCode = targetStudents.count { it.studentCode.isBlank() }
+        if (studentsWithoutCode > 0) {
+            Toast.makeText(
+                context,
+                "لا يمكن تصدير الباركودات: يوجد $studentsWithoutCode طالب بدون كود. اتصل بالإنترنت وانتظر المزامنة ثم حدّث القائمة.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
         _uiState.update { it.copy(isExporting = true) }
         val appContext = context.applicationContext
 
