@@ -13,7 +13,9 @@ data class SubmitSubscriptionResult(
     val status: String? = null,
     val durationDays: Int? = null,
     val price: Double? = null,
-    val idempotentReplay: Boolean = false
+    val idempotentReplay: Boolean = false,
+    val receiptDeliveryStatus: String? = null,
+    val receiptReference: String? = null
 )
 
 /**
@@ -110,8 +112,21 @@ interface SubscriptionRepository {
     suspend fun deleteReceipt(receiptPath: String): Result<Unit> = Result.success(Unit)
 
     /**
-     * Submit a subscription request via the `submit_teacher_subscription_request` RPC.
+     * Creates a paid WhatsApp receipt request and submits its media through one idempotent server flow.
+     * Production implementations must persist the request before attempting provider delivery.
      */
+    suspend fun submitSubscriptionRequestWithReceipt(
+        params: ReceiptWhatsAppSendParams
+    ): Result<SubmitSubscriptionResult> = submitSubscriptionRequest(
+        planId = params.planId,
+        billingPeriod = params.billingPeriod,
+        paymentMethod = "vodafone_cash",
+        payerPhone = params.payerPhone,
+        transferReference = params.transferReference,
+        receiptPath = "whatsapp://prepared",
+        idempotencyKey = params.idempotencyKey
+    )
+
     suspend fun submitSubscriptionRequest(
         planId: String,
         billingPeriod: String,
