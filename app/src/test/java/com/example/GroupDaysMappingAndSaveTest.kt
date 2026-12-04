@@ -530,6 +530,9 @@ class GroupDaysMappingAndSaveTest {
 
         composeTestRule.onNodeWithTag("group_name_field").performTextReplacement("مجموعة واجهة")
         composeTestRule.onNodeWithTag("day_toggle_الأربعاء").performClick()
+        // Compose dispatches the click through the Main dispatcher; this test replaces
+        // Main with StandardTestDispatcher, so drain it before reading StateFlow.
+        testDispatcher.scheduler.advanceUntilIdle()
         composeTestRule.waitForIdle()
 
         assertEquals(listOf("السبت", "الأربعاء"), vm.uiState.value.formDays)

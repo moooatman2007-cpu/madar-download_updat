@@ -106,24 +106,34 @@ object SupabaseClientProvider {
     ): String {
         val cleanName = functionName.trim().trim('/')
         val trimmed = (configuredUrl ?: "").trim().trimEnd('/')
+        val functionsPath = "/functions/v1"
 
         val functionsBaseUrl = if (trimmed.isNotBlank() && !trimmed.contains("placeholder", ignoreCase = true)) {
-            val fv1Index = trimmed.indexOf("/functions/v1")
-            if (fv1Index != -1) {
-                trimmed.substring(0, fv1Index + "/functions/v1".length)
+            val functionsPathIndex = trimmed.indexOf(functionsPath)
+            if (functionsPathIndex >= 0) {
+                trimmed.substring(0, functionsPathIndex + functionsPath.length)
             } else {
-                trimmed.removeSuffix("/$cleanName")
-                    .removeSuffix("/waha-session")
-                    .removeSuffix("/waha-webhook")
-                    .removeSuffix("/studentmanager-notification-worker")
-                    .removeSuffix("/send-subscription-receipt")
+                // SUPABASE_EDGE_FUNCTION_URL may be either the project URL or a
+                // function URL. Normalize both forms to the shared Functions API base.
+                val knownFunctionNames = listOf(
+                    cleanName,
+                    "waha-session",
+                    "waha-webhook",
+                    "studentmanager-notification-worker",
+                    "send-subscription-receipt"
+                ).filter { it.isNotBlank() }.distinct()
+
+                val projectUrl = knownFunctionNames.fold(trimmed) { candidate, knownName ->
+                    candidate.removeSuffix("/$knownName")
+                }.trimEnd('/')
+                "$projectUrl$functionsPath"
             }
         } else {
             val cleanBase = baseUrl.trim().trimEnd('/')
             if (cleanBase.isNotBlank() && !cleanBase.contains("placeholder", ignoreCase = true)) {
-                "$cleanBase/functions/v1"
+                "$cleanBase$functionsPath"
             } else {
-                "https://placeholder.supabase.co/functions/v1"
+                "https://placeholder.supabase.co$functionsPath"
             }
         }
 

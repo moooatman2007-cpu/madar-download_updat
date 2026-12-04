@@ -768,6 +768,71 @@ class FastAttendanceAndBarcodeTest {
         assertNotNull(viewModel.uiState.value.saveSummary)
         assertEquals(1, viewModel.uiState.value.saveSummary?.totalCount)
     }
+
+    @Test
+    fun existingAttendanceFromOtherGradesDoesNotLeakWhenSwitchingGradeFilters() = runTest {
+        val grades = gradeRepository.getGrades().first()
+        val grade1 = grades[0]
+        val grade2 = grades[1]
+        val today = LocalDate.now().toString()
+
+        val student1 = Student(
+            studentId = "filter_grade_1_student",
+            teacherId = "t1",
+            gradeId = grade1.id,
+            fullName = "طالب الصف الأول",
+            studentCode = "FILTER_GRADE_1"
+        )
+        val student2 = Student(
+            studentId = "filter_grade_2_student",
+            teacherId = "t1",
+            gradeId = grade2.id,
+            fullName = "طالب الصف الثاني",
+            studentCode = "FILTER_GRADE_2"
+        )
+
+        attendanceRepository.recordOrUpdateAttendance(
+            student1.studentId, today, AttendanceStatus.PRESENT, null, null
+        )
+        attendanceRepository.recordOrUpdateAttendance(
+            student2.studentId, today, AttendanceStatus.PRESENT, null, null
+        )
+
+        val viewModel = FastAttendanceViewModel(
+            studentRepository = studentRepository,
+            gradeRepository = gradeRepository,
+            attendanceRepository = attendanceRepository,
+            paymentRepository = paymentRepository
+        )
+        advanceUntilIdle()
+
+        viewModel.setStudentsForScope(
+            listOf(student1, student2),
+            listOf(student1, student2)
+        )
+        advanceUntilIdle()
+
+        viewModel.onGradeSelected(grade1.id)
+        advanceUntilIdle()
+
+        var state = viewModel.uiState.value
+        assertEquals(listOf(student1.studentId), state.allStudentsInScope.map { it.studentId })
+        assertEquals(listOf(student1.studentId), state.filteredStudents.map { it.studentId })
+        assertTrue(state.presentStudentIds.contains(student1.studentId))
+        assertFalse(state.presentStudentIds.contains(student2.studentId))
+        assertFalse(state.extraSessionStudents.any { it.studentId == student2.studentId })
+
+        viewModel.onGradeSelected(grade2.id)
+        advanceUntilIdle()
+
+        state = viewModel.uiState.value
+        assertEquals(listOf(student2.studentId), state.allStudentsInScope.map { it.studentId })
+        assertEquals(listOf(student2.studentId), state.filteredStudents.map { it.studentId })
+        assertTrue(state.presentStudentIds.contains(student2.studentId))
+        assertFalse(state.presentStudentIds.contains(student1.studentId))
+        assertFalse(state.extraSessionStudents.any { it.studentId == student1.studentId })
+    }
+
     @Test
     fun groupAttendance_rejectsScannedAndManuallyAddedStudentsFromOtherGroups() = runTest {
         val grade = gradeRepository.getGrades().first().first()
