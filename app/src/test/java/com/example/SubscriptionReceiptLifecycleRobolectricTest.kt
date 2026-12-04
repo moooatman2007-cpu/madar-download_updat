@@ -124,7 +124,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
     private class RecordingSubscriptionRepo(
         private val plans: List<SubscriptionPlan>,
         var uploadHandler: suspend (ByteArray, String, String, String) -> Result<String> = { _, fileName, teacherId, _ ->
-            Result.success("$teacherId/$fileName")
+            Result.success("whatsapp://prepared")
         },
         var submitHandler: suspend (String, String, String, String, String?, String, String) -> Result<SubmitSubscriptionResult> = { _, _, _, _, _, _, _ ->
             Result.success(
@@ -647,7 +647,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
                 if (failUpload) {
                     Result.failure(Exception("تعذر رفع الإيصال إلى الخادم. يرجى المحاولة مرة أخرى."))
                 } else {
-                    Result.success("$teacherId/$fileName")
+                    Result.success("whatsapp://prepared")
                 }
             }
         )
@@ -786,7 +786,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
                     plans = listOf(freePlan, proPlan),
                     uploadHandler = { _, fileName, teacherId, _ ->
                         uploadGate.await()
-                        Result.success("$teacherId/$fileName")
+                        Result.success("whatsapp://prepared")
                     },
                     submitHandler = { _, _, _, _, _, _, _ ->
                         delay(100L)
