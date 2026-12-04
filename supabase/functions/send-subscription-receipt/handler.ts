@@ -2,10 +2,10 @@ export const corsHeaders: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers":
     "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
 };
 
-export const MAX_RECEIPT_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_RECEIPT_BYTES = 5 * 1024 * 1024;
 const IN_FLIGHT_LOCK_TTL_MS = 60_000;
 const COMPLETED_CACHE_TTL_MS = 30 * 60_000;
 const MAX_COMPLETED_CACHE_SIZE = 500;
@@ -53,10 +53,38 @@ export interface SendReceiptDeps {
   getPlanById: (
     planId: string,
   ) => Promise<{ data: SubscriptionPlanRow | null; error: unknown }>;
-  findExistingRequestByIdempotencyKey?: (
+  findExistingRequestByIdempotencyKey: (
     teacherId: string,
     idempotencyKey: string,
-  ) => Promise<{ data: { id: string; receipt_path?: string | null; status?: string | null } | null; error: unknown }>;
+  ) => Promise<{
+    data: {
+      id: string;
+      status?: string | null;
+      receipt_delivery_status?: string | null;
+      receipt_delivery_reference?: string | null;
+    } | null;
+    error: unknown;
+  }>;
+  submitWhatsAppRequest: (
+    authHeader: string,
+    params: {
+      p_plan_id: string;
+      p_billing_period: string;
+      p_payment_method: string;
+      p_payer_phone: string;
+      p_transfer_reference: string | null;
+      p_idempotency_key: string;
+    },
+  ) => Promise<{ data: Record<string, unknown> | null; error: unknown }>;
+  updateReceiptDelivery: (
+    requestId: string,
+    deliveryStatus: "sending" | "sent" | "failed",
+    deliveryReference?: string | null,
+  ) => Promise<{ error: unknown }>;
+  isActiveAdmin?: (userId: string) => Promise<boolean>;
+  getActiveAdminSession?: (
+    targetPhone: string,
+  ) => Promise<{ sessionName: string | null; connectedPhone: string | null; status: string | null; error?: string }>;
   inFlightSends?: Map<string, InFlightSendEntry>;
   completedSends?: Map<string, CompletedSendEntry>;
   fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
@@ -136,49 +164,27 @@ export function normalizeDeclaredMime(mimeType: unknown): string | null {
 
 export function detectMimeTypeFromBytes(bytes: Uint8Array): string | null {
   if (bytes.length >= 5) {
-    // %PDF-
-    if (
-      bytes[0] === 0x25 &&
-      bytes[1] === 0x50 &&
-      bytes[2] === 0x44 &&
-      bytes[3] === 0x46 &&
-      bytes[4] === 0x2d
-    ) {
+    if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46 && bytes[4] === 0x2d) {
       return "application/pdf";
     }
   }
   if (bytes.length >= 3) {
-    // JPEG: FF D8 FF
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
       return "image/jpeg";
     }
   }
   if (bytes.length >= 8) {
-    // PNG: 89 50 4E 47 0D 0A 1A 0A
     if (
-      bytes[0] === 0x89 &&
-      bytes[1] === 0x50 &&
-      bytes[2] === 0x4e &&
-      bytes[3] === 0x47 &&
-      bytes[4] === 0x0d &&
-      bytes[5] === 0x0a &&
-      bytes[6] === 0x1a &&
-      bytes[7] === 0x0a
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
     ) {
       return "image/png";
     }
   }
   if (bytes.length >= 12) {
-    // WEBP: RIFF....WEBP
     if (
-      bytes[0] === 0x52 &&
-      bytes[1] === 0x49 &&
-      bytes[2] === 0x46 &&
-      bytes[3] === 0x46 &&
-      bytes[8] === 0x57 &&
-      bytes[9] === 0x45 &&
-      bytes[10] === 0x42 &&
-      bytes[11] === 0x50
+      bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
+      bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
     ) {
       return "image/webp";
     }
@@ -407,7 +413,6 @@ async function resolveManagerSession(
     }
   }
 
-  // Fallback discovery of an existing WORKING non-teacher session on WAHA (read-only)
   try {
     const res = await fetchWithTimeout(
       fetchImpl,
@@ -485,7 +490,6 @@ async function resolveManagerChatId(
   const sessionEnc = encodeURIComponent(sessionName);
   const phoneEnc = encodeURIComponent(formattedPhone);
 
-  // 1. Official WAHA LID lookup (WEBJS)
   try {
     const lidRes = await fetchWithTimeout(
       fetchImpl,
@@ -500,10 +504,9 @@ async function resolveManagerChatId(
       }
     }
   } catch {
-    // Continue to check-exists fallback
+    // Continue
   }
 
-  // 2. Contact check-exists endpoint
   try {
     const checkRes = await fetchWithTimeout(
       fetchImpl,
@@ -536,7 +539,7 @@ async function resolveManagerChatId(
       }
     }
   } catch {
-    // Fall back to @c.us if WAHA lookup endpoint is unavailable
+    // Fall back
   }
 
   return { chatId: `${formattedPhone}@c.us`, statusCode: 200 };
@@ -548,6 +551,116 @@ export async function handleSendSubscriptionReceiptRequest(
 ): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response("ok", { status: 200, headers: corsHeaders });
+  }
+
+  if (req.method === "GET") {
+    const url = new URL(req.url);
+    if (url.searchParams.get("action") !== "health") {
+      return jsonResponse({ success: false, error: "NOT_FOUND" }, 404);
+    }
+
+    const rawAuthHeader = req.headers.get("Authorization") || "";
+    if (!rawAuthHeader || !rawAuthHeader.toLowerCase().startsWith("bearer ")) {
+      return jsonResponse({ success: false, error: "UNAUTHORIZED" }, 401);
+    }
+
+    const { user, error: authError } = await deps.getUser(rawAuthHeader);
+    if (authError || !user || !user.id) {
+      return jsonResponse({ success: false, error: "UNAUTHORIZED" }, 401);
+    }
+
+    const isAdmin = typeof deps.isActiveAdmin === "function"
+      ? await deps.isActiveAdmin(user.id)
+      : false;
+    if (!isAdmin) {
+      return jsonResponse({ success: false, error: "FORBIDDEN_ADMIN_ONLY" }, 403);
+    }
+
+    const secretsPresent = Boolean(
+      deps.supabaseUrl &&
+      deps.supabaseAnonKey &&
+      deps.supabaseServiceRoleKey &&
+      deps.wahaBaseUrl &&
+      deps.wahaApiKey &&
+      deps.wahaManagerSession &&
+      deps.subscriptionReceiptWhatsapp,
+    );
+
+    const checks = {
+      secrets_present: secretsPresent,
+      waha_reachable: false,
+      waha_api_authenticated: false,
+      manager_session_active: false,
+      database_session_match: false,
+      manager_phone_match: false,
+    };
+
+    if (!secretsPresent) {
+      return jsonResponse({ success: false, error: "SECRET_MISSING", checks }, 500);
+    }
+
+    if (typeof deps.getActiveAdminSession === "function") {
+      const dbSession = await deps.getActiveAdminSession(deps.subscriptionReceiptWhatsapp);
+      if (dbSession.sessionName && !dbSession.error) {
+        checks.manager_phone_match = true;
+        checks.database_session_match =
+          dbSession.sessionName.trim() === deps.wahaManagerSession.trim();
+      }
+    }
+
+    const fetchImpl = deps.fetchImpl || fetch;
+    const wahaBaseUrl = deps.wahaBaseUrl.replace(/\/+$/, "");
+    let sessionStatus: string | null = null;
+    let errorCode: string | null = null;
+
+    try {
+      const res = await fetchWithTimeout(
+        fetchImpl,
+        `${wahaBaseUrl}/api/sessions/${encodeURIComponent(deps.wahaManagerSession.trim())}`,
+        {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            "X-Api-Key": deps.wahaApiKey,
+          },
+        },
+        6000,
+      );
+      checks.waha_reachable = true;
+      if (res.status === 401 || res.status === 403) {
+        errorCode = "API_AUTHENTICATION_FAILED";
+      } else if (res.status === 404) {
+        checks.waha_api_authenticated = true;
+        errorCode = "SESSION_MISSING";
+      } else if (res.ok) {
+        checks.waha_api_authenticated = true;
+        const data = (await readResponseJsonOrText(res)) as Record<string, unknown> | null;
+        sessionStatus = typeof data?.status === "string" ? data.status.trim().toUpperCase() : null;
+        checks.manager_session_active = isWorkingStatus(sessionStatus);
+        if (!checks.manager_session_active) {
+          errorCode = "SESSION_NOT_CONNECTED";
+        }
+      } else {
+        errorCode = "WAHA_UNEXPECTED_STATUS";
+      }
+    } catch {
+      errorCode = "WAHA_UNREACHABLE";
+    }
+
+    if (!errorCode && (!checks.database_session_match || !checks.manager_phone_match)) {
+      errorCode = "DATABASE_SESSION_MISMATCH";
+    }
+
+    const allOk = Object.values(checks).every(Boolean);
+    return jsonResponse(
+      {
+        success: allOk,
+        ...(errorCode ? { error: errorCode } : {}),
+        checks,
+        session_status: sessionStatus,
+      },
+      allOk ? 200 : 502,
+    );
   }
 
   if (req.method !== "POST") {
@@ -568,6 +681,7 @@ export async function handleSendSubscriptionReceiptRequest(
     deps.supabaseAnonKey,
     rawAuthHeader.replace(/^Bearer\s+/i, "").trim(),
   ].filter((s) => Boolean(s && s.trim()));
+  let requestIdForError: string | null = null;
 
   function safeLog(level: "info" | "warn" | "error", payload: Record<string, unknown>) {
     const scrubbed = redactSensitiveData(payload, knownSecrets);
@@ -581,33 +695,21 @@ export async function handleSendSubscriptionReceiptRequest(
   }
 
   try {
-    // 1. Verify authenticated JWT
     if (!rawAuthHeader || !rawAuthHeader.toLowerCase().startsWith("bearer ")) {
-      return jsonResponse(
-        { success: false, message: "غير مصرح: رمز الجلسة مفقود أو غير صالح." },
-        401,
-      );
+      return jsonResponse({ success: false, message: "غير مصرح: رمز الجلسة مفقود أو غير صالح." }, 401);
     }
 
     if (!deps.supabaseServiceRoleKey) {
-      return jsonResponse(
-        { success: false, message: "خطأ في تهيئة الخادم: مفتاح الخدمة مفقود." },
-        500,
-      );
+      return jsonResponse({ success: false, message: "خطأ في تهيئة الخادم: مفتاح الخدمة مفقود." }, 500);
     }
 
     const { user, error: authError } = await deps.getUser(rawAuthHeader);
     if (authError || !user || !user.id) {
-      return jsonResponse(
-        { success: false, message: "انتهت جلسة تسجيل الدخول. يرجى إعادة تسجيل الدخول." },
-        401,
-      );
+      return jsonResponse({ success: false, message: "انتهت جلسة تسجيل الدخول. يرجى إعادة تسجيل الدخول." }, 401);
     }
 
-    // Teacher ID strictly derived from verified JWT
     const teacherId = user.id;
 
-    // 2. Verify registered teacher & status
     const { data: teacher, error: teacherErr } = await deps.getTeacherById(teacherId);
     if (teacherErr) {
       safeLog("error", {
@@ -615,275 +717,243 @@ export async function handleSendSubscriptionReceiptRequest(
         teacher_id: teacherId,
         error: teacherErr instanceof Error ? teacherErr.message : String(teacherErr),
       });
-      return jsonResponse(
-        { success: false, message: "تعذر التحقق من حساب المعلم." },
-        500,
-      );
+      return jsonResponse({ success: false, message: "تعذر التحقق من حساب المعلم." }, 500);
     }
     if (!teacher || !teacher.id) {
-      return jsonResponse(
-        { success: false, message: "غير مصرح: المستخدم غير مسجل كمدرس." },
-        403,
-      );
+      return jsonResponse({ success: false, message: "غير مصرح: المستخدم غير مسجل كمدرس." }, 403);
     }
-    if (
-      teacher.account_status &&
-      teacher.account_status.toLowerCase().trim() !== "active"
-    ) {
-      return jsonResponse(
-        { success: false, message: "حسابك غير نشط. يرجى التواصل مع الدعم." },
-        403,
-      );
+    if (teacher.account_status && teacher.account_status.toLowerCase().trim() !== "active") {
+      return jsonResponse({ success: false, message: "حسابك غير نشط. يرجى التواصل مع الدعم." }, 403);
     }
 
-    // 3. Parse and validate request JSON
     let body: Record<string, unknown>;
     try {
       const parsed = await req.json();
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return jsonResponse(
-          { success: false, message: "بيانات الطلب غير صالحة." },
-          400,
-        );
+        return jsonResponse({ success: false, message: "بيانات الطلب غير صالحة." }, 400);
       }
       body = parsed as Record<string, unknown>;
     } catch {
-      return jsonResponse(
-        { success: false, message: "تنسيق بيانات الطلب غير صالح." },
-        400,
-      );
+      return jsonResponse({ success: false, message: "تنسيق بيانات الطلب غير صالح." }, 400);
     }
 
     const planId = typeof body.planId === "string" ? body.planId.trim() : "";
-    const billingPeriodRaw = typeof body.billingPeriod === "string"
-      ? body.billingPeriod.trim().toLowerCase()
-      : "monthly";
+    const billingPeriodRaw = typeof body.billingPeriod === "string" ? body.billingPeriod.trim().toLowerCase() : "monthly";
     const billingPeriod = billingPeriodRaw === "annual" ? "annual" : "monthly";
+    const paymentMethod = typeof body.paymentMethod === "string" ? body.paymentMethod.trim() : "vodafone_cash";
     const payerPhone = typeof body.payerPhone === "string" ? body.payerPhone.trim() : "";
-    const transferReference = typeof body.transferReference === "string"
-      ? body.transferReference.trim()
-      : null;
-    const idempotencyKey = typeof body.idempotencyKey === "string"
-      ? body.idempotencyKey.trim()
-      : "";
+    const transferReference = typeof body.transferReference === "string" ? body.transferReference.trim() : null;
+    const idempotencyKey = typeof body.idempotencyKey === "string" ? body.idempotencyKey.trim() : "";
     const rawFileName = body.fileName;
     const declaredMime = normalizeDeclaredMime(body.mimeType);
     const rawFileBase64 = typeof body.fileBase64 === "string" ? body.fileBase64 : "";
 
     if (!planId) {
-      return jsonResponse(
-        { success: false, message: "يرجى تحديد الباقة المطلوبة." },
-        400,
-      );
+      return jsonResponse({ success: false, message: "يرجى تحديد الباقة المطلوبة." }, 400);
     }
-
-    if (!idempotencyKey || !/^[A-Za-z0-9_-]{8,128}$/.test(idempotencyKey)) {
-      return jsonResponse(
-        { success: false, message: "معرّف الطلب المرجعي مفقود أو غير صالح." },
-        400,
-      );
+    if (!["monthly", "annual"].includes(billingPeriodRaw)) {
+      return jsonResponse({ success: false, message: "مدة الاشتراك غير صالحة." }, 400);
+    }
+    if (paymentMethod !== "vodafone_cash") {
+      return jsonResponse({ success: false, message: "طريقة الدفع غير مدعومة." }, 400);
+    }
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) {
+      return jsonResponse({ success: false, message: "معرّف الطلب المرجعي مفقود أو غير صالح." }, 400);
     }
 
     if (!declaredMime) {
-      return jsonResponse(
-        {
-          success: false,
-          message: "نوع الملف غير مدعوم. يرجى إرسال صورة (JPG/PNG/WEBP) أو ملف PDF.",
-        },
-        415,
-      );
+      return jsonResponse({ success: false, message: "نوع الملف غير مدعوم. يرجى إرسال صورة (JPG/PNG/WEBP) أو ملف PDF." }, 415);
     }
 
     if (!rawFileBase64.trim()) {
-      return jsonResponse(
-        { success: false, message: "محتوى الإيصال مفقود." },
-        400,
-      );
+      return jsonResponse({ success: false, message: "محتوى الإيصال مفقود." }, 400);
     }
 
-    // 4. Validate Base64 payload size and real magic bytes BEFORE calling WAHA
     const cleanBase64 = stripDataUrlPrefix(rawFileBase64);
     const maxAllowedBase64Len = Math.ceil(MAX_RECEIPT_BYTES / 3) * 4 + 16;
     if (cleanBase64.length > maxAllowedBase64Len) {
-      return jsonResponse(
-        { success: false, message: "حجم الإيصال يتجاوز الحد المسموح به (5 ميجابايت)." },
-        413,
-      );
+      return jsonResponse({ success: false, message: "حجم الإيصال يتجاوز الحد المسموح به (5 ميجابايت)." }, 413);
     }
 
     const decodedBytes = decodeBase64Bytes(cleanBase64);
     if (!decodedBytes || decodedBytes.length === 0) {
-      return jsonResponse(
-        { success: false, message: "بيانات ملف الإيصال غير صالحة أو تالفة." },
-        400,
-      );
+      return jsonResponse({ success: false, message: "بيانات ملف الإيصال غير صالحة أو تالفة." }, 400);
     }
 
     if (decodedBytes.length > MAX_RECEIPT_BYTES) {
-      return jsonResponse(
-        { success: false, message: "حجم الإيصال يتجاوز الحد المسموح به (5 ميجابايت)." },
-        413,
-      );
+      return jsonResponse({ success: false, message: "حجم الإيصال يتجاوز الحد المسموح به (5 ميجابايت)." }, 413);
     }
 
     const detectedMime = detectMimeTypeFromBytes(decodedBytes);
     if (!detectedMime || detectedMime !== declaredMime) {
-      return jsonResponse(
-        {
-          success: false,
-          message: "محتوى الملف الحقيقي لا يطابق صيغة الصورة أو PDF المسموح بها.",
-        },
-        415,
-      );
+      return jsonResponse({ success: false, message: "محتوى الملف الحقيقي لا يطابق صيغة الصورة أو PDF المسموح بها." }, 415);
     }
 
     const safeFileName = sanitizeFileName(rawFileName, detectedMime);
 
-    // 5. Verify subscription plan server-side
     const { data: plan, error: planErr } = await deps.getPlanById(planId);
     if (planErr || !plan || !plan.id) {
-      return jsonResponse(
-        { success: false, message: "الباقة المطلوبة غير متاحة." },
-        404,
-      );
+      return jsonResponse({ success: false, message: "الباقة المطلوبة غير متاحة." }, 404);
     }
     if (plan.is_active === false || plan.code === "center") {
-      return jsonResponse(
-        { success: false, message: "الباقة المطلوبة غير متاحة للمدرس المستقل." },
-        400,
-      );
+      return jsonResponse({ success: false, message: "الباقة المطلوبة غير متاحة للمدرس المستقل." }, 400);
     }
     const monthlyPrice = Number(plan.monthly_price ?? 0);
     if (!Number.isFinite(monthlyPrice) || monthlyPrice <= 0) {
-      return jsonResponse(
-        { success: false, message: "الباقة المجانية لا تتطلب إرسال إيصال دفع." },
-        400,
-      );
+      return jsonResponse({ success: false, message: "الباقة المجانية لا تتطلب إرسال إيصال دفع." }, 400);
     }
-    const authoritativePrice = billingPeriod === "annual"
-      ? monthlyPrice * 10
-      : monthlyPrice;
+    const authoritativePrice = billingPeriod === "annual" ? monthlyPrice * 10 : monthlyPrice;
 
-    // 6. Server-side idempotency & duplicate prevention
-    const dedupKey = `${teacherId}:${idempotencyKey}`;
-    const inFlightMap = deps.inFlightSends || defaultInFlightSends;
-    const completedMap = deps.completedSends || defaultCompletedSends;
+    // Persist the subscription request BEFORE attempting provider delivery.
+    // The database RPC serializes by teacher and replays the same request for the same key.
+    if (!wahaBaseUrl) {
+      return jsonResponse({ success: false, message: "إعدادات خادم واتساب غير مهيأة على الخادم." }, 500);
+    }
+    const formattedManagerPhone = normalizeWhatsAppPhone((deps.subscriptionReceiptWhatsapp || "").trim());
+    if (!formattedManagerPhone || formattedManagerPhone.length < 10) {
+      return jsonResponse({
+        success: false,
+        message: "رقم واتساب استقبال الإيصالات غير مهيأ بشكل صحيح على الخادم.",
+      }, 500);
+    }
 
-    const cachedCompleted = completedMap.get(dedupKey);
-    if (
-      cachedCompleted &&
-      Date.now() - cachedCompleted.completedAt < COMPLETED_CACHE_TTL_MS
-    ) {
-      safeLog("info", {
-        phase: "DUPLICATE_RECEIPT_PREVENTED_CACHE",
+    const { data: submitted, error: submitError } = await deps.submitWhatsAppRequest(
+      rawAuthHeader,
+      {
+        p_plan_id: planId,
+        p_billing_period: billingPeriod,
+        p_payment_method: paymentMethod,
+        p_payer_phone: payerPhone,
+        p_transfer_reference: transferReference && transferReference.trim() ? transferReference.trim() : null,
+        p_idempotency_key: idempotencyKey,
+      },
+    );
+    if (submitError || !submitted || submitted.success !== true) {
+      safeLog("warn", {
+        phase: "SUBSCRIPTION_REQUEST_CREATE_FAILED",
         teacher_id: teacherId,
         idempotency_key: idempotencyKey,
+        error: submitError instanceof Error ? submitError.message : String(submitError || ""),
       });
       return jsonResponse(
-        {
-          success: true,
-          duplicatePrevented: true,
-          messageId: cachedCompleted.messageId,
-          receiptReference: cachedCompleted.receiptReference,
-          managerSession: cachedCompleted.sessionName,
-        },
-        200,
-      );
-    }
-
-    if (typeof deps.findExistingRequestByIdempotencyKey === "function") {
-      const { data: existingReq } = await deps.findExistingRequestByIdempotencyKey(
-        teacherId,
-        idempotencyKey,
-      );
-      if (existingReq && existingReq.id) {
-        const existingRef = existingReq.receipt_path?.trim() ||
-          `whatsapp://waha/request/${existingReq.id}`;
-        safeLog("info", {
-          phase: "DUPLICATE_RECEIPT_PREVENTED_DB",
-          teacher_id: teacherId,
-          idempotency_key: idempotencyKey,
-        });
-        return jsonResponse(
-          {
-            success: true,
-            duplicatePrevented: true,
-            messageId: existingReq.id,
-            receiptReference: existingRef,
-          },
-          200,
-        );
-      }
-    }
-
-    const activeSend = inFlightMap.get(dedupKey);
-    if (activeSend && Date.now() - activeSend.startedAt < IN_FLIGHT_LOCK_TTL_MS) {
-      return jsonResponse(
-        {
-          success: false,
-          duplicatePrevented: true,
-          message: "جاري إرسال هذا الإيصال بالفعل، يرجى الانتظار.",
-        },
+        { success: false, message: "تعذر إنشاء طلب الاشتراك. تحقق من البيانات ثم أعد المحاولة." },
         409,
       );
     }
 
-    if (!wahaBaseUrl) {
-      return jsonResponse(
-        { success: false, message: "إعدادات خادم الواتساب غير مهيأة على الخادم." },
-        500,
-      );
+    const requestId = String(submitted.request_id || "").trim();
+    if (!requestId) {
+      return jsonResponse({ success: false, message: "لم يؤكد الخادم إنشاء طلب الاشتراك." }, 502);
+    }
+    requestIdForError = requestId;
+    const requestStatus = String(submitted.status || "pending");
+
+    // Always reload authoritative delivery state after the idempotent RPC call.
+    const { data: existingReq, error: existingReqError } =
+      await deps.findExistingRequestByIdempotencyKey(teacherId, idempotencyKey);
+    if (existingReqError || !existingReq || existingReq.id !== requestId) {
+      safeLog("error", {
+        phase: "SUBSCRIPTION_REQUEST_RELOAD_FAILED",
+        teacher_id: teacherId,
+        request_id: requestId,
+        error: existingReqError instanceof Error ? existingReqError.message : String(existingReqError || ""),
+      });
+      return jsonResponse({
+        success: false,
+        requestId,
+        message: "تم إنشاء الطلب لكن تعذر قراءة حالة تسليم الإيصال. أعد المحاولة بنفس الطلب.",
+      }, 503);
     }
 
-    const rawManagerPhone = (deps.subscriptionReceiptWhatsapp || "").trim();
-    const formattedManagerPhone = normalizeWhatsAppPhone(rawManagerPhone);
-    if (!formattedManagerPhone || formattedManagerPhone.length < 10) {
-      return jsonResponse(
-        {
-          success: false,
-          message: "رقم واتساب استقبال الإيصالات (SUBSCRIPTION_RECEIPT_WHATSAPP) غير مهيأ بشكل صحيح على الخادم.",
-        },
-        500,
-      );
+    const persistedStatus = String(existingReq.receipt_delivery_status || "pending").toLowerCase();
+    if (persistedStatus === "sent" && existingReq.receipt_delivery_reference) {
+      return jsonResponse({
+        success: true,
+        duplicatePrevented: true,
+        requestId,
+        status: requestStatus,
+        durationDays: billingPeriod === "annual" ? 365 : 30,
+        price: authoritativePrice,
+        receiptDeliveryStatus: "sent",
+        receiptReference: existingReq.receipt_delivery_reference,
+      }, 200);
+    }
+    if (persistedStatus === "sending") {
+      return jsonResponse({
+        success: false,
+        requestId,
+        receiptDeliveryStatus: "sending",
+        message: "الإيصال قيد التحقق من محاولة سابقة. لن نعيد الإرسال تلقائيًا حتى لا يصل مرتين.",
+      }, 409);
+    }
+    if (!["pending", "failed"].includes(persistedStatus)) {
+      return jsonResponse({
+        success: false,
+        requestId,
+        receiptDeliveryStatus: persistedStatus,
+        message: "حالة تسليم الإيصال لا تسمح بإعادة الإرسال.",
+      }, 409);
     }
 
-    inFlightMap.set(dedupKey, { startedAt: Date.now() });
+    // A DB compare-and-set claim prevents concurrent invocations from sending twice.
+    const claim = await deps.updateReceiptDelivery(requestId, "sending", null);
+    if (claim.error) {
+      safeLog("info", {
+        phase: "RECEIPT_CLAIM_REJECTED",
+        teacher_id: teacherId,
+        request_id: requestId,
+        error: claim.error instanceof Error ? claim.error.message : String(claim.error),
+      });
+      return jsonResponse({
+        success: false,
+        duplicatePrevented: true,
+        requestId,
+        receiptDeliveryStatus: "sending",
+        message: "جاري إرسال الإيصال أو التحقق من محاولة سابقة. أعد المحاولة بعد التحقق.",
+      }, 409);
+    }
+
+    const setDeliveryStatus = async (
+      status: "sent" | "failed",
+      reference: string | null = null,
+    ) => {
+      const { error } = await deps.updateReceiptDelivery(requestId, status, reference);
+      if (error) {
+        safeLog("error", {
+          phase: "RECEIPT_DELIVERY_STATE_UPDATE_FAILED",
+          teacher_id: teacherId,
+          request_id: requestId,
+          intended_status: status,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        throw new Error("تعذر حفظ حالة تسليم الإيصال. ستظل المحاولة قيد التحقق لمنع التكرار.");
+      }
+    };
 
     try {
       const wahaHeaders: Record<string, string> = {
         "Content-Type": "application/json",
         Accept: "application/json",
       };
-      if (wahaApiKey) {
-        wahaHeaders["X-Api-Key"] = wahaApiKey;
-      }
+      if (wahaApiKey) wahaHeaders["X-Api-Key"] = wahaApiKey;
 
-      // 7. Resolve existing manager WAHA session (read-only; NEVER teacher_${teacherId})
       const sessionResolution = await resolveManagerSession(
         fetchImpl,
         wahaBaseUrl,
         wahaHeaders,
         deps.wahaManagerSession || "",
       );
-
       if (!sessionResolution.sessionName) {
-        safeLog("warn", {
-          phase: "MANAGER_SESSION_UNAVAILABLE",
-          teacher_id: teacherId,
-          status_code: sessionResolution.statusCode,
-        });
-        return jsonResponse(
-          {
-            success: false,
-            message: sessionResolution.error || "جلسة واتساب الإدارة غير متصلة حالياً.",
-          },
-          sessionResolution.statusCode,
-        );
+        await setDeliveryStatus("failed");
+        return jsonResponse({
+          success: false,
+          requestId,
+          receiptDeliveryStatus: "failed",
+          message: sessionResolution.error || "جلسة واتساب الإدارة غير متصلة حاليًا.",
+        }, sessionResolution.statusCode);
       }
-
       const managerSessionName = sessionResolution.sessionName;
 
-      // 8. Resolve manager chatId for WAHA
       const chatResolution = await resolveManagerChatId(
         fetchImpl,
         wahaBaseUrl,
@@ -891,18 +961,16 @@ export async function handleSendSubscriptionReceiptRequest(
         managerSessionName,
         formattedManagerPhone,
       );
-
       if (!chatResolution.chatId) {
-        return jsonResponse(
-          {
-            success: false,
-            message: chatResolution.error || "تعذر تحديد حساب واتساب الإدارة.",
-          },
-          chatResolution.statusCode,
-        );
+        await setDeliveryStatus("failed");
+        return jsonResponse({
+          success: false,
+          requestId,
+          receiptDeliveryStatus: "failed",
+          message: chatResolution.error || "تعذر تحديد حساب واتساب الإدارة.",
+        }, chatResolution.statusCode);
       }
 
-      // 9. Send media directly to WAHA (/api/sendImage or /api/sendFile)
       const isPdf = detectedMime === "application/pdf";
       const wahaEndpoint = isPdf ? "/api/sendFile" : "/api/sendImage";
       const caption = buildReceiptCaption({
@@ -911,11 +979,10 @@ export async function handleSendSubscriptionReceiptRequest(
         planName: plan.name || plan.code || "غير محددة",
         billingPeriod,
         price: authoritativePrice,
-        requestId: idempotencyKey,
+        requestId,
         payerPhone,
         transferReference,
       });
-
       const wahaPayload = {
         session: managerSessionName,
         chatId: chatResolution.chatId,
@@ -929,59 +996,62 @@ export async function handleSendSubscriptionReceiptRequest(
 
       const wahaRes = await fetchWithTimeout(
         fetchImpl,
-        `${wahaBaseUrl}${wahaEndpoint}`,
-        {
-          method: "POST",
-          headers: wahaHeaders,
-          body: JSON.stringify(wahaPayload),
-        },
+        \`\${wahaBaseUrl}\${wahaEndpoint}\`,
+        { method: "POST", headers: wahaHeaders, body: JSON.stringify(wahaPayload) },
         25_000,
       );
-
       const wahaBody = await readResponseJsonOrText(wahaRes);
       const wahaExplicitError = Boolean(
-        wahaBody &&
-          typeof wahaBody === "object" &&
-          "error" in wahaBody &&
-          (wahaBody as Record<string, unknown>).error,
+        wahaBody && typeof wahaBody === "object" &&
+          "error" in wahaBody && (wahaBody as Record<string, unknown>).error,
       );
 
       if (!wahaRes.ok || wahaExplicitError) {
+        // Treat explicit client/provider rejection as retryable failure. A 5xx may occur
+        // after provider acceptance, so keep "sending" for admin reconciliation.
+        if (wahaRes.status >= 400 && wahaRes.status < 500) {
+          await setDeliveryStatus("failed");
+        }
         safeLog("error", {
-          phase: "WAHA_SEND_FAILED",
+          phase: "WAHA_SEND_REJECTED_OR_AMBIGUOUS",
           teacher_id: teacherId,
+          request_id: requestId,
           endpoint: wahaEndpoint,
           session: managerSessionName,
           waha_http_status: wahaRes.status,
           waha_response: wahaBody,
         });
-        return jsonResponse(
-          {
-            success: false,
-            waha_http_status: wahaRes.status,
-            message: "تعذر إرسال الإيصال إلى واتساب الإدارة. يرجى إعادة المحاولة.",
-          },
-          502,
-        );
+        return jsonResponse({
+          success: false,
+          requestId,
+          receiptDeliveryStatus: wahaRes.status >= 400 && wahaRes.status < 500 ? "failed" : "sending",
+          waha_http_status: wahaRes.status,
+          message: "تعذر تأكيد تسليم الإيصال إلى واتساب. لن تتم إعادة الإرسال تلقائيًا إذا كانت النتيجة غير مؤكدة.",
+        }, 502);
       }
 
-      const wahaMessageId = extractWahaMessageId(wahaBody) || `waha_${idempotencyKey}`;
-      const receiptReference = `whatsapp://waha/${wahaMessageId}`;
-
-      if (completedMap.size >= MAX_COMPLETED_CACHE_SIZE) {
-        const oldestKey = completedMap.keys().next().value;
-        if (oldestKey) completedMap.delete(oldestKey);
+      const wahaMessageId = extractWahaMessageId(wahaBody);
+      if (!wahaMessageId) {
+        safeLog("warn", {
+          phase: "WAHA_ACCEPTED_WITHOUT_MESSAGE_ID",
+          teacher_id: teacherId,
+          request_id: requestId,
+          session: managerSessionName,
+        });
+        return jsonResponse({
+          success: false,
+          requestId,
+          receiptDeliveryStatus: "sending",
+          message: "استقبل واتساب الطلب دون مرجع رسالة واضح. تم تعليق إعادة الإرسال لحماية الطلب من التكرار.",
+        }, 502);
       }
-      completedMap.set(dedupKey, {
-        messageId: wahaMessageId,
-        receiptReference,
-        sessionName: managerSessionName,
-        completedAt: Date.now(),
-      });
 
+      const receiptReference = \`whatsapp://waha/\${wahaMessageId}\`;
+      await setDeliveryStatus("sent", receiptReference);
       safeLog("info", {
-        phase: "WAHA_RECEIPT_SENT",
+        phase: "WAHA_RECEIPT_SENT_AND_RECORDED",
         teacher_id: teacherId,
+        request_id: requestId,
         plan_id: plan.id,
         mime_type: detectedMime,
         bytes_length: decodedBytes.length,
@@ -990,30 +1060,40 @@ export async function handleSendSubscriptionReceiptRequest(
         waha_message_id: wahaMessageId,
       });
 
-      return jsonResponse(
-        {
-          success: true,
-          duplicatePrevented: false,
-          messageId: wahaMessageId,
-          receiptReference,
-          managerSession: managerSessionName,
-        },
-        200,
-      );
-    } finally {
-      inFlightMap.delete(dedupKey);
+      return jsonResponse({
+        success: true,
+        duplicatePrevented: false,
+        requestId,
+        status: requestStatus,
+        durationDays: billingPeriod === "annual" ? 365 : 30,
+        price: authoritativePrice,
+        messageId: wahaMessageId,
+        receiptReference,
+        receiptDeliveryStatus: "sent",
+        managerSession: managerSessionName,
+      }, 200);
+    } catch (sendError) {
+      // A timeout or 5xx is ambiguous: leave "sending" until admin reconciles it.
+      safeLog("error", {
+        phase: "WAHA_DELIVERY_AMBIGUOUS",
+        teacher_id: teacherId,
+        request_id: requestId,
+        error: sendError instanceof Error ? sendError.message : String(sendError),
+      });
+      return jsonResponse({
+        success: false,
+        requestId,
+        receiptDeliveryStatus: "sending",
+        message: "تعذر تأكيد نتيجة الإرسال. تم تعليق إعادة الإرسال التلقائي لتجنب وصول الإيصال مرتين.",
+      }, 502);
     }
   } catch (err) {
-    safeLog("error", {
-      phase: "UNHANDLED_ERROR",
-      error: err instanceof Error ? err.message : String(err),
-    });
-    return jsonResponse(
-      {
-        success: false,
-        message: "حدث خطأ غير متوقع أثناء إرسال الإيصال إلى واتساب الإدارة.",
-      },
-      502,
-    );
+    safeLog("error", { phase: "UNHANDLED_ERROR", error: err instanceof Error ? err.message : String(err) });
+    return jsonResponse({
+      success: false,
+      requestId: requestIdForError,
+      receiptDeliveryStatus: requestIdForError ? "sending" : null,
+      message: "حدث خطأ غير متوقع أثناء إرسال الإيصال إلى واتساب الإدارة.",
+    }, 502);
   }
 }
