@@ -462,6 +462,39 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
     assert.equal(dbWrites[0].payload.status, "CONNECTED");
   });
 
+  test("17bb. REQUEST_PAIRING_CODE connected session fails closed when DB state write fails", async () => {
+    const correctWebhookUrl = `${SUPABASE_URL}/functions/v1/waha-webhook`;
+    let requestCodeCalled = false;
+    const { deps } = createDeps({
+      upsertSession: async () => ({ error: { message: "DB unavailable" } }),
+      fetchImpl: async (url) => {
+        if (url.endsWith("/api/version")) return jsonRes({ version: "2026.2.1", engine: "NOWEB" });
+        if (url.endsWith(`/api/sessions/teacher_${teacherA.id}`)) {
+          return jsonRes({
+            status: "WORKING",
+            me: { id: "201099999999@c.us" },
+            config: {
+              webhooks: [
+                { url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+              ],
+            },
+          });
+        }
+        if (url.includes("/request-code")) requestCodeCalled = true;
+        return jsonRes({ ok: true });
+      },
+    });
+    const res = await handleWahaSessionRequest(
+      makeReq({ action: "REQUEST_PAIRING_CODE", phoneNumber: "201012345678" }),
+      deps
+    );
+    const body = await res.json();
+    assert.equal(res.status, 500);
+    assert.equal(body.success, false);
+    assert.match(body.message, /قاعدة البيانات/);
+    assert.equal(requestCodeCalled, false);
+  });
+
   test("17c. REQUEST_PAIRING_CODE STOPPED session -> starts session, polls to SCAN_QR_CODE, then requests code", async () => {
     const correctWebhookUrl = `${SUPABASE_URL}/functions/v1/waha-webhook`;
     let started = false;
