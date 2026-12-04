@@ -47,7 +47,8 @@ interface OutboxDao {
     @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC")
     suspend fun getUnsyncedOperationsForTeacher(teacherId: String): List<OutboxEntity>
 
-    @Query("SELECT DISTINCT teacherId FROM outbox_operations WHERE status IN ('PENDING', 'FAILED')")
+    // Include interrupted claims so app startup can enqueue a worker that recovers them.
+    @Query("SELECT DISTINCT teacherId FROM outbox_operations WHERE status IN ('PENDING', 'FAILED', 'SYNCING')")
     suspend fun getTeachersWithUnsyncedOperations(): List<String>
 
     @Query("DELETE FROM outbox_operations WHERE teacherId = :teacherId AND status = 'SYNCED'")
