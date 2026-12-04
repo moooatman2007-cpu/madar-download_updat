@@ -1,27 +1,57 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
 import { handleSendSubscriptionReceiptRequest } from "./handler.ts";
 
+function readDefaultKeyFromEnvDictionary(name: string): string {
+  const raw = (Deno.env.get(name) ?? "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const defaultKey = parsed.default;
+    if (typeof defaultKey === "string" && defaultKey.trim()) {
+      return defaultKey.trim();
+    }
+    return "";
+  } catch {
+    console.error(`[send-subscription-receipt] Invalid JSON format for ${name}.`);
+    return "";
+  }
+}
+
 Deno.serve(async (req: Request) => {
+  const supabaseUrl = (Deno.env.get("SUPABASE_URL") ?? "").trim();
+  const supabaseAnonKey =
+    (Deno.env.get("SUPABASE_ANON_KEY") ?? "").trim() ||
+    (Deno.env.get("SUPABASE_PUBLISHABLE_KEY") ?? "").trim() ||
+    readDefaultKeyFromEnvDictionary("SUPABASE_PUBLISHABLE_KEYS");
+  const supabaseServiceRoleKey =
+    (Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "").trim() ||
+    (Deno.env.get("SUPABASE_SECRET_KEY") ?? "").trim() ||
+    readDefaultKeyFromEnvDictionary("SUPABASE_SECRET_KEYS");
+  const wahaBaseUrl = (Deno.env.get("WAHA_BASE_URL") ?? "").trim();
+  const wahaApiKey = (Deno.env.get("WAHA_API_KEY") ?? "").trim();
+
+  // Optional: when blank, the handler discovers an active non-teacher WAHA session.
+  const wahaManagerSession = (Deno.env.get("WAHA_MANAGER_SESSION") ?? "").trim();
+  // The recipient phone is validated by the handler with a specific Arabic error.
+  const subscriptionReceiptWhatsapp =
+    (Deno.env.get("SUBSCRIPTION_RECEIPT_WHATSAPP") ?? "").trim();
+
   const requiredEnv = [
-    "SUPABASE_URL",
-    "SUPABASE_ANON_KEY",
-    "SUPABASE_SERVICE_ROLE_KEY",
-    "WAHA_BASE_URL",
-    "WAHA_API_KEY",
-    "WAHA_MANAGER_SESSION",
-    "SUBSCRIPTION_RECEIPT_WHATSAPP",
-  ];
+    ["SUPABASE_URL", supabaseUrl],
+    ["SUPABASE_ANON_KEY or SUPABASE_PUBLISHABLE_KEYS", supabaseAnonKey],
+    ["SUPABASE_SERVICE_ROLE_KEY or SUPABASE_SECRET_KEYS", supabaseServiceRoleKey],
+    ["WAHA_BASE_URL", wahaBaseUrl],
+    ["WAHA_API_KEY", wahaApiKey],
+  ] as const;
 
-  const missingEnv = requiredEnv.filter(
-    (name) => !(Deno.env.get(name) ?? "").trim()
-  );
-
+  const missingEnv = requiredEnv.filter(([, value]) => !value).map(([name]) => name);
   if (missingEnv.length > 0) {
+    console.error("[send-subscription-receipt] Missing server configuration:", missingEnv);
     return new Response(
       JSON.stringify({
         success: false,
         error: "SERVER_CONFIGURATION_ERROR",
-        missing: missingEnv,
+        message: "خدمة إرسال إيصالات الاشتراك غير مكتملة الإعداد على الخادم. يرجى مراجعة إعدادات الخدمة.",
       }),
       {
         status: 500,
@@ -29,14 +59,6 @@ Deno.serve(async (req: Request) => {
       }
     );
   }
-
-  const supabaseUrl = Deno.env.get("SUPABASE_URL")!.trim();
-  const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY")!.trim();
-  const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!.trim();
-  const wahaBaseUrl = Deno.env.get("WAHA_BASE_URL")!.trim();
-  const wahaApiKey = Deno.env.get("WAHA_API_KEY")!.trim();
-  const wahaManagerSession = Deno.env.get("WAHA_MANAGER_SESSION")!.trim();
-  const subscriptionReceiptWhatsapp = Deno.env.get("SUBSCRIPTION_RECEIPT_WHATSAPP")!.trim();
 
   const dbClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
