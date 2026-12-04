@@ -1,7 +1,6 @@
 package com.example.data.repository
 
 import android.util.Log
-import com.example.BuildConfig
 import com.example.core.model.AbsenceNotificationEventInsertDto
 import com.example.core.model.ApproveRecitationResultDto
 import com.example.core.model.ExamNotificationEventInsertDto
@@ -28,44 +27,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
-
-/**
- * Redacts credential-shaped values before writing an Edge Function error body to Logcat.
- */
-internal fun sanitizeNotificationWorkerErrorBody(body: String): String {
-    return body
-        .replace(Regex("""(?i)Bearer\s+\S+"""), "Bearer [REDACTED]")
-        .replace(Regex("""eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"""), "[JWT_REDACTED]")
-        .replace(Regex("""sb_(?:publishable|secret)_[A-Za-z0-9_-]+"""), "[SUPABASE_KEY_REDACTED]")
-        .take(600)
-}
-
-/**
- * Uses the teacher's JWT for user identity and the project's publishable key
- * in the dedicated apikey header, matching Supabase's current client invocation pattern.
- */
-internal fun buildNotificationWorkerRequest(
-    workerUrl: String,
-    accessToken: String,
-    publishableKey: String,
-    eventType: String?
-): Request {
-    val payloadObj = JSONObject().apply {
-        if (!eventType.isNullOrBlank()) {
-            put("event_type", eventType.trim())
-        }
-    }
-    val requestBody = payloadObj.toString()
-        .toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
-
-    return Request.Builder()
-        .url(workerUrl)
-        .post(requestBody)
-        .header("Authorization", "Bearer $accessToken")
-        .header("apikey", publishableKey)
-        .header("Accept", "application/json")
-        .build()
-}
 
 /**
  * Production implementation of NotificationEventRepository communicating directly
@@ -269,20 +230,8 @@ class SupabaseNotificationEventRepository(
             )
 
         val workerUrl = SupabaseClientProvider.getEdgeFunctionUrl("studentmanager-notification-worker")
-        if (workerUrl.isBlank() || workerUrl.contains("placeholder", ignoreCase = true)) {
+        if (workerUrl.isBlank() || workerUrl.contains("placeholder")) {
             return@withContext NotificationWorkerResult.Skipped("بيئة اختبار أو رابط غير مهيأ")
-        }
-
-        val publishableKey = BuildConfig.SUPABASE_PUBLISHABLE_KEY.trim()
-        if (
-            publishableKey.isBlank() ||
-            publishableKey.contains("placeholder", ignoreCase = true) ||
-            publishableKey.startsWith("sb_secret_", ignoreCase = true)
-        ) {
-            return@withContext NotificationWorkerResult.Error(
-                IllegalStateException("Supabase publishable key is missing or invalid"),
-                "إعدادات الاتصال بخادم Supabase غير مكتملة؛ تعذر تشغيل معالج الإشعارات."
-            )
         }
 
         val token = try {
@@ -304,14 +253,18 @@ class SupabaseNotificationEventRepository(
         }
 
         try {
-            val request = buildNotificationWorkerRequest(
-                workerUrl = workerUrl,
-                accessToken = token,
-                publishableKey = publishableKey,
-                eventType = eventType
-            )
+            val payloadObj = JSONObject().apply {
+                if (!eventType.isNullOrBlank()) {
+                    put("event_type", eventType.trim())
+                }
+            }
+            val requestBody = payloadObj.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+            val requestBuilder = Request.Builder()
+                .url(workerUrl)
+                .post(requestBody)
+                .header("Authorization", "Bearer $token")
 
-            workerHttpClient.newCall(request).execute().use { response ->
+            workerHttpClient.newCall(requestBuilder.build()).execute().use { response ->
                 val bodyStr = response.body?.string() ?: ""
                 if (!isStillAuthorized(teacherId)) {
                     return@withContext NotificationWorkerResult.Error(
@@ -385,30 +338,23 @@ class SupabaseNotificationEventRepository(
                         )
                     }
                 } else {
-                    val requestId = response.header("sb-request-id")
-                        ?: response.header("x-request-id")
-                        ?: response.header("cf-ray")
-                    val sbErrorCode = response.header("sb-error-code")
-                    val safeBody = sanitizeNotificationWorkerErrorBody(bodyStr)
-                    val endpoint = response.request.url.let { url ->
-                        "${url.scheme}://${url.host}${url.encodedPath}"
+                    val statusCode = response.code
+                    val requestId = response.header("x-request-id") ?: "none"
+                    val cfRay = response.header("cf-ray") ?: "none"
+                    val sbErrorCode = response.header("sb-error-code") ?: "none"
+                    val sanitizedBody = bodyStr.take(500)
+                    val projectRef = try {
+                        workerUrl.substringAfter("https://").substringBefore(".supabase.co")
+                    } catch (_: Exception) {
+                        "unknown"
                     }
-                    val diagnostic = buildString {
-                        append("HTTP ${response.code}; endpoint=$endpoint")
-                        if (!sbErrorCode.isNullOrBlank()) append("; sb-error-code=$sbErrorCode")
-                        if (!requestId.isNullOrBlank()) append("; request-id=$requestId")
-                        if (safeBody.isNotBlank()) append("; response-body=$safeBody")
-                    }
-                    Log.e("SupabaseNotifRepo", "Notification worker request failed: $diagnostic")
-
-                    val requestSuffix = if (!requestId.isNullOrBlank()) {
-                        " (Request ID: $requestId)"
-                    } else {
-                        ""
-                    }
+                    Log.e(
+                        "SupabaseNotifRepo",
+                        "Notification worker failed: status=$statusCode, url=$workerUrl, projectRef=$projectRef, requestId=$requestId, cfRay=$cfRay, sbErrorCode=$sbErrorCode, body=$sanitizedBody"
+                    )
                     NotificationWorkerResult.Error(
-                        IOException(diagnostic),
-                        "فشل تشغيل معالج الإشعارات (رمز الخطأ: ${response.code})$requestSuffix"
+                        IOException("HTTP $statusCode: $bodyStr"),
+                        "فشل تشغيل معالج الإشعارات (رمز الخطأ: $statusCode)"
                     )
                 }
             }

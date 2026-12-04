@@ -586,34 +586,64 @@ fun AddEditGroupDialog(
     uiState: GroupsUiState,
     viewModel: GroupsViewModel
 ) {
-    AlertDialog(
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
         onDismissRequest = { if (!uiState.isSaving) viewModel.closeDialog() },
-        title = {
-            Text(
-                text = if (uiState.editingGroup == null) "إضافة مجموعة جديدة" else "تعديل بيانات المجموعة",
-                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                textAlign = TextAlign.Right,
-                modifier = Modifier.fillMaxWidth()
-            )
-        },
-        text = {
-            LazyColumn(
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+        scrimColor = Color.Black.copy(alpha = 0.6f),
+        dragHandle = { BottomSheetDefaults.DragHandle() },
+        modifier = Modifier.testTag("add_edit_group_bottom_sheet")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = Dimens.Spacing20)
+                .padding(bottom = Dimens.Spacing24)
+        ) {
+            // Header
+            Row(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(
+                    text = if (uiState.editingGroup == null) "إضافة مجموعة دراسية جديدة" else "تعديل بيانات المجموعة",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                IconButton(onClick = { if (!uiState.isSaving) viewModel.closeDialog() }) {
+                    Icon(imageVector = Icons.Default.Close, contentDescription = "إغلاق", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Scrollable Form Sections
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false),
+                verticalArrangement = Arrangement.spacedBy(Dimens.Spacing16)
+            ) {
+                // Form Error Banner
                 if (uiState.formError != null) {
                     item {
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
+                            shape = RoundedCornerShape(12.dp),
                             color = DangerRedLight,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(8.dp),
+                                modifier = Modifier.padding(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = DangerRed, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = DangerRed, modifier = Modifier.size(20.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Text(
                                     text = uiState.formError,
                                     color = DangerRed,
@@ -624,88 +654,107 @@ fun AddEditGroupDialog(
                     }
                 }
 
-                // Group Name
+                // ==========================================
+                // القسم الأول: بيانات المجموعة
+                // ==========================================
                 item {
-                    OutlinedTextField(
-                        value = uiState.formName,
-                        onValueChange = viewModel::onFormNameChange,
-                        label = { Text("اسم المجموعة (مثال: السبت 1-2)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("group_name_field")
-                    )
-                }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "1. بيانات المجموعة",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = PrimaryIndigo
+                        )
 
-                // Grade Select
-                item {
-                    var isExpanded by remember { mutableStateOf(false) }
-                    Box(modifier = Modifier.fillMaxWidth()) {
                         OutlinedTextField(
-                            value = uiState.grades.find { it.id == uiState.formGradeId }?.name ?: "اختر الصف الدراسي",
-                            onValueChange = {},
-                            label = { Text("الصف الدراسي") },
-                            readOnly = true,
-                            trailingIcon = {
-                                IconButton(onClick = { isExpanded = true }) {
-                                    Icon(imageVector = Icons.Default.ArrowDropDown, contentDescription = null)
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth().testTag("group_grade_select")
+                            value = uiState.formName,
+                            onValueChange = viewModel::onFormNameChange,
+                            label = { Text("اسم المجموعة") },
+                            placeholder = { Text("مثال: الصف الأول – السبت") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("group_name_field")
                         )
-                        // Transparent clickable overlay so tapping anywhere on the field opens the dropdown
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .clickable { isExpanded = true }
-                        )
-                        DropdownMenu(
-                            expanded = isExpanded,
-                            onDismissRequest = { isExpanded = false }
-                        ) {
-                            if (uiState.grades.isEmpty()) {
-                                DropdownMenuItem(
-                                    text = { Text("جاري تحميل الصفوف...") },
-                                    onClick = { isExpanded = false },
-                                    enabled = false
-                                )
-                            } else {
-                                uiState.grades.forEach { grade ->
+
+                        // Grade Select Dropdown
+                        var isGradeExpanded by remember { mutableStateOf(false) }
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            OutlinedTextField(
+                                value = uiState.grades.find { it.id == uiState.formGradeId }?.name ?: "اختر الصف الدراسي",
+                                onValueChange = {},
+                                label = { Text("الصف الدراسي") },
+                                readOnly = true,
+                                shape = RoundedCornerShape(12.dp),
+                                trailingIcon = {
+                                    IconButton(onClick = { isGradeExpanded = true }) {
+                                        Icon(imageVector = Icons.Default.ArrowDropDown, contentDescription = null)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("group_grade_select")
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .clickable { isGradeExpanded = true }
+                            )
+                            DropdownMenu(
+                                expanded = isGradeExpanded,
+                                onDismissRequest = { isGradeExpanded = false }
+                            ) {
+                                if (uiState.grades.isEmpty()) {
                                     DropdownMenuItem(
-                                        text = { Text(grade.name) },
-                                        onClick = {
-                                            viewModel.onFormGradeChange(grade.id)
-                                            isExpanded = false
-                                        }
+                                        text = { Text("جاري تحميل الصفوف...") },
+                                        onClick = { isGradeExpanded = false },
+                                        enabled = false
                                     )
+                                } else {
+                                    uiState.grades.forEach { grade ->
+                                        DropdownMenuItem(
+                                            text = { Text(grade.name) },
+                                            onClick = {
+                                                viewModel.onFormGradeChange(grade.id)
+                                                isGradeExpanded = false
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // Days selection
+                // ==========================================
+                // القسم الثاني: المواعيد الأسبوعية
+                // ==========================================
                 item {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
-                            text = "أيام الحضور الأسبوعية",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                            modifier = Modifier.padding(bottom = 6.dp)
+                            text = "2. المواعيد الأسبوعية",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = PrimaryIndigo
                         )
+
+                        Text(
+                            text = "اختر يومًا واحدًا أو عدة أيام لانعقاد المجموعة:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
                         val weekdays = GroupDayMapper.ARABIC_WEEKDAYS
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             weekdays.forEach { day ->
                                 val isSelected = uiState.formDays.any { selected ->
                                     GroupDayMapper.toArabicDisplayOrNull(selected) == day || selected == day
                                 }
                                 Surface(
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = RoundedCornerShape(10.dp),
                                     color = if (isSelected) PrimaryIndigo else MaterialTheme.colorScheme.surfaceVariant,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .clickable { viewModel.onFormDayToggle(day) }
                                         .testTag("day_toggle_$day")
                                 ) {
@@ -715,117 +764,148 @@ fun AddEditGroupDialog(
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                         maxLines = 1,
                                         softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                     )
                                 }
                             }
                         }
-                    }
-                }
 
-                // Start/End Time
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
-                    ) {
-                        OutlinedTextField(
-                            value = uiState.formStartTime,
-                            onValueChange = viewModel::onFormStartTimeChange,
-                            label = { Text("وقت البدء (مثال: 13:00)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("start_time_field")
-                        )
-                        OutlinedTextField(
-                            value = uiState.formEndTime,
-                            onValueChange = viewModel::onFormEndTimeChange,
-                            label = { Text("وقت الانتهاء (مثال: 14:00)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("end_time_field")
-                        )
-                    }
-                }
+                        Spacer(modifier = Modifier.height(4.dp))
 
-                // Capacity
-                item {
-                    OutlinedTextField(
-                        value = uiState.formCapacity,
-                        onValueChange = viewModel::onFormCapacityChange,
-                        label = { Text("السعة القصوى للطلاب (اختياري)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("capacity_field")
-                    )
-                }
-
-                // Location
-                item {
-                    OutlinedTextField(
-                        value = uiState.formLocation,
-                        onValueChange = viewModel::onFormLocationChange,
-                        label = { Text("المكان / القاعة (اختياري)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("location_field")
-                    )
-                }
-
-                // Active toggle switch
-                item {
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
                         ) {
-                            Column {
-                                Text("حالة المجموعة", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
-                                Text(
-                                    text = if (uiState.formActive) "المجموعة مفعلة وتظهر في الحضور" else "المجموعة معطلة",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Switch(
-                                checked = uiState.formActive,
-                                onCheckedChange = viewModel::onFormActiveChange,
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = EmeraldGreen,
-                                    uncheckedThumbColor = Color.White,
-                                    uncheckedTrackColor = DangerRed
-                                ),
-                                modifier = Modifier.testTag("form_active_switch")
+                            OutlinedTextField(
+                                value = uiState.formStartTime,
+                                onValueChange = viewModel::onFormStartTimeChange,
+                                label = { Text("وقت البدء") },
+                                placeholder = { Text("13:00") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).testTag("start_time_field")
+                            )
+                            OutlinedTextField(
+                                value = uiState.formEndTime,
+                                onValueChange = viewModel::onFormEndTimeChange,
+                                label = { Text("وقت الانتهاء") },
+                                placeholder = { Text("14:00") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).testTag("end_time_field")
                             )
                         }
                     }
                 }
+
+                // ==========================================
+                // القسم الثالث: السعة والمكان
+                // ==========================================
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "3. السعة والمكان",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = PrimaryIndigo
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
+                        ) {
+                            OutlinedTextField(
+                                value = uiState.formCapacity,
+                                onValueChange = viewModel::onFormCapacityChange,
+                                label = { Text("السعة القصوى (اختياري)") },
+                                placeholder = { Text("20") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).testTag("capacity_field")
+                            )
+                            OutlinedTextField(
+                                value = uiState.formLocation,
+                                onValueChange = viewModel::onFormLocationChange,
+                                label = { Text("المكان / القاعة (اختياري)") },
+                                placeholder = { Text("قاعة أ") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).testTag("location_field")
+                            )
+                        }
+                    }
+                }
+
+                // ==========================================
+                // القسم الرابع: حالة المجموعة
+                // ==========================================
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "4. حالة المجموعة",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = PrimaryIndigo
+                        )
+
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("تفعيل المجموعة الدراسية", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = "المجموعة المفعّلة تظهر ضمن المجموعات المتاحة للحضور اليومي وجدول الحصص.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Switch(
+                                    checked = uiState.formActive,
+                                    onCheckedChange = viewModel::onFormActiveChange,
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = Color.White,
+                                        checkedTrackColor = EmeraldGreen,
+                                        uncheckedThumbColor = Color.White,
+                                        uncheckedTrackColor = DangerRed
+                                    ),
+                                    modifier = Modifier.testTag("form_active_switch")
+                                )
+                            }
+                        }
+                    }
+                }
             }
-        },
-        confirmButton = {
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Sticky Bottom Action Button
             Button(
                 onClick = { viewModel.saveGroup() },
                 enabled = !uiState.isSaving,
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
-                modifier = Modifier.testTag("save_group_submit")
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .testTag("save_group_submit")
             ) {
                 if (uiState.isSaving) {
-                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(16.dp))
+                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(24.dp))
                 } else {
-                    Text(if (uiState.editingGroup == null) "إنشاء المجموعة" else "حفظ التعديلات", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = if (uiState.editingGroup == null) "إنشاء المجموعة" else "حفظ التعديلات",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White
+                    )
                 }
             }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = { viewModel.closeDialog() },
-                enabled = !uiState.isSaving
-            ) {
-                Text("إلغاء")
-            }
         }
-    )
+    }
 }

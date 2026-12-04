@@ -14,9 +14,9 @@ jobs:
     name: Android unit tests, lint and Edge Function tests
     runs-on: ubuntu-latest
     env:
-      SUPABASE_URL: "${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co' }}"
+      SUPABASE_URL: "https://oknpfsvmopdsgsfbbdcs.supabase.co"
       SUPABASE_PUBLISHABLE_KEY: "${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_A2v_-bSRxq1K0KDKXUjnCw_BiivScUp' }}"
-      SUPABASE_EDGE_FUNCTION_URL: "${{ secrets.SUPABASE_EDGE_FUNCTION_URL || vars.SUPABASE_EDGE_FUNCTION_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1' }}"
+      SUPABASE_EDGE_FUNCTION_URL: "https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -90,9 +90,9 @@ jobs:
     if: needs.verify.result == 'success'
     runs-on: ubuntu-latest
     env:
-      SUPABASE_URL: "${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co' }}"
+      SUPABASE_URL: "https://oknpfsvmopdsgsfbbdcs.supabase.co"
       SUPABASE_PUBLISHABLE_KEY: "${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_A2v_-bSRxq1K0KDKXUjnCw_BiivScUp' }}"
-      SUPABASE_EDGE_FUNCTION_URL: "${{ secrets.SUPABASE_EDGE_FUNCTION_URL || vars.SUPABASE_EDGE_FUNCTION_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1' }}"
+      SUPABASE_EDGE_FUNCTION_URL: "https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1"
     steps:
       - name: Checkout
         uses: actions/checkout@v4

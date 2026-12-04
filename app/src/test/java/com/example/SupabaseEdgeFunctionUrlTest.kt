@@ -199,6 +199,51 @@ class SupabaseEdgeFunctionUrlTest {
     }
 
     @Test
+    fun testResolveEdgeFunctionUrlComprehensiveScenarios() {
+        val functionName = "studentmanager-notification-worker"
+
+        // 1. Valid project URL without /functions/v1
+        val res1 = SupabaseClientProvider.resolveEdgeFunctionUrl(
+            configuredUrl = "https://oknpfsvmopdsgsfbbdcs.supabase.co",
+            baseUrl = baseProjectUrl,
+            functionName = functionName
+        )
+        assertEquals("https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1/$functionName", res1)
+
+        // 2. Blank URL falls back to baseUrl + /functions/v1
+        val res2 = SupabaseClientProvider.resolveEdgeFunctionUrl(
+            configuredUrl = "",
+            baseUrl = baseProjectUrl,
+            functionName = functionName
+        )
+        assertEquals("https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1/$functionName", res2)
+
+        // 3. URL containing /functions/v1 already
+        val res3 = SupabaseClientProvider.resolveEdgeFunctionUrl(
+            configuredUrl = "https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1",
+            baseUrl = baseProjectUrl,
+            functionName = functionName
+        )
+        assertEquals("https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1/$functionName", res3)
+
+        // 4. URL containing function name already
+        val res4 = SupabaseClientProvider.resolveEdgeFunctionUrl(
+            configuredUrl = "https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1/$functionName",
+            baseUrl = baseProjectUrl,
+            functionName = functionName
+        )
+        assertEquals("https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1/$functionName", res4)
+
+        // 5. URL with different project ref
+        val res5 = SupabaseClientProvider.resolveEdgeFunctionUrl(
+            configuredUrl = "https://otherprojectref.supabase.co/functions/v1",
+            baseUrl = "https://otherprojectref.supabase.co",
+            functionName = functionName
+        )
+        assertEquals("https://otherprojectref.supabase.co/functions/v1/$functionName", res5)
+    }
+
+    @Test
     fun testResolveBaseUrlExposesPlaceholderWhenUnconfiguredInsteadOfMaskingMissingEnv() {
         assertEquals("https://placeholder.supabase.co", SupabaseClientProvider.resolveBaseUrl(""))
         assertEquals(

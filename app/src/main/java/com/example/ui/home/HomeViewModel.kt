@@ -107,7 +107,7 @@ class HomeViewModel(
         val dateFormat = SimpleDateFormat("EEEE، d MMMM yyyy", Locale.forLanguageTag("ar"))
         val todayStr = dateFormat.format(Date())
 
-        val calendar = Calendar.getInstance()
+        val calendar = Calendar.getInstance(java.util.TimeZone.getTimeZone("Africa/Cairo"))
         val currentYear = calendar.get(Calendar.YEAR)
         val currentMonth = calendar.get(Calendar.MONTH) + 1
 
@@ -266,7 +266,7 @@ class HomeViewModel(
 
                 val followUp = calculateFollowUpStudents(students, attendance, recitations, exams, homework)
 
-                val todayCalendarDay = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+                val todayCalendarDay = Calendar.getInstance(java.util.TimeZone.getTimeZone("Africa/Cairo")).get(Calendar.DAY_OF_WEEK)
                 val dayOfWeekArabic = GroupDayMapper.arabicForCalendarDay(todayCalendarDay)
 
                 val groupsToday = groups.filter { g ->
