@@ -5,6 +5,7 @@ import com.example.core.model.SubscriptionPlan
 import com.example.core.model.Teacher
 import com.example.core.model.TeacherSubscription
 import com.example.core.model.TeacherSubscriptionRequest
+import com.example.data.repository.ReceiptWhatsAppSendParams
 import com.example.data.repository.SubmitSubscriptionResult
 import com.example.data.repository.SubscriptionRepository
 import com.example.data.repository.SupabaseSubscriptionRepository
@@ -157,6 +158,7 @@ class SubscriptionPlansTest {
         var lastSubmittedTransferRef: String? = "__UNSET__"
         var lastSubmittedReceiptPath: String? = null
         var lastSubmittedIdempotencyKey: String? = null
+        var lastSubmittedReceiptParams: ReceiptWhatsAppSendParams? = null
 
         override suspend fun getPlans(): List<SubscriptionPlan> {
             if (shouldThrowOnLoad) throw RuntimeException("Network error")
@@ -184,6 +186,21 @@ class SubscriptionPlansTest {
         override suspend fun deleteReceipt(receiptPath: String): Result<Unit> {
             deletedReceiptPaths.add(receiptPath)
             return Result.success(Unit)
+        }
+
+        override suspend fun submitSubscriptionRequestWithReceipt(
+            params: ReceiptWhatsAppSendParams
+        ): Result<SubmitSubscriptionResult> {
+            submitCallCount.incrementAndGet()
+            if (submitDelayMs > 0L) delay(submitDelayMs)
+            lastSubmittedPlanId = params.planId
+            lastSubmittedBillingPeriod = params.billingPeriod
+            lastSubmittedPaymentMethod = "vodafone_cash"
+            lastSubmittedPayerPhone = params.payerPhone
+            lastSubmittedTransferRef = params.transferReference
+            lastSubmittedIdempotencyKey = params.idempotencyKey
+            lastSubmittedReceiptParams = params
+            return submitResult
         }
 
         override suspend fun submitSubscriptionRequest(
@@ -297,7 +314,7 @@ class SubscriptionPlansTest {
     }
 
     @Test
-    fun `pdf receipt upload succeeds and passes pdf storage path to RPC`() = runTest {
+    fun `pdf receipt is locally validated then submitted with request`() = runTest {
         val repo = FakeSubscriptionRepository(plans = listOf(freePlan, teacherPlan, proPlan))
         val vm = SubscriptionPlansViewModel(repo, FakeTeacherRepository(), ioDispatcher = testDispatcher)
         advanceUntilIdle()
@@ -310,13 +327,16 @@ class SubscriptionPlansTest {
         advanceUntilIdle()
 
         assertEquals(ReceiptFileProcessor.MIME_PDF, repo.lastUploadedMimeType)
-        val expectedPath = "teacher-1/${pdfReceipt.storageFileName}"
-        assertTrue(expectedPath.endsWith(".pdf"))
+        assertEquals("whatsapp://prepared", (vm.uiState.value.receiptUploadState as ReceiptUploadState.Uploaded).storagePath)
 
         vm.submitRequest()
         advanceUntilIdle()
 
-        assertEquals(expectedPath, repo.lastSubmittedReceiptPath)
+        assertEquals(1, repo.submitCallCount.get())
+        assertEquals(pdfReceipt.bytes.toList(), repo.lastSubmittedReceiptParams?.bytes?.toList())
+        assertEquals(ReceiptFileProcessor.MIME_PDF, repo.lastSubmittedReceiptParams?.mimeType)
+        assertEquals(proPlan.id, repo.lastSubmittedReceiptParams?.planId)
+        assertEquals("01099887766", repo.lastSubmittedReceiptParams?.payerPhone)
         assertNull(repo.lastSubmittedTransferRef)
         assertNotNull(vm.uiState.value.submittedConfirmation)
     }
@@ -420,7 +440,11 @@ class SubscriptionPlansTest {
         assertEquals("annual", repo.lastSubmittedBillingPeriod)
         assertEquals("01099887766", repo.lastSubmittedPayerPhone)
         assertEquals("TXN-555", repo.lastSubmittedTransferRef)
-        assertEquals("teacher-1/${receipt.storageFileName}", repo.lastSubmittedReceiptPath)
+        assertEquals(receipt.bytes.toList(), repo.lastSubmittedReceiptParams?.bytes?.toList())
+        assertEquals(ReceiptFileProcessor.MIME_JPEG, repo.lastSubmittedReceiptParams?.mimeType)
+        assertEquals(proPlan.id, repo.lastSubmittedReceiptParams?.planId)
+        assertEquals("TXN-555", repo.lastSubmittedReceiptParams?.transferReference)
+        assertEquals(repo.lastSubmittedIdempotencyKey, repo.lastSubmittedReceiptParams?.idempotencyKey)
         assertEquals("TXN-555", vm.uiState.value.submittedConfirmation?.transferReference)
     }
 
@@ -442,7 +466,9 @@ class SubscriptionPlansTest {
 
         assertEquals(1, repo.submitCallCount.get())
         assertNull(repo.lastSubmittedTransferRef)
-        assertEquals("teacher-1/${receipt.storageFileName}", repo.lastSubmittedReceiptPath)
+        assertEquals(receipt.bytes.toList(), repo.lastSubmittedReceiptParams?.bytes?.toList())
+        assertEquals(teacherPlan.id, repo.lastSubmittedReceiptParams?.planId)
+        assertEquals("01012345678", repo.lastSubmittedReceiptParams?.payerPhone)
         val confirmation = vm.uiState.value.submittedConfirmation
         assertNotNull(confirmation)
         assertNull(confirmation?.transferReference)
