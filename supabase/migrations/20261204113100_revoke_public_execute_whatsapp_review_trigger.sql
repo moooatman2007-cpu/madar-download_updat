@@ -1,5 +1,10 @@
--- Direct invocation of this SECURITY DEFINER trigger guard is not a public API.
--- Existing triggers continue to invoke the function; EXECUTE is required when creating a trigger,
--- not for each row-level invocation after the trigger has been installed.
-REVOKE EXECUTE ON FUNCTION public.guard_whatsapp_subscription_review()
-FROM PUBLIC, anon, authenticated;
+-- This function is provisioned by the direct WhatsApp receipt reconciliation migration.
+-- On databases where that migration has not run yet, safely defer the revoke.
+DO $$
+BEGIN
+  IF to_regprocedure('public.guard_whatsapp_subscription_review()') IS NOT NULL THEN
+    REVOKE EXECUTE ON FUNCTION public.guard_whatsapp_subscription_review()
+      FROM PUBLIC, anon, authenticated;
+  END IF;
+END;
+$$;
