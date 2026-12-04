@@ -31,6 +31,7 @@ import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -41,6 +42,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -194,6 +196,8 @@ data class StartLessonUiState(
     val lateStudentIds: Set<String> = emptySet(),
     val excusedStudentIds: Set<String> = emptySet(),
     val attendanceStatusMap: Map<String, AttendanceStatus> = emptyMap(),
+    val previousLessonAbsentStudentIds: Set<String> = emptySet(),
+    val isLoadingPreviousLessonAttendance: Boolean = false,
     val isLoadingAttendance: Boolean = false,
     val statusChangeMessage: String? = null,
     val currentDate: String = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd")),
@@ -253,6 +257,10 @@ class StartLessonViewModel(
 
     private var allStudentsList: List<Student> = emptyList()
     private var studentCodeMap: Map<String, Student> = emptyMap()
+    private var previousGroupHistoryJob: Job? = null
+    private var pendingScanDrainJob: Job? = null
+    private val pendingScanCodes = linkedMapOf<String, String?>()
+    private val pendingManualToggleStudentIds = mutableSetOf<String>()
 
     init {
         observeDataFlows()
@@ -459,6 +467,8 @@ class StartLessonViewModel(
                 lateStudentIds = if (isSameGroup) it.lateStudentIds else emptySet(),
                 excusedStudentIds = if (isSameGroup) it.excusedStudentIds else emptySet(),
                 attendanceStatusMap = if (isSameGroup) it.attendanceStatusMap else emptyMap(),
+                previousLessonAbsentStudentIds = if (isSameGroup) it.previousLessonAbsentStudentIds else emptySet(),
+                isLoadingPreviousLessonAttendance = if (isSameGroup) it.isLoadingPreviousLessonAttendance else false,
                 recentScannedStudents = if (isSameGroup) it.recentScannedStudents else emptyList(),
                 attendanceSaved = if (isSameGroup) it.attendanceSaved else false,
                 savedAbsenceItems = if (isSameGroup) it.savedAbsenceItems else emptyList(),
@@ -474,6 +484,7 @@ class StartLessonViewModel(
         }
         if (!isSameGroup) {
             loadExistingAttendanceForGroup(groupId)
+            loadPreviousGroupAttendance(groupId)
         }
     }
 
@@ -498,6 +509,9 @@ class StartLessonViewModel(
             students.associate { it.studentId to StudentExamInput() }
         }
 
+        previousGroupHistoryJob?.cancel()
+        pendingScanCodes.clear()
+        pendingManualToggleStudentIds.clear()
         _uiState.update {
             it.copy(
                 selectedGroupId = null,
@@ -513,6 +527,8 @@ class StartLessonViewModel(
                 lateStudentIds = if (isSameGrade) it.lateStudentIds else emptySet(),
                 excusedStudentIds = if (isSameGrade) it.excusedStudentIds else emptySet(),
                 attendanceStatusMap = if (isSameGrade) it.attendanceStatusMap else emptyMap(),
+                previousLessonAbsentStudentIds = emptySet(),
+                isLoadingPreviousLessonAttendance = false,
                 recentScannedStudents = if (isSameGrade) it.recentScannedStudents else emptyList(),
                 attendanceSaved = if (isSameGrade) it.attendanceSaved else false,
                 savedAbsenceItems = if (isSameGrade) it.savedAbsenceItems else emptyList(),
@@ -529,6 +545,94 @@ class StartLessonViewModel(
         if (!isSameGrade) {
             loadExistingAttendanceForGrade(gradeId)
         }
+    }
+
+    private fun loadPreviousGroupAttendance(groupId: String) {
+        val targetDate = _uiState.value.currentDate
+        previousGroupHistoryJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isLoadingPreviousLessonAttendance = true,
+                previousLessonAbsentStudentIds = emptySet()
+            )
+        }
+
+        previousGroupHistoryJob = viewModelScope.launch {
+            try {
+                val refreshed = attendanceRepository.refreshAllAttendanceForTeacher()
+                val cached = runCatching {
+                    attendanceRepository.getAllAttendanceForTeacher().first()
+                }.getOrDefault(emptyList())
+                val history = refreshed.getOrNull()?.takeIf { it.isNotEmpty() } ?: cached
+
+                val previousGroupRecords = history.filter {
+                    it.groupId == groupId && it.date < targetDate
+                }
+                val lastLessonDate = previousGroupRecords.maxOfOrNull { it.date }
+                val absentIds = if (lastLessonDate == null) {
+                    emptySet()
+                } else {
+                    previousGroupRecords
+                        .filter { it.date == lastLessonDate && it.status == AttendanceStatus.ABSENT }
+                        .mapTo(HashSet()) { it.studentId }
+                }
+
+                _uiState.update { state ->
+                    if (state.selectedGroupId == groupId && state.currentDate == targetDate) {
+                        state.copy(
+                            previousLessonAbsentStudentIds = absentIds,
+                            isLoadingPreviousLessonAttendance = false
+                        )
+                    } else {
+                        state
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _uiState.update { state ->
+                    if (state.selectedGroupId == groupId && state.currentDate == targetDate) {
+                        state.copy(
+                            previousLessonAbsentStudentIds = emptySet(),
+                            isLoadingPreviousLessonAttendance = false
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
+    private fun queueBarcodeUntilPreviousHistoryLoads(code: String, groupId: String?) {
+        pendingScanCodes[code.lowercase()] = groupId
+        if (pendingScanDrainJob?.isActive == true) return
+
+        pendingScanDrainJob = viewModelScope.launch {
+            uiState.first { !it.isLoadingPreviousLessonAttendance }
+            val activeGroupId = _uiState.value.selectedGroupId
+            val readyCodes = pendingScanCodes
+                .filterValues { it == activeGroupId }
+                .keys
+                .toList()
+            pendingScanCodes.clear()
+            readyCodes.forEach { queuedCode ->
+                processScannedBarcode(queuedCode)
+            }
+        }
+    }
+
+    private fun presentFeedbackFor(student: Student): ScanFeedback {
+        val wasAbsentLastLesson = _uiState.value.previousLessonAbsentStudentIds.contains(student.studentId)
+        return ScanFeedback(
+            student = student,
+            type = if (wasAbsentLastLesson) {
+                ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE
+            } else {
+                ScanResultType.SUCCESS_PRESENT
+            },
+            rawCode = student.studentCode
+        )
     }
 
     fun loadExistingAttendanceForGroup(groupId: String) {
@@ -644,57 +748,102 @@ class StartLessonViewModel(
     }
 
     fun toggleStudentPresent(studentId: String) {
-        val student = allStudentsList.find { it.studentId == studentId }
-        val studentName = student?.fullName ?: "الطالب"
-        _uiState.update { state ->
-            val set = state.presentStudentIds.toMutableSet()
-            val absentSet = state.absentStudentIds.toMutableSet()
-            val statusMap = state.attendanceStatusMap.toMutableMap()
-            val msg: String
-
-            if (set.contains(studentId)) {
-                set.remove(studentId)
-                absentSet.add(studentId)
-                statusMap[studentId] = AttendanceStatus.ABSENT
-                msg = "تم تسجيل $studentName غائبًا"
-            } else {
-                set.add(studentId)
-                absentSet.remove(studentId)
-                statusMap[studentId] = AttendanceStatus.PRESENT
-                msg = "تم تسجيل حضور $studentName ✓"
+        val state = _uiState.value
+        if (state.selectedGroupId != null && state.isLoadingPreviousLessonAttendance) {
+            if (pendingManualToggleStudentIds.add(studentId)) {
+                viewModelScope.launch {
+                    uiState.first { !it.isLoadingPreviousLessonAttendance }
+                    pendingManualToggleStudentIds.remove(studentId)
+                    toggleStudentPresent(studentId)
+                }
             }
-            state.copy(
-                presentStudentIds = set,
+            return
+        }
+
+        val student = allStudentsList.find { it.studentId == studentId }
+            ?: state.studentsInGroup.find { it.studentId == studentId }
+            ?: return
+        if (state.selectedGroupId != null && student.groupId != state.selectedGroupId) {
+            _uiState.update {
+                it.copy(errorMessage = "${student.fullName} ليس ضمن المجموعة المحددة.")
+            }
+            _uiState.update {
+                it.copy(scanFeedback = ScanFeedback(student, ScanResultType.WRONG_GROUP, student.studentCode))
+            }
+            return
+        }
+
+        val wasPresent = state.presentStudentIds.contains(studentId)
+        val presentSet = state.presentStudentIds.toMutableSet()
+        val absentSet = state.absentStudentIds.toMutableSet()
+        val statusMap = state.attendanceStatusMap.toMutableMap()
+        val message = if (wasPresent) {
+            presentSet.remove(studentId)
+            absentSet.add(studentId)
+            statusMap[studentId] = AttendanceStatus.ABSENT
+            "تم تسجيل ${student.fullName} غائبًا"
+        } else {
+            presentSet.add(studentId)
+            absentSet.remove(studentId)
+            statusMap[studentId] = AttendanceStatus.PRESENT
+            "تم تسجيل حضور ${student.fullName} ✓"
+        }
+
+        _uiState.update { current ->
+            current.copy(
+                presentStudentIds = presentSet,
                 absentStudentIds = absentSet,
                 attendanceStatusMap = statusMap,
                 attendanceSaved = false,
                 savedAbsenceItems = emptyList(),
                 partialSaveReport = null,
-                statusChangeMessage = msg
+                statusChangeMessage = message,
+                scanFeedback = if (wasPresent) {
+                    ScanFeedback(student, ScanResultType.MARKED_ABSENT, student.studentCode)
+                } else {
+                    presentFeedbackFor(student)
+                }
             )
         }
     }
 
     fun changeAbsentToPresent(studentId: String) {
-        val student = allStudentsList.find { it.studentId == studentId }
-        val studentName = student?.fullName ?: "الطالب"
-        _uiState.update { state ->
-            val updatedPresent = state.presentStudentIds + studentId
-            val updatedAbsent = state.absentStudentIds - studentId
-            val updatedStatusMap = state.attendanceStatusMap + (studentId to AttendanceStatus.PRESENT)
-            val updatedRecent = if (student != null) {
-                (listOf(student) + state.recentScannedStudents.filter { it.studentId != studentId }).take(5)
-            } else state.recentScannedStudents
+        val state = _uiState.value
+        if (state.selectedGroupId != null && state.isLoadingPreviousLessonAttendance) {
+            if (pendingManualToggleStudentIds.add(studentId)) {
+                viewModelScope.launch {
+                    uiState.first { !it.isLoadingPreviousLessonAttendance }
+                    pendingManualToggleStudentIds.remove(studentId)
+                    changeAbsentToPresent(studentId)
+                }
+            }
+            return
+        }
 
-            state.copy(
-                presentStudentIds = updatedPresent,
-                absentStudentIds = updatedAbsent,
-                attendanceStatusMap = updatedStatusMap,
-                recentScannedStudents = updatedRecent,
+        val student = allStudentsList.find { it.studentId == studentId }
+            ?: state.studentsInGroup.find { it.studentId == studentId }
+        if (student != null && state.selectedGroupId != null && student.groupId != state.selectedGroupId) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "${student.fullName} ليس ضمن المجموعة المحددة.",
+                    scanFeedback = ScanFeedback(student, ScanResultType.WRONG_GROUP, student.studentCode)
+                )
+            }
+            return
+        }
+        val studentName = student?.fullName ?: "الطالب"
+        _uiState.update { current ->
+            current.copy(
+                presentStudentIds = current.presentStudentIds + studentId,
+                absentStudentIds = current.absentStudentIds - studentId,
+                attendanceStatusMap = current.attendanceStatusMap + (studentId to AttendanceStatus.PRESENT),
+                recentScannedStudents = if (student != null) {
+                    (listOf(student) + current.recentScannedStudents.filter { it.studentId != studentId }).take(5)
+                } else current.recentScannedStudents,
                 attendanceSaved = false,
                 savedAbsenceItems = emptyList(),
                 partialSaveReport = null,
-                scanFeedback = if (student != null) ScanFeedback(student, ScanResultType.SUCCESS_PRESENT, student.studentCode) else null,
+                scanFeedback = student?.let { presentFeedbackFor(it) },
                 statusChangeMessage = "تم تعديل حالة $studentName من غائب إلى حاضر بنجاح ✓"
             )
         }
@@ -763,6 +912,10 @@ class StartLessonViewModel(
         val trimmed = code.trim()
         if (trimmed.isBlank()) return
         val state = _uiState.value
+        if (state.selectedGroupId != null && state.isLoadingPreviousLessonAttendance) {
+            queueBarcodeUntilPreviousHistoryLoads(trimmed, state.selectedGroupId)
+            return
+        }
         val student = studentCodeMap[trimmed.lowercase()]
 
         if (student == null) {
@@ -806,7 +959,7 @@ class StartLessonViewModel(
                 attendanceSaved = false,
                 savedAbsenceItems = emptyList(),
                 partialSaveReport = null,
-                scanFeedback = ScanFeedback(student, ScanResultType.SUCCESS_PRESENT, trimmed)
+                scanFeedback = presentFeedbackFor(student).copy(rawCode = trimmed)
             )
         }
     }
