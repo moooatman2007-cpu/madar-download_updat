@@ -19,7 +19,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -73,8 +78,34 @@ fun sanitizeNotificationWorkerErrorBody(rawBody: String, maxLength: Int = 500): 
     return sanitized
 }
 
+private val manualNotificationRpcJson = Json {
+    ignoreUnknownKeys = true
+}
+
+/**
+ * The RPC returns one JSON object, not a PostgREST row array.
+ * postgrest-kt 3.1.x decodeSingle() delegates to decodeList().first(),
+ * so it incorrectly expects the response body to begin with '['.
+ * Accept the documented object shape and a defensive one-item array shape.
+ */
+internal fun decodeManualNotificationRpcResult(rawJson: String): ManualNotificationResultDto {
+    if (rawJson.isBlank()) {
+        throw SerializationException("Manual notification RPC returned an empty response")
+    }
+
+    val root = manualNotificationRpcJson.parseToJsonElement(rawJson)
+    val payload = when (root) {
+        is JsonObject -> root
+        is JsonArray -> root.singleOrNull() as? JsonObject
+            ?: throw SerializationException("Manual notification RPC must return one JSON object")
+        else -> throw SerializationException("Manual notification RPC response must be a JSON object")
+    }
+
+    return manualNotificationRpcJson.decodeFromJsonElement<ManualNotificationResultDto>(payload)
+}
+
 internal fun mapManualNotificationDto(dto: ManualNotificationResultDto): ManualNotificationRequestResult {
-    val eventId = dto.eventId?.trim().orEmpty()
+    val eventId = dto.normalizedEventId
     val status = dto.status?.trim()
     if (!dto.ok) {
         val reason = dto.error?.takeIf { it.isNotBlank() }
@@ -90,6 +121,22 @@ internal fun mapManualNotificationDto(dto: ManualNotificationResultDto): ManualN
     if (dto.alreadySent) {
         return ManualNotificationRequestResult.AlreadySent(
             eventId = eventId,
+            status = status
+        )
+    }
+    if (!dto.hasValidEventId) {
+        val reason = "استجابة Supabase لا تحتوي على event_id صالح لطلب الإرسال"
+        return ManualNotificationRequestResult.Failed(
+            error = IllegalStateException(reason),
+            message = reason,
+            status = status
+        )
+    }
+    if (!status.equals("PENDING", ignoreCase = true)) {
+        val reason = "حالة طلب إشعار واتساب غير متوقعة: ${status ?: "غير محددة"}"
+        return ManualNotificationRequestResult.Failed(
+            error = IllegalStateException(reason),
+            message = reason,
             status = status
         )
     }
@@ -364,9 +411,9 @@ class SupabaseNotificationEventRepository(
                 put("p_source_id", cleanSourceId)
                 put("p_request_key", cleanRequestKey)
             }
-            val response = client.postgrest
+            val rpcResult = client.postgrest
                 .rpc("request_manual_whatsapp_notification", parameters = params)
-                .decodeSingle<ManualNotificationResultDto>()
+            val response = decodeManualNotificationRpcResult(rpcResult.data)
 
             if (!isStillAuthorized(teacherId)) {
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء إرسال طلب إشعار واتساب."))
