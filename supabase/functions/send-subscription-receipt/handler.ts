@@ -373,14 +373,9 @@ async function resolveManagerSession(
   const explicit = configuredManagerSession.trim();
 
   if (explicit) {
-    if (explicit.toLowerCase().startsWith("teacher_")) {
-      return {
-        sessionName: null,
-        statusCode: 500,
-        error: "إعداد جلسة الإدارة غير صالح: لا يمكن استخدام جلسة مدرس لإرسال إيصالات الاشتراك.",
-      };
-    }
-
+    // An explicitly configured session is authoritative. WAHA_SESSION may intentionally
+    // point to the admin receiving session even when the deployment's naming convention
+    // gives it a "teacher_" prefix.
     try {
       const res = await fetchWithTimeout(
         fetchImpl,
