@@ -243,6 +243,21 @@ class SupabaseEdgeFunctionUrlTest {
         assertEquals("https://otherprojectref.supabase.co/functions/v1/$functionName", res5)
     }
 
+
+    @Test
+    fun testConfiguredFunctionUrlWithoutFunctionsPrefixIsNormalized() {
+        val workerUrl = SupabaseClientProvider.resolveEdgeFunctionUrl(
+            configuredUrl = "$baseProjectUrl/waha-session",
+            baseUrl = baseProjectUrl,
+            functionName = "studentmanager-notification-worker"
+        )
+
+        assertEquals(
+            "$baseProjectUrl/functions/v1/studentmanager-notification-worker",
+            workerUrl
+        )
+    }
+
     @Test
     fun testResolveBaseUrlExposesPlaceholderWhenUnconfiguredInsteadOfMaskingMissingEnv() {
         assertEquals("https://placeholder.supabase.co", SupabaseClientProvider.resolveBaseUrl(""))
