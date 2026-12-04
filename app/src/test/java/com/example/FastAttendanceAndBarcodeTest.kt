@@ -774,7 +774,7 @@ class FastAttendanceAndBarcodeTest {
         val grades = gradeRepository.getGrades().first()
         val grade1 = grades[0]
         val grade2 = grades[1]
-        val today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE)
+        val today = LocalDate.now().toString()
 
         val student1 = Student(
             studentId = "filter_grade_1_student",
