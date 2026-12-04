@@ -197,7 +197,6 @@ describe("Send Subscription Receipt Edge Function Tests", () => {
       }),
     });
     let sendCount = 0;
-    const { } = {};
     const deps = {
       supabaseUrl: "https://example.supabase.co",
       supabaseAnonKey: "anon",
