@@ -882,7 +882,10 @@ class FastAttendanceAndBarcodeTest {
             gradeRepository = gradeRepository,
             attendanceRepository = attendanceRepository,
             paymentRepository = paymentRepository,
-            groupRepository = MockGroupRepository(initialGroups = listOf(selectedGroup))
+            groupRepository = MockGroupRepository(initialGroups = listOf(selectedGroup)),
+            teacherRepository = MockTeacherRepository(
+                initialTeacher = Teacher(id = "t1", email = "test@teacher.com", fullName = "مدرس تجريبي")
+            )
         )
         advanceUntilIdle()
 
