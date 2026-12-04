@@ -769,12 +769,10 @@ fun AddEditGroupDialog(
                                     GroupDayMapper.toArabicDisplayOrNull(selected) == day || selected == day
                                 }
                                 Surface(
+                                    onClick = { viewModel.onFormDayToggle(day) },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (isSelected) PrimaryIndigo else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { viewModel.onFormDayToggle(day) }
-                                        .testTag("day_toggle_$day")
+                                    modifier = Modifier.testTag("day_toggle_$day")
                                 ) {
                                     Text(
                                         text = day,
