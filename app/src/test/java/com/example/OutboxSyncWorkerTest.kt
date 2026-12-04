@@ -39,6 +39,7 @@ import com.example.data.repository.StudentRemoteDataSource
 import com.example.data.sync.OutboxRemoteDependencies
 import com.example.data.sync.OutboxSyncWorker
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -85,6 +86,7 @@ class OutboxSyncWorkerTest {
 
         assertEquals(1, db.outboxDao().claimOperation(op.id, "teacher_A"))
         assertEquals("SYNCING", db.outboxDao().getOperationById(op.id)?.status)
+        assertEquals(1, db.outboxDao().observePendingCount().first())
         // A second worker cannot claim the same row while it is in progress.
         assertEquals(0, db.outboxDao().claimOperation(op.id, "teacher_A"))
 
