@@ -64,6 +64,19 @@ jobs:
             supabase/functions/waha-session/waha-session.test.mjs \
             supabase/functions/subscription-review/subscription-review.test.mjs
 
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Type-check deployed Edge Function entrypoints
+        run: |
+          deno check \
+            supabase/functions/send-subscription-receipt/index.ts \
+            supabase/functions/waha-session/index.ts \
+            supabase/functions/subscription-review/index.ts \
+            supabase/functions/subscription-payment-notify/index.ts
+
       - name: Upload test and lint reports
         if: always()
         uses: actions/upload-artifact@v4
