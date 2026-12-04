@@ -62,7 +62,8 @@ jobs:
           node --test \
             supabase/functions/send-subscription-receipt/send-receipt.test.mjs \
             supabase/functions/waha-session/waha-session.test.mjs \
-            supabase/functions/subscription-review/subscription-review.test.mjs
+            supabase/functions/subscription-review/subscription-review.test.mjs \
+            supabase/functions/subscription-payment-notify/subscription-payment-notify.test.mjs
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2
