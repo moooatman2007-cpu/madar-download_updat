@@ -7,12 +7,14 @@ import com.example.core.model.EducationalStages
 import com.example.core.model.Grade
 import com.example.core.model.Group
 import com.example.core.model.Student
+import com.example.core.model.Teacher
 import com.example.data.repository.AttendanceRepository
 import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockGradeRepository
 import com.example.data.repository.MockGroupRepository
 import com.example.data.repository.MockPaymentRepository
 import com.example.data.repository.MockStudentRepository
+import com.example.data.repository.MockTeacherRepository
 import com.example.ui.attendance.FastAttendanceViewModel
 import com.example.ui.attendance.ScanResultType
 import kotlinx.coroutines.Dispatchers
@@ -801,7 +803,10 @@ class FastAttendanceAndBarcodeTest {
             gradeRepository = gradeRepository,
             attendanceRepository = attendanceRepository,
             paymentRepository = paymentRepository,
-            groupRepository = MockGroupRepository(initialGroups = listOf(selectedGroup))
+            groupRepository = MockGroupRepository(initialGroups = listOf(selectedGroup)),
+            teacherRepository = MockTeacherRepository(
+                initialTeacher = Teacher(id = "t1", email = "test@teacher.com")
+            )
         )
         advanceUntilIdle()
 
