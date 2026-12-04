@@ -455,7 +455,7 @@ class SubscriptionPlansViewModel(
                         displayName = receipt.displayName,
                         mimeType = receipt.mimeType,
                         sizeBytes = receipt.sizeBytes,
-                        errorMessage = uploadResult.exceptionOrNull()?.message ?: "فشل رفع إيصال الدفع.",
+                        errorMessage = uploadResult.exceptionOrNull()?.message ?: "فشل التحقق من ملف الإيصال.",
                         cacheFilePath = receipt.cacheFilePath,
                         selectedUriString = uriString,
                         previewBytes = previewBytes,
@@ -505,7 +505,7 @@ class SubscriptionPlansViewModel(
             }
             if (state.receiptUploadState is ReceiptUploadState.Uploading) {
                 _uiState.update {
-                    it.copy(submitErrorMessage = "يرجى الانتظار حتى يكتمل رفع إيصال الدفع.")
+                    it.copy(submitErrorMessage = "يرجى الانتظار حتى يكتمل التحقق من ملف الإيصال.")
                 }
                 return
             }
@@ -517,7 +517,7 @@ class SubscriptionPlansViewModel(
             }
             if (uploadedReceipt == null || uploadedReceipt.storagePath.isBlank()) {
                 _uiState.update {
-                    it.copy(submitErrorMessage = "يجب رفع إيصال الدفع بنجاح قبل إرسال طلب الاشتراك.")
+                    it.copy(submitErrorMessage = "يجب التحقق من ملف الإيصال قبل إرسال طلب الاشتراك.")
                 }
                 return
             }
@@ -537,8 +537,7 @@ class SubscriptionPlansViewModel(
         val billingPeriod = if (isFree) "monthly" else state.selectedBillingPeriod
         val normalizedPayerPhone = if (isFree) "" else PhoneUtil.normalizeDigits(state.payerPhone.trim())
         val normalizedTransferRef = if (isFree) null else state.transferReference.trim().ifBlank { null }
-        val receiptPath = if (isFree) "" else uploadedReceipt!!.storagePath
-
+        
         // Set isSubmitting synchronously before coroutine launch to block double-tap race conditions.
         _uiState.update { it.copy(isSubmitting = true, submitErrorMessage = null) }
 
