@@ -79,6 +79,26 @@ class OutboxSyncWorkerTest {
     }
 
     @Test
+    fun outboxClaimIsAtomicAndInterruptedClaimCanBeRecovered() = runBlocking {
+        val op = outbox("claim-test", "INSERT", "GRADE", "grade-1", 100L)
+        db.outboxDao().insertOperation(op)
+
+        assertEquals(1, db.outboxDao().claimOperation(op.id, "teacher_A"))
+        assertEquals("SYNCING", db.outboxDao().getOperationById(op.id)?.status)
+        // A second worker cannot claim the same row while it is in progress.
+        assertEquals(0, db.outboxDao().claimOperation(op.id, "teacher_A"))
+
+        assertEquals(1, db.outboxDao().recoverInterruptedOperationsForTeacher("teacher_A"))
+        assertEquals("PENDING", db.outboxDao().getOperationById(op.id)?.status)
+
+        // Recovery does not cross tenant boundaries.
+        val otherTeacher = op.copy(id = "other-teacher", teacherId = "teacher_B", status = "SYNCING")
+        db.outboxDao().insertOperation(otherTeacher)
+        assertEquals(0, db.outboxDao().recoverInterruptedOperationsForTeacher("teacher_A"))
+        assertEquals("SYNCING", db.outboxDao().getOperationById("other-teacher")?.status)
+    }
+
+    @Test
     fun dependencyPriorityOrdersParentsBeforeChildrenAndWritesBeforeDeletes() {
         val ops = listOf(
             outbox("d_grade", "DELETE", "GRADE", "g1", 1),
