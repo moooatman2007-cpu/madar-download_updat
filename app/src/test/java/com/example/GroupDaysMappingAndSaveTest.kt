@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performScrollTo
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
@@ -563,7 +564,7 @@ class GroupDaysMappingAndSaveTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("group_name_field").performTextReplacement("مجموعة واجهة")
-        composeTestRule.onNodeWithTag("day_toggle_الأربعاء").performClick()
+        composeTestRule.onNodeWithTag("day_toggle_الأربعاء").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         assertEquals(listOf("السبت", "الأربعاء"), vm.uiState.value.formDays)
