@@ -87,6 +87,7 @@ import com.example.ui.theme.Dimens
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.EmeraldGreenLight
+import com.example.ui.theme.WarmAmberLight
 import com.example.ui.theme.PrimaryIndigo
 import com.example.ui.theme.PrimaryIndigoLight
 import com.example.ui.theme.VioletPurple
@@ -531,6 +532,8 @@ fun StepAttendanceContent(uiState: StartLessonUiState, viewModel: StartLessonVie
                         colors = CardDefaults.cardColors(
                             containerColor = when (feedback.type) {
                                 ScanResultType.SUCCESS_PRESENT -> EmeraldGreenLight
+                                ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE -> WarmAmberLight
+                                ScanResultType.MARKED_ABSENT -> DangerRedLight
                                 ScanResultType.ALREADY_PRESENT -> Color(0xFFFFF8E1)
                                 ScanResultType.ALREADY_ABSENT -> DangerRedLight
                                 ScanResultType.NOT_FOUND -> DangerRedLight
@@ -550,10 +553,12 @@ fun StepAttendanceContent(uiState: StartLessonUiState, viewModel: StartLessonVie
                                 Text(
                                     text = when (feedback.type) {
                                         ScanResultType.SUCCESS_PRESENT -> "${feedback.student?.fullName} ✓ حاضر"
+                                        ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE -> "${feedback.student?.fullName} ✓ حاضر — كان غائبًا في آخر حصة"
+                                        ScanResultType.MARKED_ABSENT -> "${feedback.student?.fullName ?: "الطالب"} تم تسجيله غائبًا"
                                         ScanResultType.ALREADY_PRESENT -> "⚠️ تم تسجيل حضوره مسبقاً"
                                         ScanResultType.ALREADY_ABSENT -> "⚠️ ${feedback.student?.fullName ?: "الطالب"} مسجل غائب بالفعل"
                                         ScanResultType.NOT_FOUND -> "❌ طالب غير مسجل (${feedback.rawCode})"
-                                        ScanResultType.WRONG_GROUP -> "⚠️ الطالب ينتمي لمجموعة أخرى"
+                                        ScanResultType.WRONG_GROUP -> "⚠️ الطالب ليس ضمن هذه المجموعة"
                                     },
                                     fontWeight = FontWeight.Bold
                                 )
