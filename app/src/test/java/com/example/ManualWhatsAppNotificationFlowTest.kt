@@ -24,6 +24,7 @@ import com.example.data.repository.NotificationEventCreationResult
 import com.example.data.repository.NotificationEventRepository
 import com.example.data.repository.NotificationWorkerResult
 import com.example.data.repository.buildNotificationWorkerRequest
+import com.example.data.repository.decodeManualNotificationRpcResult
 import com.example.data.repository.mapManualNotificationDto
 import com.example.data.repository.parseNotificationWorkerResponse
 import com.example.ui.reports.NotificationBatchSummary
@@ -500,5 +501,74 @@ class ManualWhatsAppNotificationFlowTest {
         assertEquals("Bearer user-jwt-abc", req.header("Authorization"))
         assertEquals("sb_publishable_xyz", req.header("apikey"))
         assertTrue(req.url.toString().endsWith("/functions/v1/studentmanager-notification-worker"))
+    }
+
+    @Test
+    fun `10_rpc_object_response_decodes_without_array_expectation`() {
+        val dto = decodeManualNotificationRpcResult(
+            """
+            {
+              "ok": true,
+              "status": "PENDING",
+              "event_id": "abbfabc4-826d-42c6-9bf2-3f864bdf39ce",
+              "idempotent": false,
+              "already_sent": false
+            }
+            """.trimIndent()
+        )
+
+        assertTrue(dto.ok)
+        assertEquals("PENDING", dto.status)
+        assertEquals("abbfabc4-826d-42c6-9bf2-3f864bdf39ce", dto.normalizedEventId)
+        assertTrue(dto.hasValidEventId)
+        assertFalse(dto.alreadySent)
+        assertFalse(dto.idempotent)
+    }
+
+    @Test
+    fun `11_single_item_array_response_is_supported_defensively`() {
+        val dto = decodeManualNotificationRpcResult(
+            """[{"ok":true,"status":"PENDING","event_id":"evt-array-1"}]"""
+        )
+
+        assertTrue(dto.ok)
+        assertEquals("evt-array-1", dto.normalizedEventId)
+    }
+
+    @Test
+    fun `12_empty_or_multi_item_arrays_are_rejected`() {
+        val invalidPayloads = listOf(
+            "[]",
+            """[{"ok":true,"status":"PENDING","event_id":"evt-1"},{"ok":true,"status":"PENDING","event_id":"evt-2"}]""",
+            "null"
+        )
+
+        invalidPayloads.forEach { payload ->
+            assertTrue(
+                "Expected invalid response to be rejected: $payload",
+                runCatching { decodeManualNotificationRpcResult(payload) }.isFailure
+            )
+        }
+    }
+
+    @Test
+    fun `13_invalid_json_missing_event_id_or_unexpected_status_is_rejected`() {
+        assertTrue(runCatching { decodeManualNotificationRpcResult("") }.isFailure)
+        assertTrue(runCatching { decodeManualNotificationRpcResult("{not-json") }.isFailure)
+
+        val missingEventId = mapManualNotificationDto(
+            ManualNotificationResultDto(ok = true, status = "PENDING", eventId = "  ")
+        )
+        assertTrue(missingEventId is ManualNotificationRequestResult.Failed)
+
+        val unexpectedStatus = mapManualNotificationDto(
+            ManualNotificationResultDto(ok = true, status = "PROCESSING", eventId = "evt-2")
+        )
+        assertTrue(unexpectedStatus is ManualNotificationRequestResult.Failed)
+
+        val alreadySent = mapManualNotificationDto(
+            ManualNotificationResultDto(ok = true, alreadySent = true, status = "SENT")
+        )
+        assertTrue(alreadySent is ManualNotificationRequestResult.AlreadySent)
     }
 }
