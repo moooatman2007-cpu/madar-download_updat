@@ -97,6 +97,10 @@ class OutboxSyncWorkerTest {
         db.outboxDao().insertOperations(listOf(interruptedA, interruptedB))
         // App startup must discover even a SYNCING-only teacher so recovery can run.
         assertTrue(db.outboxDao().getTeachersWithUnsyncedOperations().contains("teacher_B"))
+        assertTrue(
+            db.outboxDao().getUnsyncedOperationsForTeacher("teacher_B")
+                .any { it.id == "interrupted-b" && it.status == "SYNCING" }
+        )
         assertEquals(1, db.outboxDao().recoverInterruptedOperationsForTeacher("teacher_A"))
         assertEquals("PENDING", db.outboxDao().getOperationById("interrupted-a")?.status)
         assertEquals("SYNCING", db.outboxDao().getOperationById("interrupted-b")?.status)
