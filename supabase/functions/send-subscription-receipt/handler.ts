@@ -996,7 +996,7 @@ export async function handleSendSubscriptionReceiptRequest(
 
       const wahaRes = await fetchWithTimeout(
         fetchImpl,
-        \`\${wahaBaseUrl}\${wahaEndpoint}\`,
+        `${wahaBaseUrl}${wahaEndpoint}`,
         { method: "POST", headers: wahaHeaders, body: JSON.stringify(wahaPayload) },
         25_000,
       );
@@ -1046,7 +1046,7 @@ export async function handleSendSubscriptionReceiptRequest(
         }, 502);
       }
 
-      const receiptReference = \`whatsapp://waha/\${wahaMessageId}\`;
+      const receiptReference = `whatsapp://waha/${wahaMessageId}`;
       await setDeliveryStatus("sent", receiptReference);
       safeLog("info", {
         phase: "WAHA_RECEIPT_SENT_AND_RECORDED",
