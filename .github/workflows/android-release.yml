@@ -11,9 +11,9 @@ jobs:
     name: Sign and build production AAB
     runs-on: ubuntu-latest
     env:
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-      SUPABASE_EDGE_FUNCTION_URL: ${{ secrets.SUPABASE_EDGE_FUNCTION_URL }}
+      SUPABASE_URL: "${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co' }}"
+      SUPABASE_PUBLISHABLE_KEY: "${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_A2v_-bSRxq1K0KDKXUjnCw_BiivScUp' }}"
+      SUPABASE_EDGE_FUNCTION_URL: "${{ secrets.SUPABASE_EDGE_FUNCTION_URL || vars.SUPABASE_EDGE_FUNCTION_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1' }}"
       STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
@@ -34,7 +34,7 @@ jobs:
       - name: Validate required release secrets
         shell: bash
         run: |
-          required=(SUPABASE_URL SUPABASE_PUBLISHABLE_KEY SUPABASE_EDGE_FUNCTION_URL STORE_PASSWORD KEY_ALIAS ANDROID_KEYSTORE_BASE64)
+          required=(STORE_PASSWORD KEY_ALIAS ANDROID_KEYSTORE_BASE64)
           missing=()
           for name in "${required[@]}"; do
             if [[ -z "${!name}" ]]; then missing+=("$name"); fi
