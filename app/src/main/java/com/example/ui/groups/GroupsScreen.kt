@@ -758,29 +758,31 @@ fun AddEditGroupDialog(
                         )
 
                         val weekdays = GroupDayMapper.ARABIC_WEEKDAYS
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             weekdays.forEach { day ->
                                 val isSelected = uiState.formDays.any { selected ->
                                     GroupDayMapper.toArabicDisplayOrNull(selected) == day || selected == day
                                 }
-                                Surface(
+                                Button(
                                     onClick = { viewModel.onFormDayToggle(day) },
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (isSelected) PrimaryIndigo else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isSelected) PrimaryIndigo else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
                                     modifier = Modifier.testTag("day_toggle_$day")
                                 ) {
                                     Text(
                                         text = day,
-                                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                         maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        softWrap = false
                                     )
                                 }
                             }
