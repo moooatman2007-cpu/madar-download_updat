@@ -136,10 +136,16 @@ class SubscriptionPlansViewModel(
     }
 
     fun updatePayerPhone(phone: String) {
+        if (_uiState.value.payerPhone != phone) {
+            currentIdempotencyKey = UUID.randomUUID().toString()
+        }
         _uiState.update { it.copy(payerPhone = phone, submitErrorMessage = null) }
     }
 
     fun updateTransferReference(reference: String) {
+        if (_uiState.value.transferReference != reference) {
+            currentIdempotencyKey = UUID.randomUUID().toString()
+        }
         _uiState.update { it.copy(transferReference = reference, submitErrorMessage = null) }
     }
 
@@ -538,15 +544,40 @@ class SubscriptionPlansViewModel(
 
         viewModelScope.launch {
             try {
-                val result = subscriptionRepository.submitSubscriptionRequest(
-                    planId = plan.id,
-                    billingPeriod = billingPeriod,
-                    paymentMethod = "vodafone_cash",
-                    payerPhone = normalizedPayerPhone,
-                    transferReference = normalizedTransferRef,
-                    receiptPath = receiptPath,
-                    idempotencyKey = idempotencyKey
-                )
+                val result = if (isFree) {
+                    subscriptionRepository.submitSubscriptionRequest(
+                        planId = plan.id,
+                        billingPeriod = billingPeriod,
+                        paymentMethod = "vodafone_cash",
+                        payerPhone = normalizedPayerPhone,
+                        transferReference = normalizedTransferRef,
+                        receiptPath = "",
+                        idempotencyKey = idempotencyKey
+                    )
+                } else {
+                    val receipt = pendingReceipt ?: run {
+                        _uiState.update {
+                            it.copy(
+                                isSubmitting = false,
+                                submitErrorMessage = "ملف الإيصال غير متاح. أعد اختياره ثم حاول مرة أخرى."
+                            )
+                        }
+                        return@launch
+                    }
+                    subscriptionRepository.submitSubscriptionRequestWithReceipt(
+                        ReceiptWhatsAppSendParams(
+                            bytes = receipt.bytes,
+                            fileName = receipt.storageFileName,
+                            teacherId = teacherId,
+                            mimeType = receipt.mimeType,
+                            planId = plan.id,
+                            billingPeriod = billingPeriod,
+                            payerPhone = normalizedPayerPhone,
+                            transferReference = normalizedTransferRef,
+                            idempotencyKey = idempotencyKey
+                        )
+                    )
+                }
 
                 if (result.isSuccess) {
                     val rpcResult = result.getOrThrow()
