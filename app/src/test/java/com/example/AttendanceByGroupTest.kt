@@ -232,10 +232,10 @@ class AttendanceByGroupTest {
 
         vm.processScannedBarcode("BAR_B1")
         val state = vm.uiState.value
-        assertEquals(ScanResultType.SUCCESS_PRESENT, state.scanFeedback?.type)
-        assertTrue(state.presentStudentIds.contains("std_b1"))
-        assertTrue(state.extraSessionStudents.any { it.studentId == "std_b1" })
-        assertEquals(1, state.presentStudentIds.size)
+        assertEquals(ScanResultType.WRONG_GROUP, state.scanFeedback?.type)
+        assertFalse(state.presentStudentIds.contains("std_b1"))
+        assertFalse(state.extraSessionStudents.any { it.studentId == "std_b1" })
+        assertEquals(0, state.presentStudentIds.size)
 
         val student = allStudents.find { it.studentId == "std_b1" }
         assertEquals("grp_B", student?.groupId)
