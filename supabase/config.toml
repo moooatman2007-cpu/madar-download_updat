@@ -11,3 +11,8 @@ verify_jwt = false
 # Called by pg_cron/pg_net with a shared secret, not a Supabase JWT.
 [functions.studentmanager-notification-worker]
 verify_jwt = false
+
+# Called by authenticated teacher clients to deliver subscription receipts to manager WhatsApp via WAHA.
+[functions.send-subscription-receipt]
+verify_jwt = true
+

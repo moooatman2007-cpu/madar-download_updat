@@ -643,4 +643,242 @@ class WhatsAppAutoPollingAndLifecycleTest {
         assertEquals(WahaSessionNormalizer.STATUS_NETWORK_ERROR, vm.uiState.value.wahaSessionStatus)
         assertTrue(vm.uiState.value.wahaStatusError?.contains("الإنترنت") == true)
     }
+
+    // 11. استخراج ملخص التشخيص وحماية الجلسة من أي Logout تلقائي عند FAILED أو requires_reauth
+    @Test
+    fun scenario11_failedWithRequiresReauthNeverAutoLogsOutAndShowsDiagnostics() = runTest {
+        val captured = CopyOnWriteArrayList<CapturedRequest>()
+        val client = createDynamicClient(captured) { _, action, _, request ->
+            if (action == "START") {
+                jsonResponse(
+                    request, 502,
+                    """{
+                        "success":false,
+                        "status":"FAILED",
+                        "session_status":"FAILED",
+                        "raw_session_status":"FAILED",
+                        "waha_http_status":422,
+                        "waha_version":"2026.2.1",
+                        "waha_engine":"NOWEB",
+                        "requires_reauth":true,
+                        "next_action":"CONFIRM_LOGOUT_AND_START",
+                        "diagnostic":{"failure_reason":"logged out on device","waha_http_status":422},
+                        "message":"تعذرت إعادة تشغيل جلسة واتساب (logged out on device)"
+                    }"""
+                )
+            } else {
+                jsonResponse(
+                    request, 200,
+                    """{"reachable":true,"session_exists":true,"status":200,"session_name":"teacher_teacher_1","session_status":"FAILED","raw_session_status":"FAILED","waha_version":"2026.2.1","waha_engine":"NOWEB","requires_reauth":true,"diagnostic":{"failure_reason":"logged out on device"},"whatsapp_connected":false,"success":false,"message":"WAHA session is in FAILED state: logged out on device"}"""
+                )
+            }
+        }
+
+        val vm = createVm(client)
+        composeRule.setContent {
+            StudentManagerTheme {
+                MoreScreen(viewModel = vm)
+            }
+        }
+
+        vm.openWahaPairingDialog()
+        testDispatcher.scheduler.advanceTimeBy(100)
+        composeRule.waitForIdle()
+
+        assertEquals(WahaSessionNormalizer.STATUS_FAILED, vm.uiState.value.wahaSessionStatus)
+        assertTrue(vm.uiState.value.wahaRequiresReauth)
+        assertFalse(vm.uiState.value.showWahaReauthConfirmDialog)
+        val summary = vm.uiState.value.wahaDiagnosticSummary ?: ""
+        assertTrue(summary.contains("NOWEB"))
+        assertTrue(summary.contains("2026.2.1"))
+        assertTrue(summary.contains("logged out on device"))
+
+        // CRITICAL: Never automatically calls LOGOUT or REINIT_AFTER_CONFIRMATION!
+        assertFalse(captured.any { it.action == "LOGOUT" || it.action == "REINIT_AFTER_CONFIRMATION" })
+
+        composeRule.onNodeWithTag("waha_status_error_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("waha_diagnostic_summary").assertIsDisplayed()
+        composeRule.onNodeWithTag("request_waha_reinit_button").assertIsDisplayed()
+    }
+
+    // 12. المرحلة الثالثة: طلب تأكيد المدرس قبل فصل الجلسة وإرسال REINIT_AFTER_CONFIRMATION فقط بعد الموافقة الصريحة
+    @Test
+    fun scenario12_reinitRequiresExplicitTeacherConfirmationBeforeDispatching() = runTest {
+        val captured = CopyOnWriteArrayList<CapturedRequest>()
+        val client = createDynamicClient(captured) { _, action, _, request ->
+            when (action) {
+                "REINIT_AFTER_CONFIRMATION" -> jsonResponse(
+                    request, 200,
+                    """{"success":true,"reinitialized":true,"status":"SCAN_QR_CODE","session_status":"SCAN_QR_CODE","session_name":"teacher_teacher_1","qr":{"data":"fresh_qr_1"}}"""
+                )
+                else -> jsonResponse(
+                    request, 200,
+                    """{"reachable":true,"session_exists":true,"status":200,"session_name":"teacher_teacher_1","session_status":"FAILED","raw_session_status":"FAILED","requires_reauth":true,"diagnostic":{"failure_reason":"conflict"},"whatsapp_connected":false,"success":false,"message":"Session FAILED"}"""
+                )
+            }
+        }
+
+        val vm = createVm(client)
+        composeRule.setContent {
+            StudentManagerTheme {
+                MoreScreen(viewModel = vm)
+            }
+        }
+
+        vm.openWahaPairingDialog()
+        testDispatcher.scheduler.advanceTimeBy(100)
+        composeRule.waitForIdle()
+
+        // Tap reinit button -> opens confirmation dialog, ZERO logout/reinit network calls yet
+        composeRule.onNodeWithTag("request_waha_reinit_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(vm.uiState.value.showWahaReauthConfirmDialog)
+        composeRule.onNodeWithTag("waha_reauth_confirm_dialog").assertIsDisplayed()
+        assertFalse(captured.any { it.action == "REINIT_AFTER_CONFIRMATION" || it.action == "LOGOUT" })
+
+        // Cancel -> dismisses dialog with ZERO network calls
+        composeRule.onNodeWithTag("cancel_waha_reauth_button").performClick()
+        composeRule.waitForIdle()
+        assertFalse(vm.uiState.value.showWahaReauthConfirmDialog)
+        assertFalse(captured.any { it.action == "REINIT_AFTER_CONFIRMATION" || it.action == "LOGOUT" })
+
+        // Open again and explicitly confirm -> sends REINIT_AFTER_CONFIRMATION with confirm_logout=true
+        composeRule.onNodeWithTag("request_waha_reinit_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("confirm_waha_reauth_button").performClick()
+        testDispatcher.scheduler.advanceTimeBy(100)
+        composeRule.waitForIdle()
+
+        val reinitReq = captured.firstOrNull { it.action == "REINIT_AFTER_CONFIRMATION" }
+        assertTrue(reinitReq != null)
+        assertTrue(reinitReq!!.payload.optBoolean("confirm_logout", false))
+        assertEquals(WahaSessionNormalizer.STATUS_SCAN_QR_CODE, vm.uiState.value.wahaSessionStatus)
+        assertEquals("fresh_qr_1", vm.uiState.value.wahaQrBase64)
+        vm.stopWahaPolling()
+    }
+
+    // 13. حالات PASSKEY_REQUIRED / PASSKEY_CONFIRMATION_REQUIRED والحالات غير المعروفة لا تتحول إلى CONNECTED أو FAILED
+    @Test
+    fun scenario13_passkeyAndUnknownFutureStatesNeverConvertToConnectedOrFailed() = runTest {
+        assertEquals(
+            WahaSessionNormalizer.STATUS_PASSKEY_REQUIRED,
+            WahaSessionNormalizer.normalize("PASSKEY_REQUIRED", whatsappConnected = false, reachable = true)
+        )
+        assertEquals(
+            WahaSessionNormalizer.STATUS_PASSKEY_CONFIRMATION_REQUIRED,
+            WahaSessionNormalizer.normalize("PASSKEY_CONFIRMATION_REQUIRED", whatsappConnected = false, reachable = true)
+        )
+        assertEquals(
+            "FUTURE_CUSTOM_STATE",
+            WahaSessionNormalizer.normalize("FUTURE_CUSTOM_STATE", whatsappConnected = true, reachable = true)
+        )
+        assertTrue(WahaSessionNormalizer.isWaitingForPairing(WahaSessionNormalizer.STATUS_PASSKEY_REQUIRED))
+        assertTrue(WahaSessionNormalizer.isPasskeyRequired(WahaSessionNormalizer.STATUS_PASSKEY_CONFIRMATION_REQUIRED))
+        assertFalse(WahaSessionNormalizer.isKnownStatus("FUTURE_CUSTOM_STATE"))
+        assertFalse(WahaSessionNormalizer.isConnected("FUTURE_CUSTOM_STATE"))
+        assertFalse(WahaSessionNormalizer.isError("FUTURE_CUSTOM_STATE"))
+
+        val captured = CopyOnWriteArrayList<CapturedRequest>()
+        var mode = "PASSKEY"
+        val client = createDynamicClient(captured) { _, _, _, request ->
+            when (mode) {
+                "PASSKEY" -> jsonResponse(
+                    request, 200,
+                    """{"reachable":true,"session_exists":true,"status":"PASSKEY_REQUIRED","session_status":"PASSKEY_REQUIRED","raw_session_status":"PASSKEY_REQUIRED","session_name":"teacher_teacher_1","whatsapp_connected":false,"success":true}"""
+                )
+                else -> jsonResponse(
+                    request, 200,
+                    """{"reachable":true,"session_exists":true,"status":"FUTURE_CUSTOM_STATE","session_status":"FUTURE_CUSTOM_STATE","raw_session_status":"FUTURE_CUSTOM_STATE","session_name":"teacher_teacher_1","whatsapp_connected":false,"success":false,"message":"أرجع خادم واتساب حالة غير معروفة (FUTURE_CUSTOM_STATE)."}"""
+                )
+            }
+        }
+
+        val vm = createVm(client)
+        composeRule.setContent {
+            StudentManagerTheme {
+                MoreScreen(viewModel = vm)
+            }
+        }
+
+        vm.openWahaPairingDialog()
+        testDispatcher.scheduler.advanceTimeBy(100)
+        composeRule.waitForIdle()
+        assertEquals(WahaSessionNormalizer.STATUS_PASSKEY_REQUIRED, vm.uiState.value.wahaSessionStatus)
+        composeRule.onNodeWithTag("waha_starting_banner").assertIsDisplayed()
+
+        mode = "FUTURE"
+        vm.checkStatusImmediately(resumePollingIfWaiting = false)
+        testDispatcher.scheduler.advanceTimeBy(100)
+        composeRule.waitForIdle()
+        assertEquals("FUTURE_CUSTOM_STATE", vm.uiState.value.wahaSessionStatus)
+        assertFalse(WahaSessionNormalizer.isConnected(vm.uiState.value.wahaSessionStatus))
+        assertFalse(vm.uiState.value.wahaRequiresReauth)
+        vm.stopWahaPolling()
+    }
+
+    // 14. منع تكرار عمليات START / REINIT المتزامنة عند الضغط المزدوج
+    @Test
+    fun scenario14_concurrentStartWahaAndReinitArePreventedOnDoubleTap() = runTest {
+        val captured = CopyOnWriteArrayList<CapturedRequest>()
+        val client = createDynamicClient(captured) { _, action, _, request ->
+            when (action) {
+                "START" -> {
+                    Thread.sleep(150)
+                    jsonResponse(
+                        request, 200,
+                        """{"success":true,"status":"SCAN_QR_CODE","session_status":"SCAN_QR_CODE","session_name":"teacher_teacher_1","qr":{"data":"qr_1"}}"""
+                    )
+                }
+                "REINIT_AFTER_CONFIRMATION" -> {
+                    Thread.sleep(150)
+                    jsonResponse(
+                        request, 200,
+                        """{"success":true,"reinitialized":true,"status":"SCAN_QR_CODE","session_status":"SCAN_QR_CODE","session_name":"teacher_teacher_1","qr":{"data":"qr_2"}}"""
+                    )
+                }
+                else -> jsonResponse(
+                    request, 200,
+                    """{"reachable":true,"session_exists":true,"status":"SCAN_QR_CODE","session_status":"SCAN_QR_CODE","session_name":"teacher_teacher_1","whatsapp_connected":false,"success":true}"""
+                )
+            }
+        }
+
+        val vm = MoreViewModel(
+            settingsRepository = settingsRepository,
+            gradeRepository = gradeRepository,
+            teacherRepository = teacherRepository,
+            okHttpClient = client,
+            ioDispatcher = Dispatchers.IO,
+            runInitialCheck = false,
+            edgeFunctionUrl = "https://example.supabase.co/functions/v1/waha-session",
+            pollIntervalMs = 3_000L,
+            maxPollAttempts = 50
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Double tap startWaha rapidly
+        vm.startWaha()
+        vm.startWaha()
+        testDispatcher.scheduler.runCurrent()
+        // Wait for single START request to finish
+        val startDeadline = System.currentTimeMillis() + 3000
+        while (vm.uiState.value.isStartingWaha && System.currentTimeMillis() < startDeadline) {
+            Thread.sleep(20)
+            testDispatcher.scheduler.runCurrent()
+        }
+        assertEquals(1, captured.count { it.action == "START" })
+        vm.stopWahaPolling()
+
+        // Double tap confirmWahaReauthAndRestart rapidly
+        vm.confirmWahaReauthAndRestart()
+        vm.confirmWahaReauthAndRestart()
+        testDispatcher.scheduler.runCurrent()
+        val reinitDeadline = System.currentTimeMillis() + 3000
+        while (vm.uiState.value.isReinitializingWaha && System.currentTimeMillis() < reinitDeadline) {
+            Thread.sleep(20)
+            testDispatcher.scheduler.runCurrent()
+        }
+        assertEquals(1, captured.count { it.action == "REINIT_AFTER_CONFIRMATION" })
+        vm.stopWahaPolling()
+    }
 }

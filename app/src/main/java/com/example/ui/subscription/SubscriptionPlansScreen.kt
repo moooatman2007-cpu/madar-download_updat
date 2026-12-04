@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -88,11 +89,23 @@ fun SubscriptionPlansScreen(
     var copiedRecently by remember { mutableStateOf(false) }
     var whatsappNotInstalled by remember { mutableStateOf(false) }
 
-    val receiptPickerLauncher = rememberLauncherForActivityResult(
+    val receiptImagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.onReceiptUriPicked(context, uri)
+        } else {
+            viewModel.onReceiptPickerCancelled()
+        }
+    }
+
+    val receiptPdfPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
             viewModel.onReceiptUriPicked(context, uri)
+        } else {
+            viewModel.onReceiptPickerCancelled()
         }
     }
 
@@ -430,9 +443,27 @@ fun SubscriptionPlansScreen(
                                 ReceiptUploadSection(
                                     uploadState = uiState.receiptUploadState,
                                     enabled = !uiState.isSubmitting && !uiState.hasPendingRequest,
-                                    onPickFile = {
-                                        receiptPickerLauncher.launch(ReceiptFileProcessor.PICKER_MIME_TYPES)
+                                    onPickImage = {
+                                        try {
+                                            receiptImagePickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        } catch (_: Exception) {
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("تعذر فتح معرض الصور على هذا الجهاز.")
+                                            }
+                                        }
                                     },
+                                    onPickPdf = {
+                                        try {
+                                            receiptPdfPickerLauncher.launch(arrayOf(ReceiptFileProcessor.MIME_PDF))
+                                        } catch (_: Exception) {
+                                            coroutineScope.launch {
+                                                snackbarHostState.showSnackbar("تعذر فتح متصفح الملفات على هذا الجهاز.")
+                                            }
+                                        }
+                                    },
+                                    onUploadReceipt = viewModel::uploadSelectedReceipt,
                                     onRetryUpload = viewModel::retryReceiptUpload,
                                     onRemoveFile = viewModel::removeReceipt
                                 )
@@ -464,7 +495,11 @@ fun SubscriptionPlansScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing6)) {
                                 if (!isFree && !uiState.isReceiptUploaded && !uiState.hasPendingRequest) {
                                     Text(
-                                        text = "يرجى رفع إيصال الدفع بنجاح أولاً لتفعيل زر إرسال الطلب.",
+                                        text = if (uiState.receiptUploadState is ReceiptUploadState.Selected) {
+                                            "تم اختيار الإيصال. اضغط على «رفع الإيصال» أولاً لتفعيل إرسال الطلب."
+                                        } else {
+                                            "يرجى اختيار ورفع إيصال الدفع بنجاح أولاً لتفعيل زر إرسال الطلب."
+                                        },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

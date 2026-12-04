@@ -1,15 +1,17 @@
 package com.example.ui.subscription
 
-import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -47,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -54,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.core.model.SubscriptionPlan
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.DangerRedLight
@@ -63,7 +69,6 @@ import com.example.ui.theme.EmeraldGreenLight
 import com.example.ui.theme.PrimaryIndigo
 import com.example.ui.theme.PrimaryIndigoLight
 import com.example.util.ReceiptFileProcessor
-import java.io.File
 
 @Composable
 internal fun TransferInstructionsCard(
@@ -218,7 +223,9 @@ internal fun TransferInstructionsCard(
 internal fun ReceiptUploadSection(
     uploadState: ReceiptUploadState,
     enabled: Boolean,
-    onPickFile: () -> Unit,
+    onPickImage: () -> Unit,
+    onPickPdf: () -> Unit,
+    onUploadReceipt: () -> Unit,
     onRetryUpload: () -> Unit,
     onRemoveFile: () -> Unit
 ) {
@@ -231,6 +238,7 @@ internal fun ReceiptUploadSection(
         border = BorderStroke(
             width = 1.dp,
             color = when (uploadState) {
+                is ReceiptUploadState.Selected -> PrimaryIndigo
                 is ReceiptUploadState.Uploaded -> EmeraldGreen
                 is ReceiptUploadState.Failed -> DangerRed
                 else -> MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
@@ -250,18 +258,90 @@ internal fun ReceiptUploadSection(
             when (uploadState) {
                 ReceiptUploadState.Idle -> {
                     Text(
-                        text = "يدعم صور الإيصال (JPG / PNG / WEBP) أو ملفات PDF بحد أقصى 5 ميجابايت.",
+                        text = "لم يتم اختيار إيصال بعد. يدعم صور الإيصال (JPG / PNG / WEBP) أو ملفات PDF بحد أقصى 5 ميجابايت.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("receipt_status_idle")
                     )
+                    Button(
+                        onClick = onPickImage,
+                        enabled = enabled,
+                        shape = RoundedCornerShape(Dimens.Radius12),
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("pick_receipt_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Image,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(Dimens.Spacing8))
+                        Text("اختيار صورة الإيصال", fontWeight = FontWeight.Bold)
+                    }
                     OutlinedButton(
-                        onClick = onPickFile,
+                        onClick = onPickPdf,
                         enabled = enabled,
                         shape = RoundedCornerShape(Dimens.Radius12),
                         modifier = Modifier
                             .fillMaxWidth()
                             .minimumInteractiveComponentSize()
-                            .testTag("pick_receipt_button")
+                            .testTag("pick_receipt_pdf_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PictureAsPdf,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(Dimens.Spacing8))
+                        Text("اختيار ملف PDF", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                is ReceiptUploadState.Selected -> {
+                    ReceiptPreviewRow(
+                        displayName = uploadState.displayName,
+                        mimeType = uploadState.mimeType,
+                        sizeBytes = uploadState.sizeBytes,
+                        cacheFilePath = uploadState.cacheFilePath,
+                        selectedUriString = uploadState.selectedUriString,
+                        previewBytes = uploadState.previewBytes
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(Dimens.Radius12),
+                        color = PrimaryIndigoLight,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(Dimens.Spacing12),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = PrimaryIndigo,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(Dimens.Spacing8))
+                            Text(
+                                text = "تم اختيار الإيصال وتظهر معاينته. اضغط على «رفع الإيصال» لتأكيد الرفع.",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = PrimaryIndigo,
+                                modifier = Modifier.testTag("receipt_status_selected")
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onUploadReceipt,
+                        enabled = enabled,
+                        shape = RoundedCornerShape(Dimens.Radius12),
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("upload_receipt_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.CloudUpload,
@@ -269,8 +349,14 @@ internal fun ReceiptUploadSection(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(Dimens.Spacing8))
-                        Text("اختيار صورة أو ملف PDF", fontWeight = FontWeight.Bold)
+                        Text("رفع الإيصال", fontWeight = FontWeight.Bold)
                     }
+                    ReceiptActionButtons(
+                        enabled = enabled,
+                        onReplace = onPickImage,
+                        onPickPdf = onPickPdf,
+                        onRemove = onRemoveFile
+                    )
                 }
 
                 is ReceiptUploadState.Uploading -> {
@@ -278,7 +364,9 @@ internal fun ReceiptUploadSection(
                         displayName = uploadState.displayName,
                         mimeType = uploadState.mimeType,
                         sizeBytes = uploadState.sizeBytes,
-                        cacheFilePath = uploadState.cacheFilePath
+                        cacheFilePath = uploadState.cacheFilePath,
+                        selectedUriString = uploadState.selectedUriString,
+                        previewBytes = uploadState.previewBytes
                     )
                     Surface(
                         shape = RoundedCornerShape(Dimens.Radius12),
@@ -303,6 +391,21 @@ internal fun ReceiptUploadSection(
                             )
                         }
                     }
+                    TextButton(
+                        onClick = onRemoveFile,
+                        colors = ButtonDefaults.textButtonColors(contentColor = DangerRed),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("remove_receipt_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Delete,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(Dimens.Spacing4))
+                        Text("إلغاء")
+                    }
                 }
 
                 is ReceiptUploadState.Uploaded -> {
@@ -310,7 +413,9 @@ internal fun ReceiptUploadSection(
                         displayName = uploadState.displayName,
                         mimeType = uploadState.mimeType,
                         sizeBytes = uploadState.sizeBytes,
-                        cacheFilePath = uploadState.cacheFilePath
+                        cacheFilePath = uploadState.cacheFilePath,
+                        selectedUriString = uploadState.selectedUriString,
+                        previewBytes = uploadState.previewBytes
                     )
                     Surface(
                         shape = RoundedCornerShape(Dimens.Radius12),
@@ -338,18 +443,21 @@ internal fun ReceiptUploadSection(
                     }
                     ReceiptActionButtons(
                         enabled = enabled,
-                        onReplace = onPickFile,
+                        onReplace = onPickImage,
+                        onPickPdf = onPickPdf,
                         onRemove = onRemoveFile
                     )
                 }
 
                 is ReceiptUploadState.Failed -> {
-                    if (uploadState.displayName.isNotBlank()) {
+                    if (uploadState.displayName.isNotBlank() || uploadState.cacheFilePath != null || uploadState.previewBytes != null) {
                         ReceiptPreviewRow(
-                            displayName = uploadState.displayName,
+                            displayName = uploadState.displayName.ifBlank { "ملف غير صالح" },
                             mimeType = uploadState.mimeType,
                             sizeBytes = uploadState.sizeBytes,
-                            cacheFilePath = uploadState.cacheFilePath
+                            cacheFilePath = uploadState.cacheFilePath,
+                            selectedUriString = uploadState.selectedUriString,
+                            previewBytes = uploadState.previewBytes
                         )
                     }
                     Surface(
@@ -378,47 +486,32 @@ internal fun ReceiptUploadSection(
                             )
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8)
-                    ) {
-                        if (uploadState.displayName.isNotBlank() && uploadState.sizeBytes > 0L) {
-                            Button(
-                                onClick = onRetryUpload,
-                                enabled = enabled,
-                                shape = RoundedCornerShape(Dimens.Radius12),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .minimumInteractiveComponentSize()
-                                    .testTag("retry_receipt_upload_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(Dimens.Spacing6))
-                                Text("إعادة الرفع")
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = onPickFile,
+                    if (uploadState.canRetryUpload && uploadState.sizeBytes > 0L) {
+                        Button(
+                            onClick = onRetryUpload,
                             enabled = enabled,
                             shape = RoundedCornerShape(Dimens.Radius12),
+                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .minimumInteractiveComponentSize()
-                                .testTag("pick_receipt_button")
+                                .testTag("retry_receipt_upload_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.SwapHoriz,
+                                imageVector = Icons.Default.Refresh,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(Dimens.Spacing6))
-                            Text("اختيار ملف آخر")
+                            Text("إعادة المحاولة", fontWeight = FontWeight.Bold)
                         }
                     }
+                    ReceiptActionButtons(
+                        enabled = enabled,
+                        onReplace = onPickImage,
+                        onPickPdf = onPickPdf,
+                        onRemove = onRemoveFile
+                    )
                 }
             }
         }
@@ -430,51 +523,82 @@ private fun ReceiptPreviewRow(
     displayName: String,
     mimeType: String,
     sizeBytes: Long,
-    cacheFilePath: String?
+    cacheFilePath: String?,
+    selectedUriString: String?,
+    previewBytes: ByteArray?
 ) {
+    val context = LocalContext.current
     val isPdf = mimeType.equals(ReceiptFileProcessor.MIME_PDF, ignoreCase = true)
-    val previewBitmap: ImageBitmap? = remember(cacheFilePath, isPdf) {
-        if (isPdf || cacheFilePath.isNullOrBlank()) {
+    val previewBitmap: ImageBitmap? = remember(cacheFilePath, previewBytes, isPdf) {
+        if (isPdf) {
             null
         } else {
-            try {
-                val file = File(cacheFilePath)
-                if (!file.exists()) null
-                else {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    BitmapFactory.decodeFile(file.absolutePath, opts)?.asImageBitmap()
-                }
-            } catch (_: Exception) {
-                null
-            }
+            ReceiptFileProcessor.decodeThumbnailBitmap(
+                cacheFilePath = cacheFilePath,
+                bytes = previewBytes,
+                maxSizePx = 320
+            )?.asImageBitmap()
         }
     }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("receipt_preview_row"),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
             contentAlignment = Alignment.Center,
             modifier = Modifier
-                .size(56.dp)
+                .size(76.dp)
                 .clip(RoundedCornerShape(Dimens.Radius12))
                 .background(if (isPdf) DangerRedLight else PrimaryIndigoLight)
+                .border(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                    shape = RoundedCornerShape(Dimens.Radius12)
+                )
         ) {
-            if (previewBitmap != null) {
-                Image(
-                    bitmap = previewBitmap,
-                    contentDescription = "معاينة الإيصال",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(56.dp)
-                )
-            } else {
-                Icon(
-                    imageVector = if (isPdf) Icons.Default.PictureAsPdf else Icons.Default.CloudUpload,
-                    contentDescription = if (isPdf) "ملف PDF" else "صورة الإيصال",
-                    tint = if (isPdf) DangerRed else PrimaryIndigo,
-                    modifier = Modifier.size(28.dp)
-                )
+            when {
+                isPdf -> {
+                    Icon(
+                        imageVector = Icons.Default.PictureAsPdf,
+                        contentDescription = "ملف PDF",
+                        tint = DangerRed,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                previewBitmap != null -> {
+                    Image(
+                        bitmap = previewBitmap,
+                        contentDescription = "معاينة الإيصال",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("receipt_thumbnail_image")
+                    )
+                }
+                !selectedUriString.isNullOrBlank() -> {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(Uri.parse(selectedUriString))
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = "معاينة الإيصال",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag("receipt_thumbnail_image")
+                    )
+                }
+                else -> {
+                    Icon(
+                        imageVector = Icons.Default.Image,
+                        contentDescription = "صورة الإيصال",
+                        tint = PrimaryIndigo,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
             }
         }
 
@@ -484,15 +608,17 @@ private fun ReceiptPreviewRow(
             Text(
                 text = displayName,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.testTag("receipt_file_name")
             )
             if (sizeBytes > 0L) {
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = "${if (isPdf) "PDF" else "صورة"} • ${ReceiptFileProcessor.formatFileSizeLabel(sizeBytes)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("receipt_file_size")
                 )
             }
         }
@@ -503,11 +629,13 @@ private fun ReceiptPreviewRow(
 private fun ReceiptActionButtons(
     enabled: Boolean,
     onReplace: () -> Unit,
+    onPickPdf: () -> Unit,
     onRemove: () -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8)
+        horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8),
+        verticalAlignment = Alignment.CenterVertically
     ) {
         OutlinedButton(
             onClick = onReplace,
@@ -523,8 +651,23 @@ private fun ReceiptActionButtons(
                 contentDescription = null,
                 modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.width(Dimens.Spacing6))
-            Text("استبدال")
+            Spacer(modifier = Modifier.width(Dimens.Spacing4))
+            Text("تغيير الصورة")
+        }
+
+        OutlinedButton(
+            onClick = onPickPdf,
+            enabled = enabled,
+            shape = RoundedCornerShape(Dimens.Radius12),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("replace_receipt_pdf_button")
+        ) {
+            Icon(
+                imageVector = Icons.Default.PictureAsPdf,
+                contentDescription = "اختيار PDF",
+                modifier = Modifier.size(18.dp)
+            )
         }
 
         TextButton(
@@ -541,7 +684,7 @@ private fun ReceiptActionButtons(
                 modifier = Modifier.size(18.dp)
             )
             Spacer(modifier = Modifier.width(Dimens.Spacing4))
-            Text("حذف")
+            Text("إزالة")
         }
     }
 }

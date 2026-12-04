@@ -2,9 +2,11 @@
 .env
 .env.*
 !.env.example
+!.env.staging.example
 **/.env
 **/.env.*
 !**/.env.example
+!**/.env.staging.example
 local.properties
 **/local.properties
 secrets.properties

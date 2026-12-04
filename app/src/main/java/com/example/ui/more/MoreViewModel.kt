@@ -60,6 +60,10 @@ data class MoreUiState(
     val isPollingWahaStatus: Boolean = false,
     val isPollingTimedOut: Boolean = false,
     val wahaStatusError: String? = null,
+    val wahaDiagnosticSummary: String? = null,
+    val wahaRequiresReauth: Boolean = false,
+    val showWahaReauthConfirmDialog: Boolean = false,
+    val isReinitializingWaha: Boolean = false,
     val selectedPairingTab: String = "CODE", // Default is "CODE" for 1-phone optimization
     val pairingPhoneNumber: String = "",
     val pairingCode: String? = null,
@@ -224,6 +228,10 @@ class MoreViewModel(
                             isPollingWahaStatus = false,
                             isPollingTimedOut = false,
                             wahaStatusError = null,
+                            wahaDiagnosticSummary = null,
+                            wahaRequiresReauth = false,
+                            showWahaReauthConfirmDialog = false,
+                            isReinitializingWaha = false,
                             pairingCode = null,
                             isRequestingPairingCode = false,
                             pairingCodeError = null,
@@ -365,7 +373,11 @@ class MoreViewModel(
                         wahaSessionStatus = null,
                         wahaConnectedPhone = null,
                         wahaQrBase64 = null,
-                        pairingCode = null
+                        pairingCode = null,
+                        wahaDiagnosticSummary = null,
+                        wahaRequiresReauth = false,
+                        showWahaReauthConfirmDialog = false,
+                        isReinitializingWaha = false
                     )
                 }
                 onSuccess()
@@ -457,6 +469,16 @@ class MoreViewModel(
                     }
 
                     val sessionStatus = resJson?.optString("session_status", if (statusVal == 404) "NOT_FOUND" else "UNKNOWN") ?: "UNKNOWN"
+                    val rawSessionStatus = resJson?.optString("raw_session_status", "")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                    val wahaVersion = resJson?.optString("waha_version", "")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                    val wahaEngine = resJson?.optString("waha_engine", "")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                    val wahaHttpStatus = resJson?.optInt("waha_http_status", 0)?.takeIf { it > 0 }
+                    val diagObj = resJson?.optJSONObject("diagnostic")
+                    val failureReason = diagObj?.optString("failure_reason", "")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
 
                     val isConnected = if (resJson != null && resJson.has("whatsapp_connected")) {
                         resJson.optBoolean("whatsapp_connected", false)
@@ -469,7 +491,12 @@ class MoreViewModel(
                         append("reachable: $reachable\n")
                         append("session_exists: $sessionExists\n")
                         append("status: $statusVal\n")
+                        if (wahaHttpStatus != null) append("waha_http_status: $wahaHttpStatus\n")
                         append("session_status: $sessionStatus\n")
+                        if (rawSessionStatus != null) append("raw_session_status: $rawSessionStatus\n")
+                        if (wahaEngine != null) append("waha_engine: $wahaEngine\n")
+                        if (wahaVersion != null) append("waha_version: $wahaVersion\n")
+                        if (failureReason != null) append("failure_reason: $failureReason\n")
                         append("whatsapp_connected: $isConnected\n")
                         append("latency_ms: ${jsonLatency}ms\n")
                         append("success: $success")
@@ -543,6 +570,10 @@ class MoreViewModel(
                 showWahaPairingDialog = true,
                 wahaPairingError = null,
                 wahaStatusError = null,
+                wahaDiagnosticSummary = null,
+                wahaRequiresReauth = false,
+                showWahaReauthConfirmDialog = false,
+                isReinitializingWaha = false,
                 isPollingTimedOut = false,
                 wahaSyncSuccessMessage = null,
                 wahaSyncErrorMessage = null,
@@ -680,7 +711,7 @@ class MoreViewModel(
     }
 
     fun startWaha() {
-        startWahaJob?.cancel()
+        if (_uiState.value.isStartingWaha || _uiState.value.isReinitializingWaha || startWahaJob?.isActive == true) return
         stopWahaPolling()
         val reqGen = operationGeneration.incrementAndGet()
         val expectedTeacherId = resolveTeacherId()
@@ -693,15 +724,18 @@ class MoreViewModel(
             )
         }
 
+        _uiState.update {
+            it.copy(
+                isStartingWaha = true,
+                wahaPairingError = null,
+                wahaStatusError = null,
+                wahaDiagnosticSummary = null,
+                wahaRequiresReauth = false,
+                isPollingTimedOut = false
+            )
+        }
+
         startWahaJob = viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isStartingWaha = true,
-                    wahaPairingError = null,
-                    wahaStatusError = null,
-                    isPollingTimedOut = false
-                )
-            }
             try {
                 val token = SupabaseClientProvider.client.auth.currentAccessTokenOrNull()
 
@@ -741,8 +775,11 @@ class MoreViewModel(
                     if (!res.isSuccessful) {
                         val serverMsg = resJson?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
                         val extractedStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
+                        val diagSummary = WahaSessionNormalizer.extractDiagnosticSummary(resJson)
+                        val requiresReauth = resJson?.optBoolean("requires_reauth", false) == true
                         val errStatus = when {
                             res.code == 401 || res.code == 403 -> WahaSessionNormalizer.STATUS_UNAUTHORIZED
+                            res.code == 409 -> null
                             extractedStatus != null -> extractedStatus
                             else -> WahaSessionNormalizer.STATUS_FAILED
                         }
@@ -750,19 +787,26 @@ class MoreViewModel(
                         if (com.example.BuildConfig.DEBUG) {
                             android.util.Log.e(
                                 "WahaSession",
-                                "[START] Phase: HTTP_ERROR | HTTP: ${res.code} | ExtractedError: ${serverMsg ?: "empty"} | StateBefore: $stateBefore | StateAfter: $errStatus"
+                                "[START] Phase: HTTP_ERROR | HTTP: ${res.code} | ExtractedError: ${serverMsg ?: "empty"} | StateBefore: $stateBefore | StateAfter: ${errStatus ?: stateBefore} | RequiresReauth: $requiresReauth"
                             )
                         }
 
                         _uiState.update { current ->
                             current.copy(
                                 isStartingWaha = false,
-                                wahaSessionStatus = if (WahaSessionNormalizer.isConnected(current.wahaSessionStatus) || current.wahaSessionStatus == null) {
+                                wahaSessionStatus = if (errStatus != null && (extractedStatus != null ||
+                                        res.code == 401 ||
+                                        res.code == 403 ||
+                                        WahaSessionNormalizer.isConnected(current.wahaSessionStatus) ||
+                                        current.wahaSessionStatus == null)
+                                ) {
                                     errStatus
                                 } else {
                                     current.wahaSessionStatus
                                 },
-                                wahaPairingError = serverMsg ?: "تعذر الاتصال بخادم واتساب حالياً. يرجى التحقق من الاتصال بالإنترنت."
+                                wahaPairingError = serverMsg ?: "تعذر الاتصال بخادم واتساب حالياً. يرجى التحقق من الاتصال بالإنترنت.",
+                                wahaDiagnosticSummary = diagSummary,
+                                wahaRequiresReauth = requiresReauth
                             )
                         }
                         return@launch
@@ -773,6 +817,8 @@ class MoreViewModel(
                         val msg = resJson?.optString("message", "تعذر الاتصال بخدمة واتساب")
                             ?: "تعذر الاتصال بخدمة واتساب"
                         val extractedErrStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
+                        val diagSummary = WahaSessionNormalizer.extractDiagnosticSummary(resJson)
+                        val requiresReauth = resJson?.optBoolean("requires_reauth", false) == true
                         val isQrPending = msg.contains("not available yet", ignoreCase = true) ||
                             msg.contains("QR code is not available", ignoreCase = true) ||
                             msg.contains("جاري تجهيز", ignoreCase = true) ||
@@ -798,7 +844,9 @@ class MoreViewModel(
                                     isStartingWaha = false,
                                     wahaSessionStatus = waitingStatus,
                                     wahaPairingError = null,
-                                    wahaStatusError = null
+                                    wahaStatusError = null,
+                                    wahaDiagnosticSummary = null,
+                                    wahaRequiresReauth = false
                                 )
                             }
                             startWahaPolling()
@@ -806,6 +854,8 @@ class MoreViewModel(
                         }
 
                         val errStatus = extractedErrStatus ?: WahaSessionNormalizer.STATUS_FAILED
+                        val isUnknownFutureStatus = extractedErrStatus != null &&
+                            !WahaSessionNormalizer.isKnownStatus(extractedErrStatus)
 
                         if (com.example.BuildConfig.DEBUG) {
                             android.util.Log.e(
@@ -819,7 +869,9 @@ class MoreViewModel(
                                 isStartingWaha = false,
                                 wahaSessionStatus = errStatus,
                                 wahaConnectedPhone = null,
-                                wahaPairingError = msg
+                                wahaPairingError = msg,
+                                wahaDiagnosticSummary = diagSummary,
+                                wahaRequiresReauth = if (isUnknownFutureStatus) false else requiresReauth
                             )
                         }
                         return@launch
@@ -852,7 +904,10 @@ class MoreViewModel(
                                 isPollingTimedOut = false,
                                 wahaPairingError = null,
                                 pairingCodeError = null,
-                                wahaStatusError = null
+                                wahaStatusError = null,
+                                wahaDiagnosticSummary = null,
+                                wahaRequiresReauth = false,
+                                showWahaReauthConfirmDialog = false
                             )
                         }
                         stopWahaPolling()
@@ -1196,6 +1251,9 @@ class MoreViewModel(
                         )
                     }
 
+                    val diagSummary = WahaSessionNormalizer.extractDiagnosticSummary(resJson)
+                    val requiresReauth = resJson?.optBoolean("requires_reauth", false) == true
+
                     when {
                         normalizedStatus == WahaSessionNormalizer.STATUS_NETWORK_ERROR -> {
                             consecutivePollErrors++
@@ -1208,7 +1266,8 @@ class MoreViewModel(
                                     } else {
                                         current.wahaSessionStatus
                                     },
-                                    wahaStatusError = msg
+                                    wahaStatusError = msg,
+                                    wahaDiagnosticSummary = diagSummary ?: current.wahaDiagnosticSummary
                                 )
                             }
                         }
@@ -1221,7 +1280,9 @@ class MoreViewModel(
                                     wahaSessionStatus = WahaSessionNormalizer.STATUS_UNAUTHORIZED,
                                     wahaConnectedPhone = null,
                                     wahaStatusError = msg,
-                                    wahaPairingError = msg
+                                    wahaPairingError = msg,
+                                    wahaDiagnosticSummary = diagSummary,
+                                    wahaRequiresReauth = requiresReauth
                                 )
                             }
                             stopWahaPolling()
@@ -1236,7 +1297,9 @@ class MoreViewModel(
                                     wahaSessionStatus = WahaSessionNormalizer.STATUS_FAILED,
                                     wahaConnectedPhone = null,
                                     wahaStatusError = msg,
-                                    wahaPairingError = msg
+                                    wahaPairingError = msg,
+                                    wahaDiagnosticSummary = diagSummary,
+                                    wahaRequiresReauth = requiresReauth
                                 )
                             }
                             stopWahaPolling()
@@ -1255,7 +1318,10 @@ class MoreViewModel(
                                     isPollingTimedOut = false,
                                     pairingCodeError = null,
                                     wahaPairingError = null,
-                                    wahaStatusError = null
+                                    wahaStatusError = null,
+                                    wahaDiagnosticSummary = null,
+                                    wahaRequiresReauth = false,
+                                    showWahaReauthConfirmDialog = false
                                 )
                             }
                             stopWahaPolling()
@@ -1272,21 +1338,34 @@ class MoreViewModel(
                                     wahaConnectedPhone = null,
                                     wahaQrBase64 = qrData ?: it.wahaQrBase64,
                                     wahaStatusError = null,
-                                    wahaPairingError = null
+                                    wahaPairingError = null,
+                                    wahaDiagnosticSummary = null,
+                                    wahaRequiresReauth = false
                                 )
                             }
                         }
 
                         else -> {
-                            // STOPPED / DISCONNECTED / NOT_FOUND
+                            // STOPPED / DISCONNECTED / NOT_FOUND or unknown future WAHA status
                             consecutivePollErrors = 0
+                            val isUnknownFuture = !WahaSessionNormalizer.isKnownStatus(normalizedStatus)
+                            val serverMsg = if (isUnknownFuture) {
+                                resJson.optString("message").takeIf { it.isNotBlank() && it != "null" }
+                            } else {
+                                null
+                            }
                             _uiState.update {
                                 it.copy(
                                     wahaSessionStatus = normalizedStatus,
                                     wahaConnectedPhone = null,
                                     wahaQrBase64 = null,
-                                    wahaStatusError = null
+                                    wahaStatusError = serverMsg,
+                                    wahaDiagnosticSummary = if (isUnknownFuture) diagSummary else null,
+                                    wahaRequiresReauth = false
                                 )
+                            }
+                            if (isUnknownFuture) {
+                                stopWahaPolling()
                             }
                         }
                     }
@@ -1380,7 +1459,11 @@ class MoreViewModel(
                                 isPairingCodeExpired = false,
                                 isPollingTimedOut = false,
                                 wahaPairingError = null,
-                                wahaStatusError = null
+                                wahaStatusError = null,
+                                wahaDiagnosticSummary = null,
+                                wahaRequiresReauth = false,
+                                showWahaReauthConfirmDialog = false,
+                                isReinitializingWaha = false
                             )
                         }
                         stopWahaPolling()
@@ -1472,6 +1555,8 @@ class MoreViewModel(
                 pairingCodeError = null,
                 wahaPairingError = null,
                 wahaStatusError = null,
+                wahaDiagnosticSummary = null,
+                wahaRequiresReauth = false,
                 isPollingTimedOut = false,
                 isPairingCodeExpired = false,
                 pairingCode = null
@@ -1548,11 +1633,13 @@ class MoreViewModel(
                         }
 
                         val reportedErrStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
+                        val diagSummary = WahaSessionNormalizer.extractDiagnosticSummary(resJson)
+                        val requiresReauth = resJson?.optBoolean("requires_reauth", false) == true
 
                         if (com.example.BuildConfig.DEBUG) {
                             android.util.Log.e(
                                 "WahaSession",
-                                "[PAIRING_CODE] Phase: HTTP_ERROR | HTTP: $code | ExtractedError: $errorDescription | StateBefore: $stateBefore | StateAfter: ${reportedErrStatus ?: _uiState.value.wahaSessionStatus}"
+                                "[PAIRING_CODE] Phase: HTTP_ERROR | HTTP: $code | ExtractedError: $errorDescription | StateBefore: $stateBefore | StateAfter: ${reportedErrStatus ?: _uiState.value.wahaSessionStatus} | RequiresReauth: $requiresReauth"
                             )
                         }
 
@@ -1560,7 +1647,9 @@ class MoreViewModel(
                             current.copy(
                                 isRequestingPairingCode = false,
                                 wahaSessionStatus = reportedErrStatus ?: current.wahaSessionStatus,
-                                pairingCodeError = errorDescription
+                                pairingCodeError = errorDescription,
+                                wahaDiagnosticSummary = diagSummary,
+                                wahaRequiresReauth = requiresReauth
                             )
                         }
                         return@launch
@@ -1569,10 +1658,14 @@ class MoreViewModel(
                     val success = resJson?.optBoolean("success", false) ?: false
                     if (!success) {
                         val msg = resJson?.optString("message")?.takeIf { it.isNotBlank() } ?: "فشل جلب كود الربط"
+                        val diagSummary = WahaSessionNormalizer.extractDiagnosticSummary(resJson)
+                        val requiresReauth = resJson?.optBoolean("requires_reauth", false) == true
                         _uiState.update {
                             it.copy(
                                 isRequestingPairingCode = false,
-                                pairingCodeError = msg
+                                pairingCodeError = msg,
+                                wahaDiagnosticSummary = diagSummary,
+                                wahaRequiresReauth = requiresReauth
                             )
                         }
                         return@launch
@@ -1594,7 +1687,10 @@ class MoreViewModel(
                                 isPairingCodeExpired = false,
                                 isPollingTimedOut = false,
                                 pairingCodeError = null,
-                                wahaStatusError = null
+                                wahaStatusError = null,
+                                wahaDiagnosticSummary = null,
+                                wahaRequiresReauth = false,
+                                showWahaReauthConfirmDialog = false
                             )
                         }
                         refreshTeacherSessionSilently()
@@ -1671,6 +1767,152 @@ class MoreViewModel(
                     it.copy(
                         isRequestingPairingCode = false,
                         pairingCodeError = "حدث خطأ غير متوقع: ${e.localizedMessage ?: "خطأ داخلي"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun requestWahaReauthConfirmation() {
+        _uiState.update { it.copy(showWahaReauthConfirmDialog = true) }
+    }
+
+    fun dismissWahaReauthConfirmation() {
+        _uiState.update { it.copy(showWahaReauthConfirmDialog = false) }
+    }
+
+    fun confirmWahaReauthAndRestart() {
+        if (_uiState.value.isReinitializingWaha) return
+        startWahaJob?.cancel()
+        pairingJob?.cancel()
+        immediateCheckJob?.cancel()
+        stopWahaPolling()
+        val reqGen = operationGeneration.incrementAndGet()
+        val expectedTeacherId = resolveTeacherId()
+
+        _uiState.update {
+            it.copy(
+                showWahaReauthConfirmDialog = false,
+                isReinitializingWaha = true,
+                isStartingWaha = true,
+                wahaPairingError = null,
+                wahaStatusError = null,
+                pairingCodeError = null,
+                pairingCode = null,
+                isPairingCodeExpired = false,
+                isPollingTimedOut = false
+            )
+        }
+
+        startWahaJob = viewModelScope.launch {
+            try {
+                val token = SupabaseClientProvider.client.auth.currentAccessTokenOrNull()
+                val jsonObject = JSONObject().apply {
+                    put("action", "REINIT_AFTER_CONFIRMATION")
+                    put("confirm_logout", true)
+                }
+                val requestBody = jsonObject.toString().toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull())
+                val requestBuilder = Request.Builder()
+                    .url(wahaSessionUrl)
+                    .post(requestBody)
+                if (!token.isNullOrBlank()) {
+                    requestBuilder.header("Authorization", "Bearer $token")
+                }
+
+                val response = withContext(ioDispatcher) {
+                    okHttpClient.newCall(requestBuilder.build()).execute()
+                }
+
+                response.use { res ->
+                    val responseStr = res.body?.string() ?: ""
+                    val resJson = try {
+                        if (responseStr.isNotBlank()) JSONObject(responseStr) else null
+                    } catch (_: Exception) {
+                        null
+                    }
+
+                    if (!isResponseValidForSession(resJson, expectedTeacherId, reqGen)) {
+                        _uiState.update { it.copy(isReinitializingWaha = false, isStartingWaha = false) }
+                        return@launch
+                    }
+
+                    val diagSummary = WahaSessionNormalizer.extractDiagnosticSummary(resJson)
+
+                    if (!res.isSuccessful || resJson?.optBoolean("success", false) != true) {
+                        val errMsg = resJson?.optString("message")?.takeIf { it.isNotBlank() && it != "null" }
+                            ?: "تعذر فصل الجلسة وإعادة تهيئتها (رمز الخطأ: ${res.code})"
+                        val errStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
+                            ?: WahaSessionNormalizer.STATUS_FAILED
+                        _uiState.update {
+                            it.copy(
+                                isReinitializingWaha = false,
+                                isStartingWaha = false,
+                                wahaSessionStatus = errStatus,
+                                wahaConnectedPhone = null,
+                                wahaQrBase64 = null,
+                                wahaPairingError = errMsg,
+                                wahaDiagnosticSummary = diagSummary ?: it.wahaDiagnosticSummary
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val normalizedStatus = WahaSessionNormalizer.extractStatusFromJson(resJson)
+                        ?: WahaSessionNormalizer.STATUS_SCAN_QR_CODE
+                    val qrData = extractQrData(resJson)
+
+                    if (WahaSessionNormalizer.isConnected(normalizedStatus)) {
+                        val connectedPhone = resJson.optString("connected_phone", "")
+                            .takeIf { it.isNotBlank() && it != "null" }
+                        _uiState.update {
+                            it.copy(
+                                isReinitializingWaha = false,
+                                isStartingWaha = false,
+                                wahaSessionStatus = WahaSessionNormalizer.STATUS_CONNECTED,
+                                wahaConnectedPhone = connectedPhone,
+                                wahaQrBase64 = null,
+                                wahaPairingError = null,
+                                wahaStatusError = null,
+                                wahaDiagnosticSummary = null,
+                                wahaRequiresReauth = false
+                            )
+                        }
+                        refreshTeacherSessionSilently()
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                isReinitializingWaha = false,
+                                isStartingWaha = false,
+                                wahaSessionStatus = normalizedStatus,
+                                wahaConnectedPhone = null,
+                                wahaQrBase64 = qrData,
+                                wahaPairingError = null,
+                                wahaStatusError = null,
+                                wahaDiagnosticSummary = null,
+                                wahaRequiresReauth = false
+                            )
+                        }
+                        if (WahaSessionNormalizer.isWaitingForPairing(normalizedStatus)) {
+                            startWahaPolling()
+                        }
+                    }
+                }
+            } catch (e: java.io.IOException) {
+                if (reqGen != operationGeneration.get()) return@launch
+                _uiState.update {
+                    it.copy(
+                        isReinitializingWaha = false,
+                        isStartingWaha = false,
+                        wahaPairingError = "تعذر الاتصال بالخادم أثناء إعادة التهيئة."
+                    )
+                }
+            } catch (e: Exception) {
+                if (reqGen != operationGeneration.get()) return@launch
+                _uiState.update {
+                    it.copy(
+                        isReinitializingWaha = false,
+                        isStartingWaha = false,
+                        wahaPairingError = "حدث خطأ غير متوقع أثناء إعادة التهيئة: ${e.localizedMessage ?: "خطأ"}"
                     )
                 }
             }

@@ -116,6 +116,7 @@ object SupabaseClientProvider {
                     .removeSuffix("/waha-session")
                     .removeSuffix("/waha-webhook")
                     .removeSuffix("/studentmanager-notification-worker")
+                    .removeSuffix("/send-subscription-receipt")
             }
         } else {
             val cleanBase = baseUrl.trim().trimEnd('/')

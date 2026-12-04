@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.BuildConfig
 import com.example.core.model.SubscriptionPlan
 import com.example.core.model.TeacherSubscription
 import com.example.core.model.TeacherSubscriptionRequest
@@ -12,8 +13,6 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.query.Order
 import io.github.jan.supabase.postgrest.rpc
-import io.github.jan.supabase.storage.storage
-import io.ktor.http.ContentType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -24,10 +23,20 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class SupabaseSubscriptionRepository(
     private val client: SupabaseClient = SupabaseClientProvider.client,
@@ -35,12 +44,36 @@ class SupabaseSubscriptionRepository(
         SupabaseClientProvider.mockTeacherId
             ?: try { client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
     },
+    private val accessTokenProvider: () -> String? = {
+        try { client.auth.currentAccessTokenOrNull() } catch (_: Exception) { null }
+    },
+    private val publishableKeyProvider: () -> String = {
+        try { BuildConfig.SUPABASE_PUBLISHABLE_KEY } catch (_: Exception) { "" }
+    },
+    private val edgeFunctionUrlProvider: (String) -> String = { fn ->
+        SupabaseClientProvider.getEdgeFunctionUrl(fn)
+    },
+    private val httpClient: OkHttpClient = defaultReceiptHttpClient,
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
     },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val uploadTimeoutMs: Long = 45_000L
 ) : SubscriptionRepository {
+
+    companion object {
+        const val SEND_RECEIPT_FUNCTION_NAME = "send-subscription-receipt"
+
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private val defaultReceiptHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(45, TimeUnit.SECONDS)
+                .build()
+        }
+    }
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -141,96 +174,167 @@ class SupabaseSubscriptionRepository(
             history
         }
 
+    override suspend fun sendReceiptToWhatsApp(params: ReceiptWhatsAppSendParams): Result<String> =
+        withContext(ioDispatcher) {
+            val authorizedId = resolveAuthorizedTeacherId(params.teacherId)
+                ?: return@withContext Result.failure(IllegalStateException("غير مصرح أو انتهت الجلسة."))
+
+            if (params.bytes.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("الملف المختار فارغ أو تالف."))
+            }
+            if (params.bytes.size > ReceiptFileProcessor.MAX_UPLOAD_BYTES) {
+                return@withContext Result.failure(IllegalArgumentException("حجم الإيصال يتجاوز الحد المسموح به (5 ميجابايت)."))
+            }
+
+            val normalizedMime = when (params.mimeType.lowercase().trim()) {
+                "image/jpg", ReceiptFileProcessor.MIME_JPEG -> ReceiptFileProcessor.MIME_JPEG
+                ReceiptFileProcessor.MIME_PNG -> ReceiptFileProcessor.MIME_PNG
+                ReceiptFileProcessor.MIME_WEBP -> ReceiptFileProcessor.MIME_WEBP
+                ReceiptFileProcessor.MIME_PDF -> ReceiptFileProcessor.MIME_PDF
+                else -> return@withContext Result.failure(
+                    IllegalArgumentException("نوع الملف غير مدعوم. يرجى اختيار صورة (JPG/PNG/WEBP) أو ملف PDF.")
+                )
+            }
+
+            val detectedMagicMime = ReceiptFileProcessor.detectMimeTypeFromBytes(params.bytes)
+            if (detectedMagicMime != null && detectedMagicMime != normalizedMime) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("محتوى الملف لا يطابق صيغة الصورة أو PDF المحددة.")
+                )
+            }
+            if (detectedMagicMime == null) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("تعذر التحقق من صيغة الملف. يرجى اختيار صورة صالحة (JPG/PNG/WEBP) أو ملف PDF.")
+                )
+            }
+
+            val expectedExt = when (normalizedMime) {
+                ReceiptFileProcessor.MIME_PNG -> "png"
+                ReceiptFileProcessor.MIME_WEBP -> "webp"
+                ReceiptFileProcessor.MIME_PDF -> "pdf"
+                else -> "jpg"
+            }
+            val cleanName = params.fileName
+                .substringAfterLast('/')
+                .substringAfterLast('\\')
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trim('_')
+                .let { base ->
+                    if (base.isBlank()) {
+                        ReceiptFileProcessor.buildSafeStorageFileName(expectedExt)
+                    } else if (base.contains('.')) {
+                        base
+                    } else {
+                        "$base.$expectedExt"
+                    }
+                }
+
+            val token = accessTokenProvider()?.trim()
+            if (token.isNullOrBlank()) {
+                return@withContext Result.failure(
+                    IllegalStateException("انتهت جلسة تسجيل الدخول. يرجى إعادة تسجيل الدخول والمحاولة مرة أخرى.")
+                )
+            }
+
+            val endpointUrl = edgeFunctionUrlProvider(SEND_RECEIPT_FUNCTION_NAME).trim()
+            if (endpointUrl.isBlank() || endpointUrl.contains("placeholder", ignoreCase = true)) {
+                return@withContext Result.failure(
+                    IllegalStateException("خدمة إرسال الإيصال غير مهيأة في إعدادات التطبيق.")
+                )
+            }
+
+            val effectiveIdempotencyKey = params.idempotencyKey.trim().ifBlank {
+                UUID.randomUUID().toString()
+            }
+            val fileBase64 = ReceiptFileProcessor.encodeBase64(params.bytes)
+
+            val payloadJson = buildJsonObject {
+                put("planId", params.planId)
+                put("billingPeriod", params.billingPeriod.ifBlank { "monthly" })
+                put("payerPhone", params.payerPhone.trim())
+                params.transferReference?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                    put("transferReference", it)
+                }
+                put("idempotencyKey", effectiveIdempotencyKey)
+                put("fileName", cleanName)
+                put("mimeType", normalizedMime)
+                put("fileBase64", fileBase64)
+            }.toString()
+
+            val requestBuilder = Request.Builder()
+                .url(endpointUrl)
+                .post(payloadJson.toRequestBody(JSON_MEDIA_TYPE))
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/json")
+
+            val publishableKey = publishableKeyProvider().trim()
+            if (publishableKey.isNotEmpty()) {
+                requestBuilder.header("apikey", publishableKey)
+            }
+
+            try {
+                withTimeout(uploadTimeoutMs) {
+                    httpClient.newCall(requestBuilder.build()).execute().use { response ->
+                        val responseBody = response.body?.string().orEmpty()
+                        if (!isStillAuthorized(authorizedId)) {
+                            return@withTimeout Result.failure(
+                                IllegalStateException("انتهت جلسة تسجيل الدخول أثناء إرسال الإيصال.")
+                            )
+                        }
+
+                        val parsed = try {
+                            if (responseBody.isNotBlank()) json.parseToJsonElement(responseBody).jsonObject else null
+                        } catch (_: Exception) {
+                            null
+                        }
+
+                        val serverSuccess = parsed?.get("success")?.jsonPrimitive?.booleanOrNull == true
+                        val serverMessage = parsed?.get("message")?.jsonPrimitive?.contentOrNull
+                            ?: parsed?.get("error")?.jsonPrimitive?.contentOrNull
+
+                        if (!response.isSuccessful || !serverSuccess) {
+                            val mappedMsg = mapEdgeReceiptError(response.code, serverMessage)
+                            return@withTimeout Result.failure(Exception(mappedMsg))
+                        }
+
+                        val receiptReference = parsed?.get("receiptReference")?.jsonPrimitive?.contentOrNull
+                            ?.trim()
+                            ?.takeIf { it.isNotBlank() }
+                            ?: parsed?.get("messageId")?.jsonPrimitive?.contentOrNull
+                                ?.trim()
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let { "whatsapp://waha/$it" }
+                            ?: return@withTimeout Result.failure(
+                                Exception("لم يؤكد الخادم إرسال الإيصال إلى واتساب الإدارة. يرجى إعادة المحاولة.")
+                            )
+
+                        Result.success(receiptReference)
+                    }
+                }
+            } catch (_: TimeoutCancellationException) {
+                Result.failure(Exception("انتهت مهلة إرسال الإيصال إلى واتساب الإدارة. يرجى التحقق من الإنترنت والمحاولة مرة أخرى."))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(Exception(mapUploadExceptionToArabic(e), e))
+            }
+        }
+
     override suspend fun uploadReceipt(
         bytes: ByteArray,
         fileName: String,
         teacherId: String,
         mimeType: String
-    ): Result<String> = withContext(ioDispatcher) {
-        val authorizedId = resolveAuthorizedTeacherId(teacherId)
-            ?: return@withContext Result.failure(IllegalStateException("غير مصرح أو انتهت الجلسة."))
+    ): Result<String> = sendReceiptToWhatsApp(
+        ReceiptWhatsAppSendParams(
+            bytes = bytes,
+            fileName = fileName,
+            teacherId = teacherId,
+            mimeType = mimeType
+        )
+    )
 
-        if (bytes.isEmpty()) {
-            return@withContext Result.failure(IllegalArgumentException("الملف المختار فارغ أو تالف."))
-        }
-        if (bytes.size > ReceiptFileProcessor.MAX_UPLOAD_BYTES) {
-            return@withContext Result.failure(IllegalArgumentException("حجم الإيصال يتجاوز الحد المسموح به (5 ميجابايت)."))
-        }
-
-        val normalizedMime = mimeType.lowercase().trim()
-        val resolvedContentType = when (normalizedMime) {
-            "image/jpeg", "image/jpg" -> ContentType.Image.JPEG
-            "image/png" -> ContentType.Image.PNG
-            "image/webp" -> ContentType.parse("image/webp")
-            "application/pdf" -> ContentType.Application.Pdf
-            else -> return@withContext Result.failure(
-                IllegalArgumentException("نوع الملف غير مدعوم. يرجى اختيار صورة (JPG/PNG/WEBP) أو ملف PDF.")
-            )
-        }
-
-        val expectedExt = when (normalizedMime) {
-            "image/png" -> "png"
-            "image/webp" -> "webp"
-            "application/pdf" -> "pdf"
-            else -> "jpg"
-        }
-        val cleanName = fileName
-            .substringAfterLast('/')
-            .substringAfterLast('\\')
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .trim('_')
-            .let { base ->
-                if (base.isBlank()) {
-                    ReceiptFileProcessor.buildSafeStorageFileName(expectedExt)
-                } else if (base.contains('.')) {
-                    base
-                } else {
-                    "$base.$expectedExt"
-                }
-            }
-
-        try {
-            val bucket = client.storage.from("subscription-receipts")
-            val filePath = "$authorizedId/$cleanName"
-            withTimeout(uploadTimeoutMs) {
-                bucket.upload(filePath, bytes) {
-                    // Use unique object paths with upsert = false so private buckets that
-                    // only grant INSERT (and not UPDATE/SELECT) to teachers succeed.
-                    upsert = false
-                    contentType = resolvedContentType
-                }
-            }
-            if (!isStillAuthorized(authorizedId)) {
-                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء رفع الإيصال."))
-            }
-            Result.success(filePath)
-        } catch (_: TimeoutCancellationException) {
-            Result.failure(Exception("انتهت مهلة رفع الإيصال. يرجى التحقق من سرعة الإنترنت والمحاولة مرة أخرى."))
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            val userMsg = mapUploadExceptionToArabic(e)
-            Result.failure(Exception(userMsg, e))
-        }
-    }
-
-    override suspend fun deleteReceipt(receiptPath: String): Result<Unit> = withContext(ioDispatcher) {
-        val teacherId = resolveActiveTeacherId()
-            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة."))
-        val normalized = receiptPath.trim()
-        if (normalized.isBlank() || !normalized.startsWith("$teacherId/")) {
-            return@withContext Result.success(Unit)
-        }
-        return@withContext try {
-            client.storage.from("subscription-receipts").delete(normalized)
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            // Private receipt buckets may disallow DELETE via RLS; do not block replacing the file.
-            Result.success(Unit)
-        }
-    }
+    override suspend fun deleteReceipt(receiptPath: String): Result<Unit> = Result.success(Unit)
 
     @Serializable
     private data class SubscriptionRpcParams(
@@ -288,6 +392,15 @@ class SupabaseSubscriptionRepository(
             val idempotentReplay = try {
                 jsonObj["idempotent_replay"]?.jsonPrimitive?.boolean ?: false
             } catch (_: Exception) { false }
+            val rpcError = try {
+                jsonObj["error"]?.jsonPrimitive?.content ?: jsonObj["message"]?.jsonPrimitive?.content
+            } catch (_: Exception) { null }
+
+            if (!success) {
+                return@withContext Result.failure(
+                    Exception(rpcError?.takeIf { it.isNotBlank() } ?: "فشل تسجيل طلب الاشتراك على الخادم.")
+                )
+            }
 
             Result.success(
                 SubmitSubscriptionResult(
@@ -315,7 +428,7 @@ class SupabaseSubscriptionRepository(
                 rawMsg.contains("teacher_not_active", ignoreCase = true) ->
                     "حسابك غير نشط. يرجى التواصل مع الدعم."
                 rawMsg.contains("receipt_not_found", ignoreCase = true) ->
-                    "لم يتم العثور على إيصال الدفع في الخادم. يرجى رفع الإيصال مجدداً."
+                    "دالة تسجيل الاشتراك على الخادم ما زالت تتطلب مسار تخزين قديم (receipt_not_found). يرجى تحديث الدالة لتقبل الإرسال عبر واتساب."
                 rawMsg.contains("teacher_in_organization", ignoreCase = true) ->
                     "أنت مسجل في مؤسسة. يرجى استخدام نظام اشتراكات المؤسسة."
                 rawMsg.contains("idempotency", ignoreCase = true) ->
@@ -331,22 +444,22 @@ class SupabaseSubscriptionRepository(
         }
     }
 
+    private fun mapEdgeReceiptError(statusCode: Int, serverMessage: String?): String {
+        val cleanServerMsg = serverMessage?.trim()?.takeIf { it.isNotBlank() }
+        return when (statusCode) {
+            401, 403 -> cleanServerMsg ?: "غير مصرح بإرسال الإيصال. يرجى إعادة تسجيل الدخول والمحاولة مرة أخرى."
+            409 -> cleanServerMsg ?: "جاري إرسال هذا الإيصال بالفعل، يرجى الانتظار."
+            413 -> cleanServerMsg ?: "حجم الإيصال يتجاوز الحد المسموح به (5 ميجابايت)."
+            415 -> cleanServerMsg ?: "صيغة الملف غير مدعومة. يرجى اختيار صورة JPG/PNG/WEBP أو ملف PDF."
+            502, 503 -> cleanServerMsg ?: "تعذر توصيل الإيصال إلى واتساب الإدارة حالياً. يرجى إعادة المحاولة."
+            else -> cleanServerMsg ?: "تعذر إرسال الإيصال إلى واتساب الإدارة. يرجى المحاولة مرة أخرى."
+        }
+    }
+
     private fun mapUploadExceptionToArabic(e: Throwable): String {
         if (e.isOfflineOrNetworkError()) {
-            return "لا يوجد اتصال بالإنترنت، تعذر رفع الإيصال. يرجى التحقق من الشبكة والمحاولة مرة أخرى."
+            return "لا يوجد اتصال بالإنترنت، تعذر إرسال الإيصال إلى واتساب الإدارة. يرجى التحقق من الشبكة والمحاولة مرة أخرى."
         }
-        val msg = "${e.message.orEmpty()} ${e.localizedMessage.orEmpty()}".lowercase()
-        return when {
-            msg.contains("payload too large") || msg.contains("413") || msg.contains("maximum allowed size") ->
-                "حجم الإيصال يتجاوز الحد المسموح به على الخادم."
-            msg.contains("mime") || msg.contains("415") || msg.contains("unsupported") ->
-                "صيغة الملف غير مدعومة في الخادم. يرجى اختيار صورة JPG/PNG/WEBP أو ملف PDF."
-            msg.contains("row-level security") || msg.contains("unauthorized") || msg.contains("403") || msg.contains("401") ->
-                "غير مصرح برفع الإيصال. يرجى إعادة تسجيل الدخول والمحاولة مرة أخرى."
-            msg.contains("bucket not found") || msg.contains("404") ->
-                "مسار حفظ الإيصالات غير متاح حالياً على الخادم."
-            else ->
-                "تعذر رفع الإيصال إلى الخادم. يرجى المحاولة مرة أخرى."
-        }
+        return "تعذر إرسال الإيصال إلى واتساب الإدارة. يرجى المحاولة مرة أخرى."
     }
 }

@@ -36,7 +36,7 @@ object ReceiptFileProcessor {
     const val MIME_PDF = "application/pdf"
 
     const val MAX_UPLOAD_BYTES = 5 * 1024 * 1024 // 5 MB
-    private const val MAX_RAW_READ_BYTES = 25 * 1024 * 1024 // 25 MB safety cap before compression
+    const val MAX_RAW_READ_BYTES = 25 * 1024 * 1024 // 25 MB safety cap before compression
     private const val MAX_IMAGE_DIMENSION_PX = 1920
     private const val SHARE_CACHE_DIR = "receipt_share"
 
@@ -55,43 +55,65 @@ object ReceiptFileProcessor {
     suspend fun processUri(
         context: Context,
         uri: Uri,
-        ioDispatcher: CoroutineDispatcher = AppDispatchers.io
+        ioDispatcher: CoroutineDispatcher = AppDispatchers.io,
+        maxUploadBytes: Int = MAX_UPLOAD_BYTES,
+        maxRawReadBytes: Int = MAX_RAW_READ_BYTES
     ): Result<ProcessedReceipt> = withContext(ioDispatcher) {
+        if (uri == Uri.EMPTY || uri.toString().isBlank()) {
+            return@withContext Result.failure(
+                IllegalArgumentException("لم يتم العثور على رابط صالح للملف المختار.")
+            )
+        }
         try {
             val contentResolver = context.contentResolver
             var queriedName: String? = null
             var queriedSize: Long? = null
 
-            contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (nameIdx != -1) {
-                        queriedName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }
-                    }
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (sizeIdx != -1 && !cursor.isNull(sizeIdx)) {
-                        queriedSize = cursor.getLong(sizeIdx)
+            try {
+                contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (nameIdx != -1) {
+                            queriedName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() }
+                        }
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (sizeIdx != -1 && !cursor.isNull(sizeIdx)) {
+                            queriedSize = cursor.getLong(sizeIdx)
+                        }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Some OEM ContentProviders reject metadata queries even when openInputStream works.
             }
 
-            val resolverMime = contentResolver.getType(uri)?.lowercase()?.trim()
+            val resolverMime = try {
+                contentResolver.getType(uri)?.lowercase()?.trim()
+            } catch (_: Exception) {
+                null
+            }
 
-            // Early reject obviously oversized PDFs before reading into memory
-            if (resolverMime == MIME_PDF && queriedSize != null && queriedSize!! > MAX_UPLOAD_BYTES) {
+            // Early reject obviously oversized files before reading into memory
+            if (resolverMime == MIME_PDF && queriedSize != null && queriedSize!! > maxUploadBytes) {
                 return@withContext Result.failure(
                     IllegalArgumentException("حجم ملف PDF يتجاوز الحد المسموح به (5 ميجابايت).")
                 )
             }
+            if (queriedSize != null && queriedSize!! > maxRawReadBytes) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("حجم الملف المختار يتجاوز الحد المسموح به (5 ميجابايت).")
+                )
+            }
 
             val rawBytes = contentResolver.openInputStream(uri)?.use { input ->
-                readStreamWithLimit(input, MAX_RAW_READ_BYTES)
+                readStreamWithLimit(input, maxRawReadBytes)
             } ?: return@withContext Result.failure(
                 IOException("تعذر فتح الملف المحدد. يرجى اختيار الملف مرة أخرى.")
             )
@@ -111,12 +133,12 @@ object ReceiptFileProcessor {
             )
 
             val processed = if (detectedMime == MIME_PDF) {
-                if (rawBytes.size > MAX_UPLOAD_BYTES) {
+                if (rawBytes.size > maxUploadBytes) {
                     return@withContext Result.failure(
                         IllegalArgumentException("حجم ملف PDF يتجاوز الحد المسموح به (5 ميجابايت).")
                     )
                 }
-                val displayName = ensureDisplayName(queriedName, "receipt.pdf", "pdf")
+                val displayName = ensureDisplayName(queriedName ?: uri.lastPathSegment, "receipt.pdf", "pdf")
                 val storageFileName = buildSafeStorageFileName("pdf")
                 val cachePath = writeTempShareFile(context, storageFileName, rawBytes)
                 ProcessedReceipt(
@@ -130,7 +152,11 @@ object ReceiptFileProcessor {
             } else {
                 val (finalBytes, finalMime, ext) = compressImageIfNeeded(rawBytes, detectedMime)
                     ?: return@withContext Result.failure(
-                        IllegalArgumentException("تعذر قراءة الصورة المختارة. يرجى اختيار صورة صالحة.")
+                        if (rawBytes.size > maxUploadBytes) {
+                            IllegalArgumentException("حجم الصورة يتجاوز الحد المسموح به (5 ميجابايت).")
+                        } else {
+                            IllegalArgumentException("تعذر قراءة الصورة المختارة. يرجى اختيار صورة صالحة.")
+                        }
                     )
 
                 if (finalBytes.isEmpty()) {
@@ -138,13 +164,13 @@ object ReceiptFileProcessor {
                         IllegalArgumentException("تعذر معالجة الصورة المختارة.")
                     )
                 }
-                if (finalBytes.size > MAX_UPLOAD_BYTES) {
+                if (finalBytes.size > maxUploadBytes) {
                     return@withContext Result.failure(
-                        IllegalArgumentException("حجم الصورة بعد الضغط ما زال يتجاوز 5 ميجابايت.")
+                        IllegalArgumentException("حجم الصورة بعد الضغط ما زال يتجاوز الحد المسموح به (5 ميجابايت).")
                     )
                 }
 
-                val displayName = ensureDisplayName(queriedName, "receipt.$ext", ext)
+                val displayName = ensureDisplayName(queriedName ?: uri.lastPathSegment, "receipt.$ext", ext)
                 val storageFileName = buildSafeStorageFileName(ext)
                 val cachePath = writeTempShareFile(context, storageFileName, finalBytes)
                 ProcessedReceipt(
@@ -168,6 +194,73 @@ object ReceiptFileProcessor {
             Result.failure(e)
         } catch (_: Exception) {
             Result.failure(IOException("تعذر قراءة الملف المختار. يرجى اختيار صورة أو ملف PDF صالح."))
+        }
+    }
+
+    fun extractDisplayNameFromUri(context: Context, uri: Uri): String {
+        try {
+            context.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx != -1) {
+                        val name = cursor.getString(idx)?.trim()
+                        if (!name.isNullOrBlank()) return name
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.substringAfterLast(':')
+            ?.trim()
+            .orEmpty()
+    }
+
+    fun decodeThumbnailBitmap(
+        cacheFilePath: String?,
+        bytes: ByteArray?,
+        maxSizePx: Int = 320
+    ): Bitmap? {
+        return try {
+            val file = cacheFilePath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            if (file != null) {
+                BitmapFactory.decodeFile(file.absolutePath, bounds)
+            } else if (bytes != null && bytes.isNotEmpty()) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            } else {
+                return null
+            }
+
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                return if (file != null) {
+                    BitmapFactory.decodeFile(file.absolutePath)
+                } else if (bytes != null && bytes.isNotEmpty()) {
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                } else {
+                    null
+                }
+            }
+
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxSizePx)
+            }
+            if (file != null) {
+                BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+            } else if (bytes != null && bytes.isNotEmpty()) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -267,6 +360,30 @@ object ReceiptFileProcessor {
         val cleanExt = extension.lowercase().replace(Regex("[^a-z0-9]"), "").ifBlank { "jpg" }
         val suffix = UUID.randomUUID().toString().replace("-", "").take(8)
         return "receipt_${nowMs}_$suffix.$cleanExt"
+    }
+
+    private const val BASE64_ALPHABET =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+    fun encodeBase64(bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val out = StringBuilder(((bytes.size + 2) / 3) * 4)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val hasB1 = i + 1 < bytes.size
+            val hasB2 = i + 2 < bytes.size
+            val b1 = if (hasB1) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (hasB2) bytes[i + 2].toInt() and 0xFF else 0
+
+            val triple = (b0 shl 16) or (b1 shl 8) or b2
+            out.append(BASE64_ALPHABET[(triple ushr 18) and 0x3F])
+            out.append(BASE64_ALPHABET[(triple ushr 12) and 0x3F])
+            out.append(if (hasB1) BASE64_ALPHABET[(triple ushr 6) and 0x3F] else '=')
+            out.append(if (hasB2) BASE64_ALPHABET[triple and 0x3F] else '=')
+            i += 3
+        }
+        return out.toString()
     }
 
     fun formatFileSizeLabel(bytes: Long): String {

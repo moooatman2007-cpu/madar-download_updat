@@ -8,12 +8,65 @@ import com.example.core.model.TeacherSubscriptionRequest
 sealed interface ReceiptUploadState {
     data object Idle : ReceiptUploadState
 
+    data class Selected(
+        val displayName: String,
+        val mimeType: String,
+        val sizeBytes: Long,
+        val cacheFilePath: String? = null,
+        val selectedUriString: String? = null,
+        val previewBytes: ByteArray? = null
+    ) : ReceiptUploadState {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Selected) return false
+            return displayName == other.displayName &&
+                mimeType == other.mimeType &&
+                sizeBytes == other.sizeBytes &&
+                cacheFilePath == other.cacheFilePath &&
+                selectedUriString == other.selectedUriString &&
+                previewBytes.contentEquals(other.previewBytes)
+        }
+
+        override fun hashCode(): Int {
+            var result = displayName.hashCode()
+            result = 31 * result + mimeType.hashCode()
+            result = 31 * result + sizeBytes.hashCode()
+            result = 31 * result + (cacheFilePath?.hashCode() ?: 0)
+            result = 31 * result + (selectedUriString?.hashCode() ?: 0)
+            result = 31 * result + (previewBytes?.contentHashCode() ?: 0)
+            return result
+        }
+    }
+
     data class Uploading(
         val displayName: String,
         val mimeType: String,
         val sizeBytes: Long,
-        val cacheFilePath: String? = null
-    ) : ReceiptUploadState
+        val cacheFilePath: String? = null,
+        val selectedUriString: String? = null,
+        val previewBytes: ByteArray? = null
+    ) : ReceiptUploadState {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Uploading) return false
+            return displayName == other.displayName &&
+                mimeType == other.mimeType &&
+                sizeBytes == other.sizeBytes &&
+                cacheFilePath == other.cacheFilePath &&
+                selectedUriString == other.selectedUriString &&
+                previewBytes.contentEquals(other.previewBytes)
+        }
+
+        override fun hashCode(): Int {
+            var result = displayName.hashCode()
+            result = 31 * result + mimeType.hashCode()
+            result = 31 * result + sizeBytes.hashCode()
+            result = 31 * result + (cacheFilePath?.hashCode() ?: 0)
+            result = 31 * result + (selectedUriString?.hashCode() ?: 0)
+            result = 31 * result + (previewBytes?.contentHashCode() ?: 0)
+            return result
+        }
+    }
 
     data class Uploaded(
         val displayName: String,
@@ -21,16 +74,71 @@ sealed interface ReceiptUploadState {
         val mimeType: String,
         val sizeBytes: Long,
         val storagePath: String,
-        val cacheFilePath: String? = null
-    ) : ReceiptUploadState
+        val cacheFilePath: String? = null,
+        val selectedUriString: String? = null,
+        val previewBytes: ByteArray? = null
+    ) : ReceiptUploadState {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Uploaded) return false
+            return displayName == other.displayName &&
+                storageFileName == other.storageFileName &&
+                mimeType == other.mimeType &&
+                sizeBytes == other.sizeBytes &&
+                storagePath == other.storagePath &&
+                cacheFilePath == other.cacheFilePath &&
+                selectedUriString == other.selectedUriString &&
+                previewBytes.contentEquals(other.previewBytes)
+        }
+
+        override fun hashCode(): Int {
+            var result = displayName.hashCode()
+            result = 31 * result + storageFileName.hashCode()
+            result = 31 * result + mimeType.hashCode()
+            result = 31 * result + sizeBytes.hashCode()
+            result = 31 * result + storagePath.hashCode()
+            result = 31 * result + (cacheFilePath?.hashCode() ?: 0)
+            result = 31 * result + (selectedUriString?.hashCode() ?: 0)
+            result = 31 * result + (previewBytes?.contentHashCode() ?: 0)
+            return result
+        }
+    }
 
     data class Failed(
         val displayName: String,
         val mimeType: String,
         val sizeBytes: Long,
         val errorMessage: String,
-        val cacheFilePath: String? = null
-    ) : ReceiptUploadState
+        val cacheFilePath: String? = null,
+        val selectedUriString: String? = null,
+        val previewBytes: ByteArray? = null,
+        val canRetryUpload: Boolean = true
+    ) : ReceiptUploadState {
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is Failed) return false
+            return displayName == other.displayName &&
+                mimeType == other.mimeType &&
+                sizeBytes == other.sizeBytes &&
+                errorMessage == other.errorMessage &&
+                cacheFilePath == other.cacheFilePath &&
+                selectedUriString == other.selectedUriString &&
+                canRetryUpload == other.canRetryUpload &&
+                previewBytes.contentEquals(other.previewBytes)
+        }
+
+        override fun hashCode(): Int {
+            var result = displayName.hashCode()
+            result = 31 * result + mimeType.hashCode()
+            result = 31 * result + sizeBytes.hashCode()
+            result = 31 * result + errorMessage.hashCode()
+            result = 31 * result + (cacheFilePath?.hashCode() ?: 0)
+            result = 31 * result + (selectedUriString?.hashCode() ?: 0)
+            result = 31 * result + canRetryUpload.hashCode()
+            result = 31 * result + (previewBytes?.contentHashCode() ?: 0)
+            return result
+        }
+    }
 }
 
 data class SubmittedSubscriptionConfirmation(
@@ -95,7 +203,9 @@ data class SubscriptionPlansUiState(
         }
 
     val isReceiptUploaded: Boolean
-        get() = receiptUploadState is ReceiptUploadState.Uploaded
+        get() = receiptUploadState.let {
+            it is ReceiptUploadState.Uploaded && it.storagePath.isNotBlank()
+        }
 
     val canSubmitRequest: Boolean
         get() = selectedPlan != null &&

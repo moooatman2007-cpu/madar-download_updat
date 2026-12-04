@@ -922,9 +922,12 @@ fun MoreScreen(
                         }
 
                         if (!isDialogConnected &&
-                            (!uiState.wahaStatusError.isNullOrBlank() || WahaSessionNormalizer.isError(uiState.wahaSessionStatus))
+                            (!uiState.wahaStatusError.isNullOrBlank() ||
+                                WahaSessionNormalizer.isError(uiState.wahaSessionStatus) ||
+                                uiState.wahaRequiresReauth)
                         ) {
                             val statusErrText = uiState.wahaStatusError
+                                ?: uiState.wahaPairingError
                                 ?: when (uiState.wahaSessionStatus) {
                                     WahaSessionNormalizer.STATUS_UNAUTHORIZED -> "انتهت جلسة تسجيل الدخول. يرجى تسجيل الدخول مرة أخرى."
                                     WahaSessionNormalizer.STATUS_FAILED -> "فشلت جلسة واتساب. يرجى المحاولة مرة أخرى."
@@ -948,6 +951,15 @@ fun MoreScreen(
                                         color = MaterialTheme.colorScheme.onErrorContainer,
                                         textAlign = TextAlign.Center
                                     )
+                                    if (!uiState.wahaDiagnosticSummary.isNullOrBlank()) {
+                                        Text(
+                                            text = uiState.wahaDiagnosticSummary!!,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.testTag("waha_diagnostic_summary")
+                                        )
+                                    }
                                     OutlinedButton(
                                         onClick = { viewModel.checkStatusImmediately(resumePollingIfWaiting = true) },
                                         shape = RoundedCornerShape(10.dp),
@@ -961,11 +973,33 @@ fun MoreScreen(
                                         Spacer(modifier = Modifier.width(Dimens.Spacing6))
                                         Text("إعادة التحقق", style = MaterialTheme.typography.labelMedium)
                                     }
+                                    if (uiState.wahaRequiresReauth || uiState.wahaSessionStatus == WahaSessionNormalizer.STATUS_FAILED) {
+                                        OutlinedButton(
+                                            onClick = viewModel::requestWahaReauthConfirmation,
+                                            enabled = !uiState.isReinitializingWaha && !uiState.isStartingWaha,
+                                            shape = RoundedCornerShape(10.dp),
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = MaterialTheme.colorScheme.error
+                                            ),
+                                            modifier = Modifier.testTag("request_waha_reinit_button")
+                                        ) {
+                                            Text(
+                                                text = "فصل الجلسة وإعادة الربط",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         } else if (!isDialogConnected &&
-                            uiState.wahaSessionStatus == WahaSessionNormalizer.STATUS_STARTING
+                            (uiState.wahaSessionStatus == WahaSessionNormalizer.STATUS_STARTING ||
+                                WahaSessionNormalizer.isPasskeyRequired(uiState.wahaSessionStatus))
                         ) {
+                            val waitingText = if (WahaSessionNormalizer.isPasskeyRequired(uiState.wahaSessionStatus)) {
+                                "تتطلب جلسة واتساب تأكيد مفتاح المرور (Passkey) من تطبيق واتساب..."
+                            } else {
+                                "جاري تشغيل جلسة واتساب... يرجى الانتظار"
+                            }
                             Surface(
                                 color = Color(0xFFFEF3C7),
                                 shape = RoundedCornerShape(10.dp),
@@ -974,7 +1008,7 @@ fun MoreScreen(
                                     .testTag("waha_starting_banner")
                             ) {
                                 Text(
-                                    text = "جاري تشغيل جلسة واتساب... يرجى الانتظار",
+                                    text = waitingText,
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
                                     color = Color(0xFFB45309),
                                     textAlign = TextAlign.Center,
@@ -1677,6 +1711,49 @@ fun MoreScreen(
                     }
                 },
                 shape = RoundedCornerShape(20.dp)
+            )
+        }
+
+        if (uiState.showWahaReauthConfirmDialog) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissWahaReauthConfirmation,
+                title = {
+                    Text(
+                        text = "تأكيد فصل وإعادة ربط واتساب",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                },
+                text = {
+                    Text(
+                        text = "تحذير: سيؤدي هذا الإجراء إلى فصل جلسة واتساب الحالية لهذا الحساب، وستحتاج إلى إعادة ربط حساب واتساب من جديد عبر كود الربط أو رمز QR. هل تريد المتابعة؟",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = viewModel::confirmWahaReauthAndRestart,
+                        enabled = !uiState.isReinitializingWaha,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("confirm_waha_reauth_button")
+                    ) {
+                        Text("نعم، فصل وإعادة التهيئة", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = viewModel::dismissWahaReauthConfirmation,
+                        enabled = !uiState.isReinitializingWaha,
+                        modifier = Modifier.testTag("cancel_waha_reauth_button")
+                    ) {
+                        Text("إلغاء")
+                    }
+                },
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.testTag("waha_reauth_confirm_dialog")
             )
         }
     }

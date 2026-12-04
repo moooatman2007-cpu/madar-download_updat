@@ -556,22 +556,22 @@ class SubscriptionPlansTest {
     }
 
     @Test
-    fun `supabase repository uploads image and PDF with explicit Content-Type, x-upsert false, and sends explicit null transfer_reference to RPC`() = runBlocking {
+    fun `supabase repository sends image and PDF receipts to WhatsApp Edge Function and sends explicit null transfer_reference to RPC`() = runBlocking {
         var capturedUploadUri: String? = null
         var capturedUploadMethod: String? = null
         var capturedUploadContentType: String? = null
-        var capturedUploadUpsertHeader: String? = null
+        var capturedUploadAuth: String? = null
         var capturedUploadBytes: ByteArray? = null
         var capturedRpcBody: String? = null
 
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/storage/v1/object/") { exchange ->
+        server.createContext("/functions/v1/send-subscription-receipt") { exchange ->
             capturedUploadUri = exchange.requestURI.path
             capturedUploadMethod = exchange.requestMethod
             capturedUploadContentType = exchange.requestHeaders.getFirst("Content-Type")
-            capturedUploadUpsertHeader = exchange.requestHeaders.getFirst("x-upsert")
+            capturedUploadAuth = exchange.requestHeaders.getFirst("Authorization")
             capturedUploadBytes = exchange.requestBody.readBytes()
-            val responseJson = """{"Key":"subscription-receipts/ok","Id":"1"}""".toByteArray()
+            val responseJson = """{"success":true,"receiptReference":"whatsapp://waha/msg_123"}""".toByteArray()
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(200, responseJson.size.toLong())
             exchange.responseBody.use { it.write(responseJson) }
@@ -606,7 +606,9 @@ class SubscriptionPlansTest {
             val repo = SupabaseSubscriptionRepository(
                 client = client,
                 teacherIdProvider = { "teacher-123" },
+                accessTokenProvider = { "test-access-token" },
                 sessionActiveChecker = { true },
+                edgeFunctionUrlProvider = { fn -> "http://127.0.0.1:${server.address.port}/functions/v1/$fn" },
                 ioDispatcher = Dispatchers.IO
             )
 
@@ -618,18 +620,16 @@ class SubscriptionPlansTest {
                 mimeType = ReceiptFileProcessor.MIME_PDF
             )
             assertTrue(
-                "PDF upload failed: ${pdfUploadResult.exceptionOrNull()} cause=${pdfUploadResult.exceptionOrNull()?.cause?.stackTraceToString()}",
+                "PDF receipt send failed: ${pdfUploadResult.exceptionOrNull()} cause=${pdfUploadResult.exceptionOrNull()?.cause?.stackTraceToString()}",
                 pdfUploadResult.isSuccess
             )
-            val storedPdfPath = pdfUploadResult.getOrThrow()
-            assertTrue(storedPdfPath.startsWith("teacher-123/"))
-            assertTrue(storedPdfPath.endsWith(".pdf"))
-            assertFalse("Must return private object path, never public URL", storedPdfPath.contains("http"))
-            assertEquals("/storage/v1/object/subscription-receipts/$storedPdfPath", capturedUploadUri)
-            assertTrue(capturedUploadMethod == "POST" || capturedUploadMethod == "PUT")
-            assertEquals("application/pdf", capturedUploadContentType?.substringBefore(';')?.trim()?.lowercase())
-            assertEquals("false", capturedUploadUpsertHeader?.lowercase())
-            assertArrayEquals(pdfBytes, capturedUploadBytes)
+            val receiptRef = pdfUploadResult.getOrThrow()
+            assertTrue(receiptRef.startsWith("whatsapp://waha/"))
+            assertEquals("/functions/v1/send-subscription-receipt", capturedUploadUri)
+            assertEquals("POST", capturedUploadMethod)
+            assertTrue(capturedUploadContentType?.contains("application/json") == true)
+            assertTrue(capturedUploadAuth?.startsWith("Bearer ") == true)
+            assertNotNull(capturedUploadBytes)
 
             val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 42)
             val imgUploadResult = repo.uploadReceipt(
@@ -639,13 +639,11 @@ class SubscriptionPlansTest {
                 mimeType = ReceiptFileProcessor.MIME_JPEG
             )
             assertTrue(
-                "Image upload failed: ${imgUploadResult.exceptionOrNull()} cause=${imgUploadResult.exceptionOrNull()?.cause?.stackTraceToString()}",
+                "Image receipt send failed: ${imgUploadResult.exceptionOrNull()} cause=${imgUploadResult.exceptionOrNull()?.cause?.stackTraceToString()}",
                 imgUploadResult.isSuccess
             )
-            val storedImgPath = imgUploadResult.getOrThrow()
-            assertTrue(storedImgPath.endsWith(".jpg"))
-            assertEquals("image/jpeg", capturedUploadContentType?.substringBefore(';')?.trim()?.lowercase())
-            assertEquals("false", capturedUploadUpsertHeader?.lowercase())
+            val storedImgRef = imgUploadResult.getOrThrow()
+            assertTrue(storedImgRef.startsWith("whatsapp://waha/"))
 
             val rpcResult = repo.submitSubscriptionRequest(
                 planId = teacherPlan.id,
@@ -653,7 +651,7 @@ class SubscriptionPlansTest {
                 paymentMethod = "vodafone_cash",
                 payerPhone = "01012345678",
                 transferReference = null,
-                receiptPath = storedImgPath,
+                receiptPath = storedImgRef,
                 idempotencyKey = "idem-1"
             )
             assertTrue("RPC failed: ${rpcResult.exceptionOrNull()}", rpcResult.isSuccess)
@@ -661,7 +659,7 @@ class SubscriptionPlansTest {
 
             val rpcJson = Json.parseToJsonElement(capturedRpcBody!!).jsonObject
             assertEquals(teacherPlan.id, rpcJson["p_plan_id"]?.jsonPrimitive?.content)
-            assertEquals(storedImgPath, rpcJson["p_receipt_path"]?.jsonPrimitive?.content)
+            assertEquals(storedImgRef, rpcJson["p_receipt_path"]?.jsonPrimitive?.content)
             assertTrue(
                 "p_transfer_reference must be explicitly null in RPC payload",
                 rpcJson.containsKey("p_transfer_reference") && rpcJson["p_transfer_reference"] is JsonNull
@@ -673,12 +671,12 @@ class SubscriptionPlansTest {
     }
 
     @Test
-    fun `supabase repository upload fails cleanly when server returns 403 or network error`() = runBlocking {
+    fun `supabase repository receipt send fails cleanly when server returns 403 or network error`() = runBlocking {
         val serverHitCount = AtomicInteger(0)
         val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-        server.createContext("/storage/v1/object/") { exchange ->
+        server.createContext("/functions/v1/send-subscription-receipt") { exchange ->
             serverHitCount.incrementAndGet()
-            val err = """{"statusCode":"403","error":"Unauthorized","message":"new row violates row-level security policy"}""".toByteArray()
+            val err = """{"success":false,"error":"غير مصرح"}""".toByteArray()
             exchange.responseHeaders.add("Content-Type", "application/json")
             exchange.sendResponseHeaders(403, err.size.toLong())
             exchange.responseBody.use { it.write(err) }
@@ -706,7 +704,9 @@ class SubscriptionPlansTest {
             val repo = SupabaseSubscriptionRepository(
                 client = client,
                 teacherIdProvider = { "teacher-123" },
+                accessTokenProvider = { "test-access-token" },
                 sessionActiveChecker = { true },
+                edgeFunctionUrlProvider = { fn -> "http://127.0.0.1:${server.address.port}/functions/v1/$fn" },
                 ioDispatcher = Dispatchers.IO
             )
             val result = repo.uploadReceipt(
@@ -715,10 +715,10 @@ class SubscriptionPlansTest {
                 teacherId = "teacher-123",
                 mimeType = ReceiptFileProcessor.MIME_JPEG
             )
-            assertTrue("Expected HTTP 403 upload request to reach mock server", serverHitCount.get() >= 1)
+            assertTrue("Expected HTTP 403 receipt request to reach mock server", serverHitCount.get() >= 1)
             assertTrue(result.isFailure)
             val msg403 = result.exceptionOrNull()?.message.orEmpty()
-            assertTrue("Expected 403 unauthorized error message, got: $msg403", msg403.contains("غير مصرح"))
+            assertTrue("Expected unauthorized error message, got: $msg403", msg403.contains("غير مصرح"))
 
             // Also verify real network failure when server is down
             server.stop(0)

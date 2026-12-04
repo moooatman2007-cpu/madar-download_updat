@@ -40,31 +40,85 @@ fun resolveConfigProperty(key: String, envMap: Map<String, String> = rootEnvMap)
 
 val expectedSupabaseProjectRef = "oknpfsvmopdsgsfbbdcs"
 
+val useStagingEnv = providers.gradleProperty("useStagingEnv")
+  .map { it.equals("true", ignoreCase = true) }
+  .getOrElse(false)
+val gradleStagingProjectRef = providers.gradleProperty("STAGING_PROJECT_REF")
+
+val requestedTaskNames = gradle.startParameter.taskNames
+val hasReleaseTaskRequested = requestedTaskNames.any {
+  it.contains("release", ignoreCase = true)
+}
+
+if (useStagingEnv && hasReleaseTaskRequested) {
+  throw GradleException(
+    "BLOCKED: '-PuseStagingEnv=true' cannot be used with Release/Production tasks ($requestedTaskNames). Production APK must only target '$expectedSupabaseProjectRef'."
+  )
+}
+
+val stagingEnvFileRegular = rootProject.layout.projectDirectory.file(".env.staging")
+val stagingEnvTextProvider = providers.fileContents(stagingEnvFileRegular).asText
+val stagingEnvMap: Map<String, String> = parseEnvContent(stagingEnvTextProvider.orNull ?: "")
+
+fun resolveStagingConfigProperty(
+  stagingKey: String,
+  fallbackFileKey: String,
+  envMap: Map<String, String> = stagingEnvMap
+): String {
+  val sysStaging = providers.environmentVariable(stagingKey).orNull
+  if (!sysStaging.isNullOrBlank()) {
+    return sysStaging.trim()
+  }
+  val fileStaging = envMap[stagingKey]?.trim()
+  if (!fileStaging.isNullOrBlank()) {
+    return fileStaging
+  }
+  return envMap[fallbackFileKey]?.trim() ?: ""
+}
+
+val resolvedStagingProjectRef: String = (
+  gradleStagingProjectRef.orNull?.trim()?.takeIf { it.isNotEmpty() }
+    ?: resolveStagingConfigProperty("STAGING_PROJECT_REF", "STAGING_PROJECT_REF")
+)
+
 fun validateSupabaseConfig(
   supabaseUrl: String,
   supabaseKey: String,
   supabaseEdgeUrl: String,
   hasEnvFile: Boolean,
-  hasSystemEnvUrl: Boolean = false
+  hasSystemEnvUrl: Boolean = false,
+  targetProjectRef: String = expectedSupabaseProjectRef,
+  isStagingMode: Boolean = false
 ): List<String> {
   val errors = mutableListOf<String>()
+  val envFileLabel = if (isStagingMode) ".env.staging" else ".env"
+
+  if (isStagingMode) {
+    if (targetProjectRef.isBlank()) {
+      errors.add("Missing or empty 'STAGING_PROJECT_REF' (set it in '.env.staging', STAGING_PROJECT_REF env var, or -PSTAGING_PROJECT_REF=...).")
+    } else if (targetProjectRef == expectedSupabaseProjectRef) {
+      errors.add("'STAGING_PROJECT_REF' must NOT equal Production project ref '$expectedSupabaseProjectRef'.")
+    }
+  }
 
   if (!hasEnvFile && !hasSystemEnvUrl) {
-    errors.add("Missing root '.env' file. Builds require a real '.env' file or environment variables containing Supabase client configuration for project '$expectedSupabaseProjectRef'.")
+    errors.add("Missing root '$envFileLabel' file. Builds require a real '$envFileLabel' file or environment variables containing Supabase client configuration${if (targetProjectRef.isNotBlank()) " for project '$targetProjectRef'" else ""}.")
   }
 
   if (supabaseUrl.isBlank()) {
-    errors.add("Missing or empty 'SUPABASE_URL' (set it in root '.env' or environment variables).")
+    errors.add("Missing or empty '${if (isStagingMode) "STAGING_SUPABASE_URL" else "SUPABASE_URL"}' (set it in root '$envFileLabel' or environment variables).")
   } else if (supabaseUrl.contains("placeholder", ignoreCase = true)) {
     errors.add("'SUPABASE_URL' contains a placeholder value.")
   } else if (!supabaseUrl.startsWith("https://")) {
     errors.add("'SUPABASE_URL' must start with 'https://'.")
-  } else if (!supabaseUrl.contains(expectedSupabaseProjectRef)) {
-    errors.add("'SUPABASE_URL' does not match expected Supabase project ref '$expectedSupabaseProjectRef'.")
+  } else if (isStagingMode && supabaseUrl.contains(expectedSupabaseProjectRef)) {
+    errors.add("BLOCKED: Staging 'SUPABASE_URL' must NOT point to Production project ref '$expectedSupabaseProjectRef'.")
+  } else if (targetProjectRef.isNotBlank() && !supabaseUrl.contains(targetProjectRef)) {
+    errors.add("'SUPABASE_URL' does not match expected Supabase project ref '$targetProjectRef'.")
   }
 
   if (supabaseKey.isBlank()) {
-    errors.add("Missing or empty 'SUPABASE_PUBLISHABLE_KEY' (set it in root '.env' or environment variables).")
+    errors.add("Missing or empty '${if (isStagingMode) "STAGING_SUPABASE_PUBLISHABLE_KEY" else "SUPABASE_PUBLISHABLE_KEY"}' (set it in root '$envFileLabel' or environment variables).")
   } else if (supabaseKey.contains("placeholder", ignoreCase = true)) {
     errors.add("'SUPABASE_PUBLISHABLE_KEY' contains a placeholder value.")
   } else if (supabaseKey.startsWith("sb_secret_", ignoreCase = true) || supabaseKey.contains("service_role", ignoreCase = true)) {
@@ -72,13 +126,15 @@ fun validateSupabaseConfig(
   }
 
   if (supabaseEdgeUrl.isBlank()) {
-    errors.add("Missing or empty 'SUPABASE_EDGE_FUNCTION_URL' (set it in root '.env' or environment variables).")
+    errors.add("Missing or empty '${if (isStagingMode) "STAGING_SUPABASE_EDGE_FUNCTION_URL" else "SUPABASE_EDGE_FUNCTION_URL"}' (set it in root '$envFileLabel' or environment variables).")
   } else if (supabaseEdgeUrl.contains("placeholder", ignoreCase = true)) {
     errors.add("'SUPABASE_EDGE_FUNCTION_URL' contains a placeholder value.")
   } else if (!supabaseEdgeUrl.startsWith("https://")) {
     errors.add("'SUPABASE_EDGE_FUNCTION_URL' must start with 'https://'.")
-  } else if (!supabaseEdgeUrl.contains(expectedSupabaseProjectRef)) {
-    errors.add("'SUPABASE_EDGE_FUNCTION_URL' does not match expected Supabase project ref '$expectedSupabaseProjectRef'.")
+  } else if (isStagingMode && supabaseEdgeUrl.contains(expectedSupabaseProjectRef)) {
+    errors.add("BLOCKED: Staging 'SUPABASE_EDGE_FUNCTION_URL' must NOT point to Production project ref '$expectedSupabaseProjectRef'.")
+  } else if (targetProjectRef.isNotBlank() && !supabaseEdgeUrl.contains(targetProjectRef)) {
+    errors.add("'SUPABASE_EDGE_FUNCTION_URL' does not match expected Supabase project ref '$targetProjectRef'.")
   }
 
   return errors
@@ -98,9 +154,22 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-    val resolvedSupabaseUrl = resolveConfigProperty("SUPABASE_URL")
-    val resolvedSupabasePublishableKey = resolveConfigProperty("SUPABASE_PUBLISHABLE_KEY")
-    val resolvedSupabaseEdgeFunctionUrl = resolveConfigProperty("SUPABASE_EDGE_FUNCTION_URL")
+    val useStagingConfigForDebug = useStagingEnv && !hasReleaseTaskRequested
+    val resolvedSupabaseUrl = if (useStagingConfigForDebug) {
+      resolveStagingConfigProperty("STAGING_SUPABASE_URL", "SUPABASE_URL")
+    } else {
+      resolveConfigProperty("SUPABASE_URL")
+    }
+    val resolvedSupabasePublishableKey = if (useStagingConfigForDebug) {
+      resolveStagingConfigProperty("STAGING_SUPABASE_PUBLISHABLE_KEY", "SUPABASE_PUBLISHABLE_KEY")
+    } else {
+      resolveConfigProperty("SUPABASE_PUBLISHABLE_KEY")
+    }
+    val resolvedSupabaseEdgeFunctionUrl = if (useStagingConfigForDebug) {
+      resolveStagingConfigProperty("STAGING_SUPABASE_EDGE_FUNCTION_URL", "SUPABASE_EDGE_FUNCTION_URL")
+    } else {
+      resolveConfigProperty("SUPABASE_EDGE_FUNCTION_URL")
+    }
 
     buildConfigField("String", "SUPABASE_URL", "\"$resolvedSupabaseUrl\"")
     buildConfigField("String", "SUPABASE_PUBLISHABLE_KEY", "\"$resolvedSupabasePublishableKey\"")
@@ -175,16 +244,27 @@ android {
 val rawSysSupabaseUrl = providers.environmentVariable("SUPABASE_URL")
 val rawSysSupabaseKey = providers.environmentVariable("SUPABASE_PUBLISHABLE_KEY")
 val rawSysSupabaseEdge = providers.environmentVariable("SUPABASE_EDGE_FUNCTION_URL")
+val rawSysStagingRef = providers.environmentVariable("STAGING_PROJECT_REF")
+val rawSysStagingUrl = providers.environmentVariable("STAGING_SUPABASE_URL")
+val rawSysStagingKey = providers.environmentVariable("STAGING_SUPABASE_PUBLISHABLE_KEY")
+val rawSysStagingEdge = providers.environmentVariable("STAGING_SUPABASE_EDGE_FUNCTION_URL")
 
 val verifySupabaseConfig = tasks.register("verifySupabaseConfig") {
-  description = "Validates that required Supabase client settings (SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, SUPABASE_EDGE_FUNCTION_URL) are configured in .env or environment variables without placeholders."
+  description = "Validates that required Supabase client settings are configured without placeholders and match the selected environment (Production or Staging Debug)."
   group = "verification"
 
   val envTextProvider = rootEnvTextProvider
+  val stagingTextProvider = stagingEnvTextProvider
+  val isStaging = useStagingEnv
+  val gradleStagingRefProvider = gradleStagingProjectRef
   val sysUrlProvider = rawSysSupabaseUrl
   val sysKeyProvider = rawSysSupabaseKey
   val sysEdgeProvider = rawSysSupabaseEdge
-  val expectedRef = expectedSupabaseProjectRef
+  val sysStagingRefProvider = rawSysStagingRef
+  val sysStagingUrlProvider = rawSysStagingUrl
+  val sysStagingKeyProvider = rawSysStagingKey
+  val sysStagingEdgeProvider = rawSysStagingEdge
+  val prodRef = expectedSupabaseProjectRef
 
   doFirst {
     fun parseLocalEnv(content: String): Map<String, String> {
@@ -203,35 +283,74 @@ val verifySupabaseConfig = tasks.register("verifySupabaseConfig") {
       return map
     }
 
-    val rawEnvText = envTextProvider.orNull
+    val rawEnvText = if (isStaging) stagingTextProvider.orNull else envTextProvider.orNull
     val hasEnv = rawEnvText != null
     val envMap = parseLocalEnv(rawEnvText ?: "")
+    val envFileLabel = if (isStaging) ".env.staging" else ".env"
 
-    fun resolveLocal(sys: String?, key: String): String {
-      val s = sys?.trim() ?: ""
-      return if (s.isNotEmpty()) s else (envMap[key]?.trim() ?: "")
+    fun resolveLocal(sysPrimary: String?, primaryKey: String, fallbackKey: String = primaryKey): String {
+      val s = sysPrimary?.trim() ?: ""
+      if (s.isNotEmpty()) return s
+      val primaryVal = envMap[primaryKey]?.trim() ?: ""
+      if (primaryVal.isNotEmpty()) return primaryVal
+      return envMap[fallbackKey]?.trim() ?: ""
     }
 
-    val u = resolveLocal(sysUrlProvider.orNull, "SUPABASE_URL")
-    val k = resolveLocal(sysKeyProvider.orNull, "SUPABASE_PUBLISHABLE_KEY")
-    val e = resolveLocal(sysEdgeProvider.orNull, "SUPABASE_EDGE_FUNCTION_URL")
+    val targetRef = if (isStaging) {
+      gradleStagingRefProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: resolveLocal(sysStagingRefProvider.orNull, "STAGING_PROJECT_REF")
+    } else {
+      prodRef
+    }
+
+    val u = if (isStaging) {
+      resolveLocal(sysStagingUrlProvider.orNull, "STAGING_SUPABASE_URL", "SUPABASE_URL")
+    } else {
+      resolveLocal(sysUrlProvider.orNull, "SUPABASE_URL")
+    }
+    val k = if (isStaging) {
+      resolveLocal(sysStagingKeyProvider.orNull, "STAGING_SUPABASE_PUBLISHABLE_KEY", "SUPABASE_PUBLISHABLE_KEY")
+    } else {
+      resolveLocal(sysKeyProvider.orNull, "SUPABASE_PUBLISHABLE_KEY")
+    }
+    val e = if (isStaging) {
+      resolveLocal(sysStagingEdgeProvider.orNull, "STAGING_SUPABASE_EDGE_FUNCTION_URL", "SUPABASE_EDGE_FUNCTION_URL")
+    } else {
+      resolveLocal(sysEdgeProvider.orNull, "SUPABASE_EDGE_FUNCTION_URL")
+    }
 
     val errors = mutableListOf<String>()
-    if (!hasEnv && (sysUrlProvider.orNull?.isNotBlank() != true)) {
-      errors.add("Missing root '.env' file. Provide '.env' at the project root or set environment variables for Supabase project '$expectedRef'.")
+    if (isStaging) {
+      if (targetRef.isBlank()) {
+        errors.add("Missing or empty 'STAGING_PROJECT_REF' (set it in '.env.staging', STAGING_PROJECT_REF env var, or -PSTAGING_PROJECT_REF=...).")
+      } else if (targetRef == prodRef) {
+        errors.add("'STAGING_PROJECT_REF' must NOT equal Production project ref '$prodRef'.")
+      }
+    }
+
+    val hasSysUrl = if (isStaging) {
+      sysStagingUrlProvider.orNull?.isNotBlank() == true
+    } else {
+      sysUrlProvider.orNull?.isNotBlank() == true
+    }
+
+    if (!hasEnv && !hasSysUrl) {
+      errors.add("Missing root '$envFileLabel' file. Provide '$envFileLabel' at the project root or set environment variables${if (targetRef.isNotBlank()) " for Supabase project '$targetRef'" else ""}.")
     }
     if (u.isBlank()) {
-      errors.add("Missing or empty 'SUPABASE_URL' in '.env' or environment variables.")
+      errors.add("Missing or empty '${if (isStaging) "STAGING_SUPABASE_URL" else "SUPABASE_URL"}' in '$envFileLabel' or environment variables.")
     } else if (u.contains("placeholder", ignoreCase = true)) {
       errors.add("'SUPABASE_URL' contains a placeholder value.")
     } else if (!u.startsWith("https://")) {
       errors.add("'SUPABASE_URL' must start with 'https://'.")
-    } else if (!u.contains(expectedRef)) {
-      errors.add("'SUPABASE_URL' must target Supabase project ref '$expectedRef'.")
+    } else if (isStaging && u.contains(prodRef)) {
+      errors.add("BLOCKED: Staging 'SUPABASE_URL' must NOT target Production project ref '$prodRef'.")
+    } else if (targetRef.isNotBlank() && !u.contains(targetRef)) {
+      errors.add("'SUPABASE_URL' must target Supabase project ref '$targetRef'.")
     }
 
     if (k.isBlank()) {
-      errors.add("Missing or empty 'SUPABASE_PUBLISHABLE_KEY' in '.env' or environment variables.")
+      errors.add("Missing or empty '${if (isStaging) "STAGING_SUPABASE_PUBLISHABLE_KEY" else "SUPABASE_PUBLISHABLE_KEY"}' in '$envFileLabel' or environment variables.")
     } else if (k.contains("placeholder", ignoreCase = true)) {
       errors.add("'SUPABASE_PUBLISHABLE_KEY' contains a placeholder value.")
     } else if (k.startsWith("sb_secret_", ignoreCase = true) || k.contains("service_role", ignoreCase = true)) {
@@ -239,27 +358,29 @@ val verifySupabaseConfig = tasks.register("verifySupabaseConfig") {
     }
 
     if (e.isBlank()) {
-      errors.add("Missing or empty 'SUPABASE_EDGE_FUNCTION_URL' in '.env' or environment variables.")
+      errors.add("Missing or empty '${if (isStaging) "STAGING_SUPABASE_EDGE_FUNCTION_URL" else "SUPABASE_EDGE_FUNCTION_URL"}' in '$envFileLabel' or environment variables.")
     } else if (e.contains("placeholder", ignoreCase = true)) {
       errors.add("'SUPABASE_EDGE_FUNCTION_URL' contains a placeholder value.")
     } else if (!e.startsWith("https://")) {
       errors.add("'SUPABASE_EDGE_FUNCTION_URL' must start with 'https://'.")
-    } else if (!e.contains(expectedRef)) {
-      errors.add("'SUPABASE_EDGE_FUNCTION_URL' must target Supabase project ref '$expectedRef'.")
+    } else if (isStaging && e.contains(prodRef)) {
+      errors.add("BLOCKED: Staging 'SUPABASE_EDGE_FUNCTION_URL' must NOT target Production project ref '$prodRef'.")
+    } else if (targetRef.isNotBlank() && !e.contains(targetRef)) {
+      errors.add("'SUPABASE_EDGE_FUNCTION_URL' must target Supabase project ref '$targetRef'.")
     }
 
     if (errors.isNotEmpty()) {
+      val modeLabel = if (isStaging) "STAGING DEBUG" else "PRODUCTION"
       val errorMessage = buildString {
         appendLine()
         appendLine("==================================================================================")
-        appendLine("❌ SUPABASE CONFIGURATION CHECK FAILED (NO PLACEHOLDER / EMPTY BUILDCONFIG ALLOWED):")
+        appendLine("❌ SUPABASE CONFIGURATION CHECK FAILED [$modeLabel] (NO PLACEHOLDER / EMPTY BUILDCONFIG):")
         appendLine("==================================================================================")
         errors.forEachIndexed { index, err ->
           appendLine("  [${index + 1}] $err")
         }
         appendLine("==================================================================================")
-        appendLine("Please fill SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, and SUPABASE_EDGE_FUNCTION_URL")
-        appendLine("in the root '.env' file (or export them as environment variables) for '$expectedRef'.")
+        appendLine("Configure ${if (isStaging) "STAGING_PROJECT_REF, STAGING_SUPABASE_URL, STAGING_SUPABASE_PUBLISHABLE_KEY, and STAGING_SUPABASE_EDGE_FUNCTION_URL in '.env.staging'" else "SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, and SUPABASE_EDGE_FUNCTION_URL in '.env'"}")
         appendLine("==================================================================================")
       }
       throw GradleException(errorMessage)
@@ -268,19 +389,62 @@ val verifySupabaseConfig = tasks.register("verifySupabaseConfig") {
 }
 
 val verifyLiveEdgeFunctionIntegration = tasks.register("verifyLiveEdgeFunctionIntegration") {
-  description = "Integration verification task: validates live .env / environment SUPABASE_URL and SUPABASE_EDGE_FUNCTION_URL produce valid non-placeholder Edge Function endpoints."
+  description = "Integration verification task: validates live .env / .env.staging Edge Function endpoints."
   group = "verification"
   dependsOn(verifySupabaseConfig)
 
   val envTextProvider = rootEnvTextProvider
+  val stagingTextProvider = stagingEnvTextProvider
+  val isStaging = useStagingEnv
+  val gradleStagingRefProvider = gradleStagingProjectRef
   val sysUrlProvider = rawSysSupabaseUrl
   val sysEdgeProvider = rawSysSupabaseEdge
-  val expectedRef = expectedSupabaseProjectRef
+  val sysStagingRefProvider = rawSysStagingRef
+  val sysStagingUrlProvider = rawSysStagingUrl
+  val sysStagingEdgeProvider = rawSysStagingEdge
+  val prodRef = expectedSupabaseProjectRef
 
   doFirst {
-    val envMap = parseEnvContent(envTextProvider.orNull ?: "")
-    val liveBaseUrl = (sysUrlProvider.orNull?.trim()?.takeIf { it.isNotEmpty() } ?: envMap["SUPABASE_URL"]?.trim() ?: "").trimEnd('/')
-    val liveEdgeUrl = (sysEdgeProvider.orNull?.trim()?.takeIf { it.isNotEmpty() } ?: envMap["SUPABASE_EDGE_FUNCTION_URL"]?.trim() ?: "").trimEnd('/')
+    fun parseLocalEnv(content: String): Map<String, String> {
+      val map = mutableMapOf<String, String>()
+      for (line in content.lines()) {
+        val trimmed = line.trim().removePrefix("\uFEFF")
+        if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
+          val idx = trimmed.indexOf('=')
+          if (idx != -1) {
+            val k = trimmed.substring(0, idx).trim().removePrefix("\uFEFF")
+            val v = trimmed.substring(idx + 1).trim().trim('"', '\'')
+            if (k.isNotEmpty()) map[k] = v
+          }
+        }
+      }
+      return map
+    }
+
+    val rawText = if (isStaging) stagingTextProvider.orNull else envTextProvider.orNull
+    val envMap = parseLocalEnv(rawText ?: "")
+    val targetRef = if (isStaging) {
+      gradleStagingRefProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: sysStagingRefProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: envMap["STAGING_PROJECT_REF"]?.trim()
+        ?: ""
+    } else {
+      prodRef
+    }
+    val liveBaseUrl = (if (isStaging) {
+      sysStagingUrlProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: envMap["STAGING_SUPABASE_URL"]?.trim()?.takeIf { it.isNotEmpty() }
+        ?: envMap["SUPABASE_URL"]?.trim()
+    } else {
+      sysUrlProvider.orNull?.trim()?.takeIf { it.isNotEmpty() } ?: envMap["SUPABASE_URL"]?.trim()
+    } ?: "").trimEnd('/')
+    val liveEdgeUrl = (if (isStaging) {
+      sysStagingEdgeProvider.orNull?.trim()?.takeIf { it.isNotEmpty() }
+        ?: envMap["STAGING_SUPABASE_EDGE_FUNCTION_URL"]?.trim()?.takeIf { it.isNotEmpty() }
+        ?: envMap["SUPABASE_EDGE_FUNCTION_URL"]?.trim()
+    } else {
+      sysEdgeProvider.orNull?.trim()?.takeIf { it.isNotEmpty() } ?: envMap["SUPABASE_EDGE_FUNCTION_URL"]?.trim()
+    } ?: "").trimEnd('/')
 
     val expectedFunctionsPrefix = if (liveEdgeUrl.contains("/functions/v1")) {
       liveEdgeUrl.substring(0, liveEdgeUrl.indexOf("/functions/v1") + "/functions/v1".length)
@@ -290,7 +454,13 @@ val verifyLiveEdgeFunctionIntegration = tasks.register("verifyLiveEdgeFunctionIn
 
     listOf("studentmanager-notification-worker", "waha-session", "waha-webhook").forEach { fn ->
       val endpoint = "$expectedFunctionsPrefix/$fn"
-      if (!endpoint.startsWith("https://") || !endpoint.contains(expectedRef) || endpoint.contains("placeholder", ignoreCase = true)) {
+      if (
+        !endpoint.startsWith("https://") ||
+        (isStaging && endpoint.contains(prodRef)) ||
+        targetRef.isBlank() ||
+        !endpoint.contains(targetRef) ||
+        endpoint.contains("placeholder", ignoreCase = true)
+      ) {
         throw GradleException("Invalid live Edge Function integration endpoint for '$fn': $endpoint")
       }
     }
@@ -302,6 +472,7 @@ val verifyReleasePreconditions = tasks.register("verifyReleasePreconditions") {
   group = "verification"
   dependsOn(verifySupabaseConfig)
 
+  val isStaging = useStagingEnv
   val rootDirPath = rootDir.absolutePath
   val keystorePathProvider = providers.environmentVariable("KEYSTORE_PATH")
   val storePasswordProvider = providers.environmentVariable("STORE_PASSWORD")
@@ -310,6 +481,9 @@ val verifyReleasePreconditions = tasks.register("verifyReleasePreconditions") {
 
   doFirst {
     val errors = mutableListOf<String>()
+    if (isStaging) {
+      errors.add("Release builds are strictly forbidden when '-PuseStagingEnv=true' is active.")
+    }
 
     // 1. Keystore file check
     val releaseKeystorePath = keystorePathProvider.orNull ?: "$rootDirPath/my-upload-key.jks"

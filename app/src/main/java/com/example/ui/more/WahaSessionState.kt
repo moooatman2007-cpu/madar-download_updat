@@ -14,6 +14,23 @@ object WahaSessionNormalizer {
     const val STATUS_FAILED = "FAILED"
     const val STATUS_UNAUTHORIZED = "UNAUTHORIZED"
     const val STATUS_NETWORK_ERROR = "NETWORK_ERROR"
+    const val STATUS_PASSKEY_REQUIRED = "PASSKEY_REQUIRED"
+    const val STATUS_PASSKEY_CONFIRMATION_REQUIRED = "PASSKEY_CONFIRMATION_REQUIRED"
+
+    private val KNOWN_STATUSES = setOf(
+        STATUS_CONNECTED,
+        STATUS_WORKING,
+        STATUS_SCAN_QR_CODE,
+        STATUS_STARTING,
+        STATUS_STOPPED,
+        STATUS_DISCONNECTED,
+        STATUS_NOT_FOUND,
+        STATUS_FAILED,
+        STATUS_UNAUTHORIZED,
+        STATUS_NETWORK_ERROR,
+        STATUS_PASSKEY_REQUIRED,
+        STATUS_PASSKEY_CONFIRMATION_REQUIRED
+    )
 
     fun normalize(
         rawStatus: String?,
@@ -37,8 +54,11 @@ object WahaSessionNormalizer {
             STATUS_FAILED -> STATUS_FAILED
             STATUS_UNAUTHORIZED -> STATUS_UNAUTHORIZED
             STATUS_NETWORK_ERROR -> STATUS_NETWORK_ERROR
+            STATUS_PASSKEY_REQUIRED -> STATUS_PASSKEY_REQUIRED
+            STATUS_PASSKEY_CONFIRMATION_REQUIRED -> STATUS_PASSKEY_CONFIRMATION_REQUIRED
             null -> if (whatsappConnected) STATUS_CONNECTED else null
-            else -> if (whatsappConnected) STATUS_CONNECTED else cleaned
+            // CRITICAL: Never convert a non-null unknown future status into CONNECTED or FAILED
+            else -> cleaned
         }
     }
 
@@ -68,14 +88,57 @@ object WahaSessionNormalizer {
         return normalized ?: if (reachable && whatsappConnected) defaultIfConnected ?: STATUS_CONNECTED else null
     }
 
+    fun extractDiagnosticSummary(resJson: JSONObject?): String? {
+        if (resJson == null) return null
+        val diagObj = resJson.optJSONObject("diagnostic")
+        val wahaHttpStatus = resJson.optInt("waha_http_status", 0)
+            .takeIf { it > 0 }
+            ?: diagObj?.optInt("waha_http_status", 0)?.takeIf { it > 0 }
+        val rawStatus = resJson.optString("raw_session_status", "")
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?: diagObj?.optString("raw_session_status", "")
+                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        val version = resJson.optString("waha_version", "")
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?: diagObj?.optString("waha_version", "")
+                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        val engine = resJson.optString("waha_engine", "")
+            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?: diagObj?.optString("waha_engine", "")
+                ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+        val reason = diagObj?.optString("failure_reason", "")
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+
+        val parts = mutableListOf<String>()
+        if (wahaHttpStatus != null) parts.add("HTTP $wahaHttpStatus")
+        if (rawStatus != null) parts.add("الحالة: $rawStatus")
+        if (engine != null) parts.add("المحرك: $engine")
+        if (version != null) parts.add("الإصدار: $version")
+        if (reason != null) parts.add("السبب: $reason")
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(" • ")
+    }
+
     fun isConnected(status: String?): Boolean {
         val upper = status?.trim()?.uppercase(Locale.US) ?: return false
         return upper == STATUS_CONNECTED || upper == STATUS_WORKING
     }
 
+    fun isPasskeyRequired(status: String?): Boolean {
+        val upper = status?.trim()?.uppercase(Locale.US) ?: return false
+        return upper == STATUS_PASSKEY_REQUIRED || upper == STATUS_PASSKEY_CONFIRMATION_REQUIRED
+    }
+
+    fun isKnownStatus(status: String?): Boolean {
+        val upper = status?.trim()?.uppercase(Locale.US) ?: return false
+        return KNOWN_STATUSES.contains(upper)
+    }
+
     fun isWaitingForPairing(status: String?): Boolean {
         val upper = status?.trim()?.uppercase(Locale.US) ?: return false
-        return upper == STATUS_SCAN_QR_CODE || upper == STATUS_STARTING
+        return upper == STATUS_SCAN_QR_CODE ||
+            upper == STATUS_STARTING ||
+            upper == STATUS_PASSKEY_REQUIRED ||
+            upper == STATUS_PASSKEY_CONFIRMATION_REQUIRED
     }
 
     fun isError(status: String?): Boolean {
@@ -96,17 +159,21 @@ object WahaSessionNormalizer {
         if (!statusError.isNullOrBlank() && !isConnected(status)) {
             return "تعذر التحقق من الاتصال • اضغط لإعادة المحاولة"
         }
-        return when (status?.trim()?.uppercase(Locale.US)) {
+        val upper = status?.trim()?.uppercase(Locale.US)
+        return when (upper) {
             STATUS_CONNECTED, STATUS_WORKING -> {
                 "واتساب متصل (${connectedPhone ?: "جاهز"}) • إدارة الحساب"
             }
             STATUS_STARTING -> "جاري تشغيل جلسة واتساب..."
             STATUS_SCAN_QR_CODE -> "في انتظار إكمال الربط..."
+            STATUS_PASSKEY_REQUIRED, STATUS_PASSKEY_CONFIRMATION_REQUIRED ->
+                "مطلوب تأكيد مفتاح المرور في واتساب..."
             STATUS_STOPPED, STATUS_DISCONNECTED, STATUS_NOT_FOUND -> "غير متصل • اضغط لربط حسابك"
             STATUS_FAILED -> "تعذر تشغيل جلسة واتساب • اضغط للمحاولة"
             STATUS_UNAUTHORIZED -> "انتهت الجلسة • يرجى تسجيل الدخول"
             STATUS_NETWORK_ERROR -> "تعذر الاتصال بخادم واتساب • اضغط للمحاولة"
-            else -> "ربط حسابك لإشعارات الرسائل والتقارير"
+            null -> "ربط حسابك لإشعارات الرسائل والتقارير"
+            else -> "حالة واتساب: $upper • اضغط للتحقق"
         }
     }
 }

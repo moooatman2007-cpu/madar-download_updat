@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.SubscriptionPlan
+import com.example.data.repository.ReceiptWhatsAppSendParams
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.SubscriptionRepository
 import com.example.data.repository.TeacherRepository
@@ -36,6 +37,7 @@ class SubscriptionPlansViewModel(
     private var currentIdempotencyKey: String? = null
     private var receiptUploadJob: Job? = null
     private var pendingReceipt: ProcessedReceipt? = null
+    private var pendingUriString: String? = null
 
     init {
         if (autoLoad) {
@@ -99,7 +101,9 @@ class SubscriptionPlansViewModel(
     }
 
     fun selectPlan(plan: SubscriptionPlan) {
-        currentIdempotencyKey = UUID.randomUUID().toString()
+        if (_uiState.value.selectedPlan?.id != plan.id) {
+            currentIdempotencyKey = UUID.randomUUID().toString()
+        }
         _uiState.update {
             it.copy(
                 selectedPlan = plan,
@@ -124,7 +128,9 @@ class SubscriptionPlansViewModel(
 
     fun selectBillingPeriod(period: String) {
         if (period == "monthly" || period == "annual") {
-            currentIdempotencyKey = UUID.randomUUID().toString()
+            if (_uiState.value.selectedBillingPeriod != period) {
+                currentIdempotencyKey = UUID.randomUUID().toString()
+            }
             _uiState.update { it.copy(selectedBillingPeriod = period, submitErrorMessage = null) }
         }
     }
@@ -137,18 +143,24 @@ class SubscriptionPlansViewModel(
         _uiState.update { it.copy(transferReference = reference, submitErrorMessage = null) }
     }
 
-    fun onReceiptUriPicked(context: Context, uri: Uri) {
+    fun onReceiptPickerCancelled() {
+        // Deliberate no-op: user cancellation must not show any error or discard a valid selection.
+    }
+
+    fun onReceiptUriPicked(
+        context: Context,
+        uri: Uri,
+        maxUploadBytes: Int = ReceiptFileProcessor.MAX_UPLOAD_BYTES,
+        maxRawReadBytes: Int = ReceiptFileProcessor.MAX_RAW_READ_BYTES
+    ) {
         val appContext = context.applicationContext
         receiptUploadJob?.cancel()
         deletePreviouslyUploadedReceiptIfAny()
-
+        pendingReceipt = null
+        pendingUriString = uri.toString()
         _uiState.update {
             it.copy(
-                receiptUploadState = ReceiptUploadState.Uploading(
-                    displayName = "جاري تجهيز الملف...",
-                    mimeType = "",
-                    sizeBytes = 0L
-                ),
+                receiptUploadState = ReceiptUploadState.Idle,
                 submitErrorMessage = null
             )
         }
@@ -157,24 +169,109 @@ class SubscriptionPlansViewModel(
             val processResult = ReceiptFileProcessor.processUri(
                 context = appContext,
                 uri = uri,
-                ioDispatcher = ioDispatcher
+                ioDispatcher = ioDispatcher,
+                maxUploadBytes = maxUploadBytes,
+                maxRawReadBytes = maxRawReadBytes
             )
             processResult.onSuccess { processed ->
                 pendingReceipt = processed
-                performUpload(processed)
+                currentIdempotencyKey = UUID.randomUUID().toString()
+                val previewBytes = if (!processed.isPdf) processed.bytes else null
+                _uiState.update {
+                    it.copy(
+                        receiptUploadState = ReceiptUploadState.Selected(
+                            displayName = processed.displayName,
+                            mimeType = processed.mimeType,
+                            sizeBytes = processed.sizeBytes,
+                            cacheFilePath = processed.cacheFilePath,
+                            selectedUriString = pendingUriString,
+                            previewBytes = previewBytes
+                        ),
+                        submitErrorMessage = null
+                    )
+                }
             }.onFailure { err ->
                 pendingReceipt = null
+                val fallbackName = ReceiptFileProcessor.extractDisplayNameFromUri(appContext, uri)
                 _uiState.update {
                     it.copy(
                         receiptUploadState = ReceiptUploadState.Failed(
-                            displayName = "",
+                            displayName = fallbackName,
                             mimeType = "",
                             sizeBytes = 0L,
-                            errorMessage = err.message ?: "تعذر قراءة الملف المختار."
-                        )
+                            errorMessage = err.message ?: "تعذر قراءة الملف المختار.",
+                            cacheFilePath = null,
+                            selectedUriString = pendingUriString,
+                            previewBytes = null,
+                            canRetryUpload = false
+                        ),
+                        submitErrorMessage = null
                     )
                 }
             }
+        }
+    }
+
+    fun setProcessedReceipt(receipt: ProcessedReceipt, uriString: String? = null) {
+        receiptUploadJob?.cancel()
+        deletePreviouslyUploadedReceiptIfAny()
+        pendingReceipt = receipt
+        pendingUriString = uriString
+        currentIdempotencyKey = UUID.randomUUID().toString()
+        val previewBytes = if (!receipt.isPdf) receipt.bytes else null
+        _uiState.update {
+            it.copy(
+                receiptUploadState = ReceiptUploadState.Selected(
+                    displayName = receipt.displayName,
+                    mimeType = receipt.mimeType,
+                    sizeBytes = receipt.sizeBytes,
+                    cacheFilePath = receipt.cacheFilePath,
+                    selectedUriString = uriString,
+                    previewBytes = previewBytes
+                ),
+                submitErrorMessage = null
+            )
+        }
+    }
+
+    fun uploadSelectedReceipt() {
+        val currentState = _uiState.value.receiptUploadState
+        if (currentState is ReceiptUploadState.Uploading) return
+        if (currentState is ReceiptUploadState.Uploaded) return
+
+        val receipt = pendingReceipt ?: run {
+            _uiState.update {
+                it.copy(
+                    receiptUploadState = ReceiptUploadState.Failed(
+                        displayName = "",
+                        mimeType = "",
+                        sizeBytes = 0L,
+                        errorMessage = "يرجى اختيار صورة أو ملف الإيصال أولاً.",
+                        canRetryUpload = false
+                    )
+                )
+            }
+            return
+        }
+
+        val uriString = pendingUriString
+        val previewBytes = if (!receipt.isPdf) receipt.bytes else null
+        receiptUploadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                receiptUploadState = ReceiptUploadState.Uploading(
+                    displayName = receipt.displayName,
+                    mimeType = receipt.mimeType,
+                    sizeBytes = receipt.sizeBytes,
+                    cacheFilePath = receipt.cacheFilePath,
+                    selectedUriString = uriString,
+                    previewBytes = previewBytes
+                ),
+                submitErrorMessage = null
+            )
+        }
+        receiptUploadJob = viewModelScope.launch {
+            performUpload(receipt, uriString)
         }
     }
 
@@ -182,24 +279,34 @@ class SubscriptionPlansViewModel(
         receiptUploadJob?.cancel()
         deletePreviouslyUploadedReceiptIfAny()
         pendingReceipt = receipt
+        pendingUriString = null
+        currentIdempotencyKey = UUID.randomUUID().toString()
+        val previewBytes = if (!receipt.isPdf) receipt.bytes else null
         _uiState.update {
             it.copy(
                 receiptUploadState = ReceiptUploadState.Uploading(
                     displayName = receipt.displayName,
                     mimeType = receipt.mimeType,
                     sizeBytes = receipt.sizeBytes,
-                    cacheFilePath = receipt.cacheFilePath
+                    cacheFilePath = receipt.cacheFilePath,
+                    previewBytes = previewBytes
                 ),
                 submitErrorMessage = null
             )
         }
         receiptUploadJob = viewModelScope.launch {
-            performUpload(receipt)
+            performUpload(receipt, null)
         }
     }
 
     fun retryReceiptUpload() {
+        val currentState = _uiState.value.receiptUploadState
+        if (currentState is ReceiptUploadState.Uploading) return
+        if (currentState is ReceiptUploadState.Uploaded) return
+
         val currentPending = pendingReceipt ?: return
+        val uriString = pendingUriString
+        val previewBytes = if (!currentPending.isPdf) currentPending.bytes else null
         receiptUploadJob?.cancel()
         _uiState.update {
             it.copy(
@@ -207,13 +314,15 @@ class SubscriptionPlansViewModel(
                     displayName = currentPending.displayName,
                     mimeType = currentPending.mimeType,
                     sizeBytes = currentPending.sizeBytes,
-                    cacheFilePath = currentPending.cacheFilePath
+                    cacheFilePath = currentPending.cacheFilePath,
+                    selectedUriString = uriString,
+                    previewBytes = previewBytes
                 ),
                 submitErrorMessage = null
             )
         }
         receiptUploadJob = viewModelScope.launch {
-            performUpload(currentPending)
+            performUpload(currentPending, uriString)
         }
     }
 
@@ -235,6 +344,7 @@ class SubscriptionPlansViewModel(
         }
         val cachePath = pendingReceipt?.cacheFilePath
             ?: when (val st = _uiState.value.receiptUploadState) {
+                is ReceiptUploadState.Selected -> st.cacheFilePath
                 is ReceiptUploadState.Uploaded -> st.cacheFilePath
                 is ReceiptUploadState.Failed -> st.cacheFilePath
                 is ReceiptUploadState.Uploading -> st.cacheFilePath
@@ -242,6 +352,7 @@ class SubscriptionPlansViewModel(
             }
         ReceiptFileProcessor.cleanupCacheFile(cachePath)
         pendingReceipt = null
+        pendingUriString = null
     }
 
     private fun deletePreviouslyUploadedReceiptIfAny() {
@@ -256,7 +367,8 @@ class SubscriptionPlansViewModel(
         }
     }
 
-    private suspend fun performUpload(receipt: ProcessedReceipt) {
+    private suspend fun performUpload(receipt: ProcessedReceipt, uriString: String? = pendingUriString) {
+        val previewBytes = if (!receipt.isPdf) receipt.bytes else null
         val teacherId = _uiState.value.teacherId
         if (teacherId.isNullOrBlank()) {
             _uiState.update {
@@ -266,7 +378,10 @@ class SubscriptionPlansViewModel(
                         mimeType = receipt.mimeType,
                         sizeBytes = receipt.sizeBytes,
                         errorMessage = "تعذر تحديد حساب المعلم. يرجى إعادة تسجيل الدخول.",
-                        cacheFilePath = receipt.cacheFilePath
+                        cacheFilePath = receipt.cacheFilePath,
+                        selectedUriString = uriString,
+                        previewBytes = previewBytes,
+                        canRetryUpload = true
                     )
                 )
             }
@@ -279,7 +394,9 @@ class SubscriptionPlansViewModel(
                     displayName = receipt.displayName,
                     mimeType = receipt.mimeType,
                     sizeBytes = receipt.sizeBytes,
-                    cacheFilePath = receipt.cacheFilePath
+                    cacheFilePath = receipt.cacheFilePath,
+                    selectedUriString = uriString,
+                    previewBytes = previewBytes
                 )
             )
         }
@@ -292,7 +409,24 @@ class SubscriptionPlansViewModel(
         )
 
         if (uploadResult.isSuccess) {
-            val storagePath = uploadResult.getOrThrow()
+            val storagePath = uploadResult.getOrNull()?.trim().orEmpty()
+            if (storagePath.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        receiptUploadState = ReceiptUploadState.Failed(
+                            displayName = receipt.displayName,
+                            mimeType = receipt.mimeType,
+                            sizeBytes = receipt.sizeBytes,
+                            errorMessage = "لم يؤكد الخادم مسار الإيصال المرفوع. يرجى إعادة المحاولة.",
+                            cacheFilePath = receipt.cacheFilePath,
+                            selectedUriString = uriString,
+                            previewBytes = previewBytes,
+                            canRetryUpload = true
+                        )
+                    )
+                }
+                return
+            }
             _uiState.update {
                 it.copy(
                     receiptUploadState = ReceiptUploadState.Uploaded(
@@ -301,7 +435,9 @@ class SubscriptionPlansViewModel(
                         mimeType = receipt.mimeType,
                         sizeBytes = receipt.sizeBytes,
                         storagePath = storagePath,
-                        cacheFilePath = receipt.cacheFilePath
+                        cacheFilePath = receipt.cacheFilePath,
+                        selectedUriString = uriString,
+                        previewBytes = previewBytes
                     ),
                     submitErrorMessage = null
                 )
@@ -314,7 +450,10 @@ class SubscriptionPlansViewModel(
                         mimeType = receipt.mimeType,
                         sizeBytes = receipt.sizeBytes,
                         errorMessage = uploadResult.exceptionOrNull()?.message ?: "فشل رفع إيصال الدفع.",
-                        cacheFilePath = receipt.cacheFilePath
+                        cacheFilePath = receipt.cacheFilePath,
+                        selectedUriString = uriString,
+                        previewBytes = previewBytes,
+                        canRetryUpload = true
                     )
                 )
             }
@@ -364,6 +503,12 @@ class SubscriptionPlansViewModel(
                 }
                 return
             }
+            if (state.receiptUploadState is ReceiptUploadState.Selected) {
+                _uiState.update {
+                    it.copy(submitErrorMessage = "يرجى الضغط على «رفع الإيصال» وتأكيد رفعه قبل إرسال طلب الاشتراك.")
+                }
+                return
+            }
             if (uploadedReceipt == null || uploadedReceipt.storagePath.isBlank()) {
                 _uiState.update {
                     it.copy(submitErrorMessage = "يجب رفع إيصال الدفع بنجاح قبل إرسال طلب الاشتراك.")
@@ -405,6 +550,15 @@ class SubscriptionPlansViewModel(
 
                 if (result.isSuccess) {
                     val rpcResult = result.getOrThrow()
+                    if (!rpcResult.success) {
+                        _uiState.update {
+                            it.copy(
+                                isSubmitting = false,
+                                submitErrorMessage = "لم يؤكد الخادم تسجيل طلب الاشتراك. يرجى إعادة المحاولة."
+                            )
+                        }
+                        return@launch
+                    }
                     val fallbackPrice = if (isFree) {
                         0.0
                     } else if (billingPeriod == "annual") {
