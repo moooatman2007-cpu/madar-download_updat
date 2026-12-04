@@ -347,11 +347,10 @@ class AttendanceUnificationComprehensiveTest {
     }
 
     /**
-     * Requirement 5:
-     * وجود تسجيل سابق في حصة أو جلسة أخرى لا يعطل التسجيل الجديد.
+     * A student assigned to another group must not be added to the selected group's attendance.
      */
     @Test
-    fun test5_guestOrDifferentSessionStudent_doesNotBlockNewSession() = runTest {
+    fun test5_guestFromDifferentGroup_isRejectedInSelectedGroup() = runTest {
         val grades = gradeRepository.getGrades().first()
         val targetGrade = grades.first()
 
@@ -403,15 +402,11 @@ class AttendanceUnificationComprehensiveTest {
         fastAttendanceVM.setInitialGroupId("group_A", "مجموعة أ")
         advanceUntilIdle()
 
-        // Scan guest student into group_A
+        // Scan student from group_B while group_A is selected.
         fastAttendanceVM.processScannedBarcode("ST-GUEST")
-        val stateImmediate = fastAttendanceVM.uiState.value
-        assertEquals(ScanResultType.SUCCESS_PRESENT, stateImmediate.scanFeedback?.type)
-        advanceUntilIdle()
-
         val state = fastAttendanceVM.uiState.value
-        // Guest is accepted into current session
-        assertTrue(state.presentStudentIds.contains("std_guest"))
-        assertTrue(state.extraSessionStudents.any { it.studentId == "std_guest" })
+        assertEquals(ScanResultType.WRONG_GROUP, state.scanFeedback?.type)
+        assertFalse(state.presentStudentIds.contains("std_guest"))
+        assertFalse(state.extraSessionStudents.any { it.studentId == "std_guest" })
     }
 }
