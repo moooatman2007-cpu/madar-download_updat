@@ -511,7 +511,7 @@ class SubscriptionPlansViewModel(
             }
             if (state.receiptUploadState is ReceiptUploadState.Selected) {
                 _uiState.update {
-                    it.copy(submitErrorMessage = "يرجى الضغط على «رفع الإيصال» وتأكيد رفعه قبل إرسال طلب الاشتراك.")
+                    it.copy(submitErrorMessage = "يرجى الضغط على «تجهيز الإيصال» والتحقق من الملف قبل إرسال طلب الاشتراك.")
                 }
                 return
             }
