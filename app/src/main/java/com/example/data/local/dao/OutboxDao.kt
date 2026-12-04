@@ -55,7 +55,7 @@ interface OutboxDao {
     @Query("DELETE FROM outbox_operations WHERE teacherId = :teacherId AND status = 'SYNCED'")
     suspend fun purgeSyncedOperations(teacherId: String)
 
-    @Query("SELECT COUNT(*) FROM outbox_operations WHERE status = 'PENDING'")
+    @Query("SELECT COUNT(*) FROM outbox_operations WHERE status IN ('PENDING', 'SYNCING')")
     fun observePendingCount(): Flow<Int>
 
     @Query("SELECT COUNT(*) FROM outbox_operations WHERE status = 'FAILED'")
