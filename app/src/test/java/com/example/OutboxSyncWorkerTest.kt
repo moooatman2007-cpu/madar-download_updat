@@ -81,7 +81,7 @@ class OutboxSyncWorkerTest {
     @Test
     fun outboxClaimIsAtomicAndInterruptedClaimCanBeRecovered() = runBlocking {
         val op = outbox("claim-test", "INSERT", "GRADE", "grade-1", 100L)
-        db.outboxDao().insertOperation(op)
+        db.outboxDao().insertOperations(listOf(op))
 
         assertEquals(1, db.outboxDao().claimOperation(op.id, "teacher_A"))
         assertEquals("SYNCING", db.outboxDao().getOperationById(op.id)?.status)
@@ -91,11 +91,13 @@ class OutboxSyncWorkerTest {
         assertEquals(1, db.outboxDao().recoverInterruptedOperationsForTeacher("teacher_A"))
         assertEquals("PENDING", db.outboxDao().getOperationById(op.id)?.status)
 
-        // Recovery does not cross tenant boundaries.
-        val otherTeacher = op.copy(id = "other-teacher", teacherId = "teacher_B", status = "SYNCING")
-        db.outboxDao().insertOperation(otherTeacher)
-        assertEquals(0, db.outboxDao().recoverInterruptedOperationsForTeacher("teacher_A"))
-        assertEquals("SYNCING", db.outboxDao().getOperationById("other-teacher")?.status)
+        // Recovery requeues the active teacher's interrupted work but never crosses tenants.
+        val interruptedA = op.copy(id = "interrupted-a", status = "SYNCING")
+        val interruptedB = op.copy(id = "interrupted-b", teacherId = "teacher_B", status = "SYNCING")
+        db.outboxDao().insertOperations(listOf(interruptedA, interruptedB))
+        assertEquals(1, db.outboxDao().recoverInterruptedOperationsForTeacher("teacher_A"))
+        assertEquals("PENDING", db.outboxDao().getOperationById("interrupted-a")?.status)
+        assertEquals("SYNCING", db.outboxDao().getOperationById("interrupted-b")?.status)
     }
 
     @Test
