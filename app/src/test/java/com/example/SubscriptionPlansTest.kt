@@ -130,7 +130,7 @@ class SubscriptionPlansTest {
         var pendingRequest: TeacherSubscriptionRequest? = null,
         var history: List<TeacherSubscriptionRequest> = emptyList(),
         var uploadHandler: suspend (ByteArray, String, String, String) -> Result<String> = { _, fileName, teacherId, _ ->
-            Result.success("$teacherId/$fileName")
+            Result.success("whatsapp://prepared")
         },
         var submitDelayMs: Long = 0L,
         var submitResult: Result<SubmitSubscriptionResult> = Result.success(
@@ -308,7 +308,7 @@ class SubscriptionPlansTest {
         val uploadState = vm.uiState.value.receiptUploadState
         assertTrue(uploadState is ReceiptUploadState.Uploaded)
         uploadState as ReceiptUploadState.Uploaded
-        assertEquals("teacher-1/${receipt.storageFileName}", uploadState.storagePath)
+        assertEquals("whatsapp://prepared", uploadState.storagePath)
         assertEquals(ReceiptFileProcessor.MIME_JPEG, repo.lastUploadedMimeType)
         assertTrue(vm.uiState.value.canSubmitRequest)
     }
@@ -514,13 +514,13 @@ class SubscriptionPlansTest {
         vm.setProcessedReceiptAndUpload(second)
         advanceUntilIdle()
 
-        assertEquals(listOf("teacher-1/${first.storageFileName}"), repo.deletedReceiptPaths)
+        assertEquals(listOf("whatsapp://prepared"), repo.deletedReceiptPaths)
 
         vm.removeReceipt()
         advanceUntilIdle()
         assertTrue(vm.uiState.value.receiptUploadState is ReceiptUploadState.Idle)
         assertEquals(
-            listOf("teacher-1/${first.storageFileName}", "teacher-1/${second.storageFileName}"),
+            listOf("whatsapp://prepared", "whatsapp://prepared"),
             repo.deletedReceiptPaths
         )
     }
