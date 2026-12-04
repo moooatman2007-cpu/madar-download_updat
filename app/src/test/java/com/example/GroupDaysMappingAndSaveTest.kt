@@ -60,6 +60,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.net.UnknownHostException
 import java.util.Calendar
+import java.util.TimeZone
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -210,6 +211,39 @@ class GroupDaysMappingAndSaveTest {
         teacherRepository = teacherRepo,
         studentRepository = studentRepo
     )
+
+    @Test
+    fun invalidTimeIsRejectedBeforeSavingGroup() = runTest(testDispatcher) {
+        val vm = createGroupsViewModel()
+        advanceUntilIdle()
+
+        vm.openAddDialog()
+        vm.onFormNameChange("مجموعة بوقت غير صالح")
+        vm.onFormGradeChange("grade_prep_1")
+        vm.onFormStartTimeChange("25:99")
+        vm.onFormEndTimeChange("26:00")
+        vm.saveGroup()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.formError?.contains("وقت البدء") == true)
+        assertTrue(backend.remoteGroups.isEmpty())
+    }
+
+    @Test
+    fun zeroCapacityIsRejectedBeforeSavingGroup() = runTest(testDispatcher) {
+        val vm = createGroupsViewModel()
+        advanceUntilIdle()
+
+        vm.openAddDialog()
+        vm.onFormNameChange("مجموعة بسعة غير صالحة")
+        vm.onFormGradeChange("grade_prep_1")
+        vm.onFormCapacityChange("0")
+        vm.saveGroup()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.formError?.contains("السعة القصوى") == true)
+        assertTrue(backend.remoteGroups.isEmpty())
+    }
 
     @Test
     fun selectingSaturdaySavesCanonicalSATURDAYToRoomOutboxAndSupabase() = runTest(testDispatcher) {
@@ -486,7 +520,7 @@ class GroupDaysMappingAndSaveTest {
         assertEquals(listOf("السبت"), GroupDayMapper.toArabicDisplayList(listOf("السبت")))
 
         // HomeViewModel matches today whether stored in canonical English or legacy Arabic
-        val todayCal = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+        val todayCal = Calendar.getInstance(TimeZone.getTimeZone("Africa/Cairo")).get(Calendar.DAY_OF_WEEK)
         val todayEnglish = GroupDayMapper.canonicalEnglishForCalendarDay(todayCal)!!
         val todayArabic = GroupDayMapper.arabicForCalendarDay(todayCal)
         assertTrue(GroupDayMapper.matchesCalendarDay(todayEnglish, todayCal))
