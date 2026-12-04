@@ -23,11 +23,22 @@ import com.example.data.repository.MockTeacherRepository
 import com.example.data.repository.NotificationEventCreationResult
 import com.example.data.repository.NotificationEventRepository
 import com.example.data.repository.NotificationWorkerResult
+import com.example.data.repository.SupabaseNotificationEventRepository
 import com.example.data.repository.buildNotificationWorkerRequest
+import com.example.data.repository.decodeManualNotificationRpcResult
 import com.example.data.repository.mapManualNotificationDto
 import com.example.data.repository.parseNotificationWorkerResponse
 import com.example.ui.reports.NotificationBatchSummary
 import com.example.ui.reports.ReportsViewModel
+import io.github.jan.supabase.createSupabaseClient
+import io.github.jan.supabase.postgrest.Postgrest
+import io.github.jan.supabase.serializer.KotlinXSerializer
+import io.ktor.client.engine.okhttp.OkHttp
+import kotlinx.serialization.json.Json
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -500,5 +511,277 @@ class ManualWhatsAppNotificationFlowTest {
         assertEquals("Bearer user-jwt-abc", req.header("Authorization"))
         assertEquals("sb_publishable_xyz", req.header("apikey"))
         assertTrue(req.url.toString().endsWith("/functions/v1/studentmanager-notification-worker"))
+    }
+
+    private fun buildTestSupabaseRepo(responseBody: String, statusCode: Int = 200): SupabaseNotificationEventRepository {
+        val client = createSupabaseClient(
+            supabaseUrl = "https://oknpfsvmopdsgsfbbdcs.supabase.co",
+            supabaseKey = "sb_publishable_test_key"
+        ) {
+            httpEngine = OkHttp.create {
+                addInterceptor { chain ->
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(statusCode)
+                        .message("OK")
+                        .body(responseBody.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                        .build()
+                }
+            }
+            install(Postgrest)
+            defaultSerializer = KotlinXSerializer(Json {
+                ignoreUnknownKeys = true
+                isLenient = true
+            })
+        }
+        return SupabaseNotificationEventRepository(
+            client = client,
+            teacherIdProvider = { teacher.id },
+            sessionActiveChecker = { true },
+            ioDispatcher = testDispatcher,
+            publishableKeyProvider = { "sb_publishable_test_key" }
+        )
+    }
+
+    @Test
+    fun `10_rpc_decodes_exact_single_json_object_without_array_error`() = runTest {
+        val exactServerJson = """
+            {
+              "ok": true,
+              "status": "PENDING",
+              "event_id": "abbfabc4-826d-42c6-9bf2-3f864bdf39ce",
+              "idempotent": false,
+              "already_sent": false
+            }
+        """.trimIndent()
+
+        // Direct DTO / raw JSON decode
+        val decodedDto = decodeManualNotificationRpcResult(exactServerJson)
+        assertTrue(decodedDto.ok)
+        assertEquals("PENDING", decodedDto.status)
+        assertEquals("abbfabc4-826d-42c6-9bf2-3f864bdf39ce", decodedDto.eventId)
+        assertFalse(decodedDto.idempotent)
+        assertFalse(decodedDto.alreadySent)
+        assertFalse(decodedDto.manualRetry)
+        assertTrue(decodedDto.hasValidEventId)
+
+        // End-to-end through SupabaseNotificationEventRepository + Postgrest RPC
+        val repo = buildTestSupabaseRepo(exactServerJson)
+        val result = repo.requestManualNotification(
+            eventType = "ABSENCE",
+            sourceId = "att-uuid-exact",
+            requestKey = "manual:${teacher.id}:ABSENCE:att-uuid-exact"
+        )
+
+        assertTrue("Expected success decoding JSON object, got: ${result.exceptionOrNull()?.message}", result.isSuccess)
+        val mapped = result.getOrThrow()
+        assertTrue(mapped is ManualNotificationRequestResult.Requested)
+        val requested = mapped as ManualNotificationRequestResult.Requested
+        assertEquals("abbfabc4-826d-42c6-9bf2-3f864bdf39ce", requested.eventId)
+        assertEquals("PENDING", requested.status)
+        assertFalse(requested.manualRetry)
+    }
+
+    @Test
+    fun `11_rpc_single_object_already_sent_and_manual_retry_variants_decode_accurately`() = runTest {
+        val alreadySentJson = """
+            {
+              "ok": true,
+              "status": "SENT",
+              "event_id": "evt-already-sent-99",
+              "idempotent": true,
+              "already_sent": true,
+              "manual_retry": false
+            }
+        """.trimIndent()
+        val alreadySentRepo = buildTestSupabaseRepo(alreadySentJson)
+        val alreadySentResult = alreadySentRepo.requestManualNotification(
+            eventType = "RECITATION",
+            sourceId = "rec-99",
+            requestKey = "manual:${teacher.id}:RECITATION:rec-99"
+        ).getOrThrow()
+        assertTrue(alreadySentResult is ManualNotificationRequestResult.AlreadySent)
+        assertEquals("evt-already-sent-99", (alreadySentResult as ManualNotificationRequestResult.AlreadySent).eventId)
+
+        val manualRetryJson = """
+            {
+              "ok": true,
+              "status": "PENDING",
+              "event_id": "evt-retry-55",
+              "idempotent": false,
+              "already_sent": false,
+              "manual_retry": true
+            }
+        """.trimIndent()
+        val retryRepo = buildTestSupabaseRepo(manualRetryJson)
+        val retryResult = retryRepo.requestManualNotification(
+            eventType = "HOMEWORK",
+            sourceId = "hw-55",
+            requestKey = "manual:${teacher.id}:HOMEWORK:hw-55"
+        ).getOrThrow()
+        assertTrue(retryResult is ManualNotificationRequestResult.Requested)
+        assertTrue((retryResult as ManualNotificationRequestResult.Requested).manualRetry)
+        assertEquals("evt-retry-55", retryResult.eventId)
+    }
+
+    @Test
+    fun `12_rpc_handles_invalid_incomplete_and_ok_false_responses_without_array_error`() = runTest {
+        // 1. ok = false returns Failed with clear reason (no array crash)
+        val okFalseJson = """
+            {
+              "ok": false,
+              "status": "REJECTED",
+              "error": "لا يوجد رقم ولي أمر مسجل"
+            }
+        """.trimIndent()
+        val okFalseRes = buildTestSupabaseRepo(okFalseJson).requestManualNotification(
+            eventType = "ABSENCE",
+            sourceId = "att-no-phone",
+            requestKey = "manual:${teacher.id}:ABSENCE:att-no-phone"
+        ).getOrThrow()
+        assertTrue(okFalseRes is ManualNotificationRequestResult.Failed)
+        assertEquals("لا يوجد رقم ولي أمر مسجل", (okFalseRes as ManualNotificationRequestResult.Failed).message)
+
+        // 2. ok = true but blank event_id MUST NOT be accepted as a valid request
+        val blankEventIdJson = """
+            {
+              "ok": true,
+              "status": "PENDING",
+              "event_id": "   ",
+              "idempotent": false,
+              "already_sent": false
+            }
+        """.trimIndent()
+        val blankEventRes = buildTestSupabaseRepo(blankEventIdJson).requestManualNotification(
+            eventType = "EXAM",
+            sourceId = "exam-blank",
+            requestKey = "manual:${teacher.id}:EXAM:exam-blank"
+        ).getOrThrow()
+        assertTrue(blankEventRes is ManualNotificationRequestResult.Failed)
+
+        // 3. ok = true but missing event_id MUST NOT be accepted as a valid request
+        val missingEventIdJson = """
+            {
+              "ok": true,
+              "status": "PENDING",
+              "idempotent": false,
+              "already_sent": false
+            }
+        """.trimIndent()
+        val missingEventRes = mapManualNotificationDto(decodeManualNotificationRpcResult(missingEventIdJson))
+        assertTrue(missingEventRes is ManualNotificationRequestResult.Failed)
+
+        // 4. Malformed / empty / non-object JSON fails cleanly without Expected '[' message
+        val malformedResult = buildTestSupabaseRepo("{not-valid-json").requestManualNotification(
+            eventType = "ABSENCE",
+            sourceId = "att-bad",
+            requestKey = "manual:${teacher.id}:ABSENCE:att-bad"
+        )
+        assertTrue(malformedResult.isFailure)
+        assertFalse(malformedResult.exceptionOrNull()?.message.orEmpty().contains("Expected start of the array"))
+
+        val emptyResult = buildTestSupabaseRepo("   ").requestManualNotification(
+            eventType = "ABSENCE",
+            sourceId = "att-empty",
+            requestKey = "manual:${teacher.id}:ABSENCE:att-empty"
+        )
+        assertTrue(emptyResult.isFailure)
+    }
+
+    @Test
+    fun `13_pending_registration_triggers_worker_and_does_not_equate_pending_with_delivery`() = runTest {
+        val exactServerJson = """
+            {
+              "ok": true,
+              "status": "PENDING",
+              "event_id": "abbfabc4-826d-42c6-9bf2-3f864bdf39ce",
+              "idempotent": false,
+              "already_sent": false
+            }
+        """.trimIndent()
+        val realRepo = buildTestSupabaseRepo(exactServerJson)
+
+        // Wrap real RPC decoding with a controlled worker that reports NoEligibleEvents
+        // to prove PENDING RPC success alone does NOT mark the message as SENT.
+        val wrapperRepo = object : NotificationEventRepository by realRepo {
+            var workerCalledCount = 0
+            override suspend fun triggerNotificationWorker(eventType: String?): NotificationWorkerResult {
+                workerCalledCount++
+                return NotificationWorkerResult.NoEligibleEvents()
+            }
+        }
+
+        val vm = buildViewModel(wrapperRepo)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        var summary: NotificationBatchSummary? = null
+        vm.sendBatchNotifications(
+            listOf(
+                NotificationRecipient(
+                    studentId = "std-1",
+                    studentName = "أحمد",
+                    parentPhone = "01012345678",
+                    sourceId = "att-pending-check",
+                    notificationType = NotificationEventType.ABSENCE
+                )
+            )
+        ) { summary = it }
+
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (summary == null && System.currentTimeMillis() < deadline) {
+            testDispatcher.scheduler.advanceUntilIdle()
+            if (summary == null) Thread.sleep(10)
+        }
+
+        assertNotNull("Expected batch summary callback after real RPC decode", summary)
+        assertEquals(1, wrapperRepo.workerCalledCount)
+        assertEquals(1, summary?.createdCount)
+        assertEquals(NotificationDeliveryStatus.NO_ELIGIBLE_EVENT, summary?.deliveryStatus)
+
+        // Verify already_sent = true via real RPC decode NEVER calls worker
+        val alreadySentRepo = buildTestSupabaseRepo(
+            """
+            {
+              "ok": true,
+              "status": "SENT",
+              "event_id": "evt-already-sent-2",
+              "idempotent": true,
+              "already_sent": true
+            }
+            """.trimIndent()
+        )
+        val alreadySentWrapper = object : NotificationEventRepository by alreadySentRepo {
+            var workerCalledCount = 0
+            override suspend fun triggerNotificationWorker(eventType: String?): NotificationWorkerResult {
+                workerCalledCount++
+                return NotificationWorkerResult.Success("unexpected")
+            }
+        }
+        val vm2 = buildViewModel(alreadySentWrapper)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        var alreadySentSummary: NotificationBatchSummary? = null
+        vm2.sendBatchNotifications(
+            listOf(
+                NotificationRecipient(
+                    studentId = "std-2",
+                    studentName = "محمد",
+                    parentPhone = "01099999999",
+                    sourceId = "att-already-sent",
+                    notificationType = NotificationEventType.ABSENCE
+                )
+            )
+        ) { alreadySentSummary = it }
+
+        val deadline2 = System.currentTimeMillis() + 5_000L
+        while (alreadySentSummary == null && System.currentTimeMillis() < deadline2) {
+            testDispatcher.scheduler.advanceUntilIdle()
+            if (alreadySentSummary == null) Thread.sleep(10)
+        }
+
+        assertNotNull(alreadySentSummary)
+        assertEquals(0, alreadySentWrapper.workerCalledCount)
+        assertEquals(NotificationDeliveryStatus.ALREADY_SENT, alreadySentSummary?.deliveryStatus)
     }
 }

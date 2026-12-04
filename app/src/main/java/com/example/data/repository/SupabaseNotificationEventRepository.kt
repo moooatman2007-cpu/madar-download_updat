@@ -19,6 +19,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -73,8 +76,42 @@ fun sanitizeNotificationWorkerErrorBody(rawBody: String, maxLength: Int = 500): 
     return sanitized
 }
 
+private val manualNotificationRpcJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    coerceInputValues = true
+}
+
+internal fun decodeManualNotificationRpcResult(rawJson: String): ManualNotificationResultDto {
+    val trimmed = rawJson.trim()
+    if (trimmed.isBlank()) {
+        throw IllegalStateException("استجابة فارغة من خادم الإشعارات")
+    }
+    return when (val element = manualNotificationRpcJson.parseToJsonElement(trimmed)) {
+        is JsonObject -> manualNotificationRpcJson.decodeFromJsonElement(
+            ManualNotificationResultDto.serializer(),
+            element
+        )
+        is JsonArray -> {
+            if (element.isEmpty()) {
+                throw IllegalStateException("استجابة خادم الإشعارات فارغة")
+            }
+            if (element.size > 1) {
+                throw IllegalStateException("استجابة خادم الإشعارات تحتوي على أكثر من نتيجة")
+            }
+            val firstObj = element.first() as? JsonObject
+                ?: throw IllegalStateException("عنصر الاستجابة من خادم الإشعارات ليس كائن JSON صالحًا")
+            manualNotificationRpcJson.decodeFromJsonElement(
+                ManualNotificationResultDto.serializer(),
+                firstObj
+            )
+        }
+        else -> throw IllegalStateException("استجابة خادم الإشعارات ليست كائن JSON صالحًا")
+    }
+}
+
 internal fun mapManualNotificationDto(dto: ManualNotificationResultDto): ManualNotificationRequestResult {
-    val eventId = dto.eventId?.trim().orEmpty()
+    val validEventId = dto.normalizedEventId
     val status = dto.status?.trim()
     if (!dto.ok) {
         val reason = dto.error?.takeIf { it.isNotBlank() }
@@ -89,19 +126,29 @@ internal fun mapManualNotificationDto(dto: ManualNotificationResultDto): ManualN
     }
     if (dto.alreadySent) {
         return ManualNotificationRequestResult.AlreadySent(
-            eventId = eventId,
+            eventId = validEventId.orEmpty(),
+            status = status
+        )
+    }
+    if (validEventId == null) {
+        val reason = dto.error?.takeIf { it.isNotBlank() }
+            ?: dto.message?.takeIf { it.isNotBlank() }
+            ?: "استجابة خادم الإشعارات غير مكتملة: معرف الحدث (event_id) مفقود"
+        return ManualNotificationRequestResult.Failed(
+            error = IllegalStateException(reason),
+            message = reason,
             status = status
         )
     }
     if (dto.idempotent) {
         return ManualNotificationRequestResult.Idempotent(
-            eventId = eventId,
+            eventId = validEventId,
             status = status,
             manualRetry = dto.manualRetry
         )
     }
     return ManualNotificationRequestResult.Requested(
-        eventId = eventId,
+        eventId = validEventId,
         status = status,
         manualRetry = dto.manualRetry
     )
@@ -364,14 +411,14 @@ class SupabaseNotificationEventRepository(
                 put("p_source_id", cleanSourceId)
                 put("p_request_key", cleanRequestKey)
             }
-            val response = client.postgrest
+            val rpcResult = client.postgrest
                 .rpc("request_manual_whatsapp_notification", parameters = params)
-                .decodeSingle<ManualNotificationResultDto>()
 
             if (!isStillAuthorized(teacherId)) {
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء إرسال طلب إشعار واتساب."))
             }
 
+            val response = decodeManualNotificationRpcResult(rpcResult.data)
             Result.success(mapManualNotificationDto(response))
         } catch (e: CancellationException) {
             throw e

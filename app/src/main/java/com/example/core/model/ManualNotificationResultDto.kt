@@ -13,4 +13,10 @@ data class ManualNotificationResultDto(
     @SerialName("manual_retry") val manualRetry: Boolean = false,
     @SerialName("error") val error: String? = null,
     @SerialName("message") val message: String? = null
-)
+) {
+    val normalizedEventId: String?
+        get() = eventId?.trim()?.takeIf { it.isNotBlank() }
+
+    val hasValidEventId: Boolean
+        get() = normalizedEventId != null
+}
