@@ -112,11 +112,14 @@ object SupabaseClientProvider {
             if (fv1Index != -1) {
                 trimmed.substring(0, fv1Index + "/functions/v1".length)
             } else {
-                trimmed.removeSuffix("/$cleanName")
+                val projectBase = trimmed
+                    .removeSuffix("/$cleanName")
                     .removeSuffix("/waha-session")
                     .removeSuffix("/waha-webhook")
                     .removeSuffix("/studentmanager-notification-worker")
                     .removeSuffix("/send-subscription-receipt")
+                    .trimEnd('/')
+                "$projectBase/functions/v1"
             }
         } else {
             val cleanBase = baseUrl.trim().trimEnd('/')

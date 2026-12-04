@@ -38,6 +38,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -521,8 +522,39 @@ fun HomeScreen(
                                 }
                             }
                         }
+                    } else if (uiState.isLoading) {
+                        Card(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_groups_loading_card"),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = PrimaryIndigo
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "جارٍ تحميل مجموعات اليوم...",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else if (uiState.errorMessage != null) {
+                        // The shared error banner above already displays the failure and retry action.
+                        // Do not misreport a network / Supabase error as an empty schedule.
                     } else {
-                        // Empty State for Groups
+                        // Empty State: shown only after a successful load with no matching groups.
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()

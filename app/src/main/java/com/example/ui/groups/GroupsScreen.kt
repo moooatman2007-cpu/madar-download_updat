@@ -1,5 +1,6 @@
 package com.example.ui.groups
 
+import android.app.TimePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -580,12 +582,28 @@ fun GroupCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun AddEditGroupDialog(
     uiState: GroupsUiState,
     viewModel: GroupsViewModel
 ) {
+    val context = LocalContext.current
+    fun showGroupTimePicker(initialValue: String, onTimeSelected: (String) -> Unit) {
+        val parts = initialValue.split(":")
+        val initialHour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 13
+        val initialMinute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+        TimePickerDialog(
+            context,
+            { _, hourOfDay, minute ->
+                onTimeSelected("${hourOfDay.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}")
+            },
+            initialHour,
+            initialMinute,
+            true
+        ).show()
+    }
+
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -740,31 +758,31 @@ fun AddEditGroupDialog(
                         )
 
                         val weekdays = GroupDayMapper.ARABIC_WEEKDAYS
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             weekdays.forEach { day ->
                                 val isSelected = uiState.formDays.any { selected ->
                                     GroupDayMapper.toArabicDisplayOrNull(selected) == day || selected == day
                                 }
-                                Surface(
+                                Button(
+                                    onClick = { viewModel.onFormDayToggle(day) },
                                     shape = RoundedCornerShape(10.dp),
-                                    color = if (isSelected) PrimaryIndigo else MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { viewModel.onFormDayToggle(day) }
-                                        .testTag("day_toggle_$day")
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isSelected) PrimaryIndigo else MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                                    ),
+                                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                                    modifier = Modifier.testTag("day_toggle_$day")
                                 ) {
                                     Text(
                                         text = day,
-                                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                         maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -778,21 +796,43 @@ fun AddEditGroupDialog(
                         ) {
                             OutlinedTextField(
                                 value = uiState.formStartTime,
-                                onValueChange = viewModel::onFormStartTimeChange,
+                                onValueChange = {},
+                                readOnly = true,
                                 label = { Text("وقت البدء") },
                                 placeholder = { Text("13:00") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).testTag("start_time_field")
+                                trailingIcon = {
+                                    IconButton(onClick = {
+                                        showGroupTimePicker(uiState.formStartTime, viewModel::onFormStartTimeChange)
+                                    }) {
+                                        Icon(Icons.Default.AccessTime, contentDescription = "اختيار وقت البدء")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { showGroupTimePicker(uiState.formStartTime, viewModel::onFormStartTimeChange) }
+                                    .testTag("start_time_field")
                             )
                             OutlinedTextField(
                                 value = uiState.formEndTime,
-                                onValueChange = viewModel::onFormEndTimeChange,
+                                onValueChange = {},
+                                readOnly = true,
                                 label = { Text("وقت الانتهاء") },
                                 placeholder = { Text("14:00") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f).testTag("end_time_field")
+                                trailingIcon = {
+                                    IconButton(onClick = {
+                                        showGroupTimePicker(uiState.formEndTime, viewModel::onFormEndTimeChange)
+                                    }) {
+                                        Icon(Icons.Default.AccessTime, contentDescription = "اختيار وقت الانتهاء")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable { showGroupTimePicker(uiState.formEndTime, viewModel::onFormEndTimeChange) }
+                                    .testTag("end_time_field")
                             )
                         }
                     }

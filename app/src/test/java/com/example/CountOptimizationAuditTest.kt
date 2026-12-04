@@ -220,7 +220,17 @@ class CountOptimizationAuditTest {
 
         testDispatcher.scheduler.advanceUntilIdle()
 
-        val state = homeViewModel.uiState.value
+        // HomeViewModel performs the initial counter fetch on Dispatchers.IO.
+        // Waiting only for the Main test dispatcher does not guarantee that
+        // the IO work has completed, so await the two expected counter values.
+        val state = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            kotlinx.coroutines.withTimeout(5_000) {
+                homeViewModel.uiState.first { current ->
+                    current.recitationsThisMonth == expectedRecCount &&
+                        current.examsThisMonth == expectedExCount
+                }
+            }
+        }
         assertEquals("أستاذ أحمد", state.teacherName)
         assertEquals(expectedRecCount, state.recitationsThisMonth)
         assertEquals(expectedExCount, state.examsThisMonth)

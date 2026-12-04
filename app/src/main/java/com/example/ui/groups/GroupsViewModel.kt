@@ -25,10 +25,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.time.LocalTime
-import java.time.format.DateTimeFormatter
-import java.time.format.DateTimeParseException
-import java.util.Locale
 import java.util.UUID
 
 data class GroupsUiState(
@@ -483,6 +479,14 @@ class GroupsViewModel(
             return
         }
 
+        if (state.formCapacity.isNotBlank()) {
+            val capacity = state.formCapacity.toIntOrNull()
+            if (capacity == null || capacity <= 0) {
+                _uiState.update { it.copy(formError = "السعة القصوى يجب أن تكون رقمًا صحيحًا أكبر من صفر") }
+                return
+            }
+        }
+
         val timeError = validateTimes(state.formStartTime.trim(), state.formEndTime.trim())
         if (timeError != null) {
             _uiState.update { it.copy(formError = timeError) }
@@ -583,11 +587,9 @@ class GroupsViewModel(
         }
 
         val startMinutes = parseTimeToMinutes(startStr)
+            ?: return "صيغة وقت البدء غير صحيحة، يرجى اختيار الوقت من القائمة"
         val endMinutes = parseTimeToMinutes(endStr)
-
-        if (startMinutes == null || endMinutes == null) {
-            return null
-        }
+            ?: return "صيغة وقت الانتهاء غير صحيحة، يرجى اختيار الوقت من القائمة"
 
         if (endMinutes <= startMinutes) {
             return "وقت نهاية الحصة يجب أن يكون بعد وقت البدء"
@@ -597,33 +599,11 @@ class GroupsViewModel(
     }
 
     private fun parseTimeToMinutes(timeStr: String): Int? {
-        val trimmed = timeStr.trim().uppercase(Locale.ENGLISH)
-        val formats = listOf(
-            DateTimeFormatter.ofPattern("H:mm"),
-            DateTimeFormatter.ofPattern("HH:mm"),
-            DateTimeFormatter.ofPattern("h:mm a"),
-            DateTimeFormatter.ofPattern("hh:mm a"),
-            DateTimeFormatter.ofPattern("h:mma"),
-            DateTimeFormatter.ofPattern("hh:mma")
-        )
-
-        for (formatter in formats) {
-            try {
-                val time = LocalTime.parse(trimmed, formatter)
-                return time.hour * 60 + time.minute
-            } catch (_: DateTimeParseException) {
-            }
-        }
-
-        val parts = trimmed.split(":")
-        if (parts.size == 2) {
-            val h = parts[0].filter { it.isDigit() }.toIntOrNull()
-            val m = parts[1].filter { it.isDigit() }.toIntOrNull()
-            if (h != null && m != null) {
-                return h * 60 + m
-            }
-        }
-
-        return null
+        // Canonical 24-hour time only: HH:mm, with strict hour/minute bounds.
+        if (!timeStr.matches(Regex("^(?:[01]\\d|2[0-3]):[0-5]\\d$"))) return null
+        val parts = timeStr.split(":")
+        val hour = parts[0].toIntOrNull() ?: return null
+        val minute = parts[1].toIntOrNull() ?: return null
+        return hour * 60 + minute
     }
 }

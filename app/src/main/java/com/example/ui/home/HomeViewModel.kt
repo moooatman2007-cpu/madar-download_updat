@@ -42,6 +42,7 @@ import java.time.LocalDate
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 data class FollowUpStudent(
     val studentId: String,
@@ -104,10 +105,13 @@ class HomeViewModel(
     }
 
     fun loadData() {
-        val dateFormat = SimpleDateFormat("EEEE، d MMMM yyyy", Locale.forLanguageTag("ar"))
+        val cairoTimeZone = TimeZone.getTimeZone("Africa/Cairo")
+        val dateFormat = SimpleDateFormat("EEEE، d MMMM yyyy", Locale.forLanguageTag("ar")).apply {
+            timeZone = cairoTimeZone
+        }
         val todayStr = dateFormat.format(Date())
 
-        val calendar = Calendar.getInstance(java.util.TimeZone.getTimeZone("Africa/Cairo"))
+        val calendar = Calendar.getInstance(cairoTimeZone)
         val currentYear = calendar.get(Calendar.YEAR)
         val currentMonth = calendar.get(Calendar.MONTH) + 1
 
