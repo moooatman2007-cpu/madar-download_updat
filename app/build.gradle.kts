@@ -165,10 +165,16 @@ android {
     } else {
       resolveConfigProperty("SUPABASE_PUBLISHABLE_KEY")
     }
-    val resolvedSupabaseEdgeFunctionUrl = if (useStagingConfigForDebug) {
+    val resolvedSupabaseEdgeFunctionUrl = (if (useStagingConfigForDebug) {
       resolveStagingConfigProperty("STAGING_SUPABASE_EDGE_FUNCTION_URL", "SUPABASE_EDGE_FUNCTION_URL")
     } else {
       resolveConfigProperty("SUPABASE_EDGE_FUNCTION_URL")
+    }).trim().trimEnd('/').let { rawEdge ->
+      when {
+        rawEdge.isBlank() || rawEdge.contains("placeholder", ignoreCase = true) -> rawEdge
+        rawEdge.contains("/functions/v1") -> rawEdge.substring(0, rawEdge.indexOf("/functions/v1") + "/functions/v1".length)
+        else -> "${rawEdge.removeSuffix("/functions").removeSuffix("/rest/v1").trimEnd('/')}/functions/v1"
+      }
     }
 
     buildConfigField("String", "SUPABASE_URL", "\"$resolvedSupabaseUrl\"")

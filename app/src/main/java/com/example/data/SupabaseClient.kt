@@ -112,11 +112,18 @@ object SupabaseClientProvider {
             if (fv1Index != -1) {
                 trimmed.substring(0, fv1Index + "/functions/v1".length)
             } else {
-                trimmed.removeSuffix("/$cleanName")
+                val strippedHostOrBase = trimmed
+                    .removeSuffix("/$cleanName")
                     .removeSuffix("/waha-session")
                     .removeSuffix("/waha-webhook")
                     .removeSuffix("/studentmanager-notification-worker")
                     .removeSuffix("/send-subscription-receipt")
+                    .removeSuffix("/subscription-review")
+                    .removeSuffix("/subscription-payment-notify")
+                    .removeSuffix("/functions")
+                    .removeSuffix("/rest/v1")
+                    .trimEnd('/')
+                "$strippedHostOrBase/functions/v1"
             }
         } else {
             val cleanBase = baseUrl.trim().trimEnd('/')
