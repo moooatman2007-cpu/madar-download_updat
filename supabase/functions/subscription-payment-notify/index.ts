@@ -1,14 +1,10 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
-import { extractProviderMessageId, resolveIndependentReceiptAction } from './handler.ts';
+import { extractProviderMessageId, receiptFileMetaFromPath, resolveIndependentReceiptAction } from './handler.ts';
 
 const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
 const toChatId = (value: string) => { const digits = value.replace(/\D/g, ''); const intl = digits.startsWith('0') ? `20${digits.slice(1)}` : digits; return intl.endsWith('@c.us') ? intl : `${intl}@c.us`; };
-const receiptFileMeta = (path: string) => {
-  const ext = path.split('.').pop()?.toLowerCase() || 'jpg';
-  const mimetype = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
-  return { mimetype, filename: `payment-receipt.${ext}` };
-};
+const receiptFileMeta = receiptFileMetaFromPath;
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
@@ -183,7 +179,8 @@ Deno.serve(async (req) => {
     const file = { url: signed.signedUrl, ...receiptFileMeta(request.receipt_path) };
 
     wahaSendStarted = true;
-    const response = await fetch(`${wahaUrl}/api/sendImage`, {
+    const wahaEndpoint = file.mimetype === 'application/pdf' ? '/api/sendFile' : '/api/sendImage';
+    const response = await fetch(`${wahaUrl}${wahaEndpoint}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json', ...(wahaKey ? { 'X-Api-Key': wahaKey } : {}) },
       body: JSON.stringify({ session: sendSession, chatId: toChatId(destination), file, caption }),
