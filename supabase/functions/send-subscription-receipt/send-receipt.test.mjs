@@ -71,7 +71,7 @@ describe("Send Subscription Receipt Edge Function Tests", () => {
       supabaseServiceRoleKey: "service",
       wahaBaseUrl: "https://waha.test",
       wahaApiKey: "key",
-      wahaManagerSession: "manager",
+      wahaManagerSession: "teacher_test-admin-session",
       subscriptionReceiptWhatsapp: "01040129414",
       getUser: async () => ({ user: null, error: "Unauthorized" }),
       getTeacherById: async () => ({ data: null, error: null }),
@@ -150,7 +150,7 @@ describe("Send Subscription Receipt Edge Function Tests", () => {
       },
       fetchImpl: async (url, init) => {
         fetchCalls.push({ url, init });
-        if (url.includes("/api/sessions/manager")) {
+        if (url.includes("/api/sessions/teacher_test-admin-session")) {
           return new Response(JSON.stringify({ status: "WORKING" }), { status: 200 });
         }
         if (url.includes("/lids/pn/") || url.includes("/contacts/check-exists")) {
