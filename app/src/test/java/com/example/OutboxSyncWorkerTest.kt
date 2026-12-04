@@ -95,6 +95,8 @@ class OutboxSyncWorkerTest {
         val interruptedA = op.copy(id = "interrupted-a", status = "SYNCING")
         val interruptedB = op.copy(id = "interrupted-b", teacherId = "teacher_B", status = "SYNCING")
         db.outboxDao().insertOperations(listOf(interruptedA, interruptedB))
+        // App startup must discover even a SYNCING-only teacher so recovery can run.
+        assertTrue(db.outboxDao().getTeachersWithUnsyncedOperations().contains("teacher_B"))
         assertEquals(1, db.outboxDao().recoverInterruptedOperationsForTeacher("teacher_A"))
         assertEquals("PENDING", db.outboxDao().getOperationById("interrupted-a")?.status)
         assertEquals("SYNCING", db.outboxDao().getOperationById("interrupted-b")?.status)
