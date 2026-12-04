@@ -13,6 +13,10 @@ jobs:
   verify:
     name: Android unit tests, lint and Edge Function tests
     runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: "${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co' }}"
+      SUPABASE_PUBLISHABLE_KEY: "${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_A2v_-bSRxq1K0KDKXUjnCw_BiivScUp' }}"
+      SUPABASE_EDGE_FUNCTION_URL: "${{ secrets.SUPABASE_EDGE_FUNCTION_URL || vars.SUPABASE_EDGE_FUNCTION_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1' }}"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,20 +38,12 @@ jobs:
       # Unit tests and lint must still execute when repository secrets are not set.
       # verifySupabaseConfig is a separate conditional gate to avoid masking test results.
       - name: Android unit tests and lint
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-          SUPABASE_EDGE_FUNCTION_URL: ${{ secrets.SUPABASE_EDGE_FUNCTION_URL }}
         run: |
           chmod +x ./gradlew
           ./gradlew testDebugUnitTest lintDebug --stacktrace
 
       - name: Validate Supabase production configuration
         if: env.SUPABASE_URL != '' && env.SUPABASE_PUBLISHABLE_KEY != '' && env.SUPABASE_EDGE_FUNCTION_URL != ''
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-          SUPABASE_EDGE_FUNCTION_URL: ${{ secrets.SUPABASE_EDGE_FUNCTION_URL }}
         run: ./gradlew verifySupabaseConfig -PrequireSupabaseConfig=true --stacktrace
 
       - name: Explain skipped Supabase configuration gate
@@ -94,9 +90,9 @@ jobs:
     if: needs.verify.result == 'success'
     runs-on: ubuntu-latest
     env:
-      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-      SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-      SUPABASE_EDGE_FUNCTION_URL: ${{ secrets.SUPABASE_EDGE_FUNCTION_URL }}
+      SUPABASE_URL: "${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co' }}"
+      SUPABASE_PUBLISHABLE_KEY: "${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_A2v_-bSRxq1K0KDKXUjnCw_BiivScUp' }}"
+      SUPABASE_EDGE_FUNCTION_URL: "${{ secrets.SUPABASE_EDGE_FUNCTION_URL || vars.SUPABASE_EDGE_FUNCTION_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1' }}"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
