@@ -44,7 +44,8 @@ interface OutboxDao {
         lastError: String
     ): Int
 
-    @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC")
+    // Include interrupted SYNCING rows so reconciliation can enqueue the recovery worker.
+    @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status IN ('PENDING', 'FAILED', 'SYNCING') ORDER BY createdAt ASC")
     suspend fun getUnsyncedOperationsForTeacher(teacherId: String): List<OutboxEntity>
 
     // Include interrupted claims so app startup can enqueue a worker that recovers them.
