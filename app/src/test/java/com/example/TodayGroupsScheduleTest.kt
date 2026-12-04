@@ -16,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.util.Calendar
+import java.util.TimeZone
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -45,7 +46,7 @@ class TodayGroupsScheduleTest {
     private lateinit var homeworkRepo: MockHomeworkRepository
 
     private val todayArabic: String
-        get() = when (Calendar.getInstance().get(Calendar.DAY_OF_WEEK)) {
+        get() = when (Calendar.getInstance(TimeZone.getTimeZone("Africa/Cairo")).get(Calendar.DAY_OF_WEEK)) {
             Calendar.SATURDAY -> "السبت"
             Calendar.SUNDAY -> "الأحد"
             Calendar.MONDAY -> "الاثنين"
