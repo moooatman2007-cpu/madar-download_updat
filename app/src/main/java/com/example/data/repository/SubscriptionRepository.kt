@@ -88,13 +88,9 @@ interface SubscriptionRepository {
      * authenticated `send-subscription-receipt` Edge Function (WAHA).
      * Returns a non-storage receipt delivery reference on success (never Base64 or a public URL).
      */
+    @Deprecated("Paid receipt delivery must be part of submitSubscriptionRequestWithReceipt")
     suspend fun sendReceiptToWhatsApp(params: ReceiptWhatsAppSendParams): Result<String> =
-        uploadReceipt(
-            bytes = params.bytes,
-            fileName = params.fileName,
-            teacherId = params.teacherId,
-            mimeType = params.mimeType
-        )
+        Result.failure(IllegalStateException("أرسل طلب الاشتراك مع الإيصال في خطوة واحدة."))
 
     /**
      * Compatibility entry point delegating to direct WhatsApp delivery (never uses cloud storage).
