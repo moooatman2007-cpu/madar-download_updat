@@ -30,11 +30,11 @@ Deno.serve(async (req: Request) => {
   const wahaBaseUrl = (Deno.env.get("WAHA_BASE_URL") ?? "").trim();
   const wahaApiKey = (Deno.env.get("WAHA_API_KEY") ?? "").trim();
 
-  // Prefer the explicit manager variable; support WAHA_SESSION as the configured admin session.
-  // This is an explicit choice by the deployment owner, even if its name starts with "teacher_".
+  // WAHA_SESSION is the configured admin receiving session; keep WAHA_MANAGER_SESSION as fallback.
+  // An explicitly configured session is authoritative, even if its name starts with "teacher_".
   const wahaManagerSession =
-    (Deno.env.get("WAHA_MANAGER_SESSION") ?? "").trim() ||
-    (Deno.env.get("WAHA_SESSION") ?? "").trim();
+    (Deno.env.get("WAHA_SESSION") ?? "").trim() ||
+    (Deno.env.get("WAHA_MANAGER_SESSION") ?? "").trim();
   // The recipient phone is validated by the handler with a specific Arabic error.
   const subscriptionReceiptWhatsapp =
     (Deno.env.get("SUBSCRIPTION_RECEIPT_WHATSAPP") ?? "").trim();
