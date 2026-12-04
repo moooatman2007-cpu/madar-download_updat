@@ -1064,6 +1064,7 @@ class FastAttendanceViewModel(
             val paid = actualScope.count { state.paymentsMap[it.studentId]?.isPaid == true }
             val unpaid = (actualScope.size - paid).coerceAtLeast(0)
             state.copy(
+                baseGroupStudents = actualScope,
                 extraSessionStudents = if (selectedGroupId != null) emptyList() else state.extraSessionStudents,
                 allStudentsInScope = actualScope,
                 filteredStudents = actualScope,
