@@ -33,42 +33,50 @@ object BarcodeGenerator {
      * Encodes a given text string (e.g. student_code "ST-001") as a 2D QR Code Bitmap.
      * Uses UTF-8 character encoding and Error Correction Level H for crisp, reliable scanning.
      */
-    fun generateQRCodeBitmap(
+    fun generateQRCodeBitMatrix(
         content: String,
         size: Int = 512
-    ): Bitmap? {
-        if (content.isBlank()) return null
+    ): BitMatrix? {
+        if (content.isBlank() || size < 1) return null
         return try {
             val hints = mapOf(
                 EncodeHintType.CHARACTER_SET to "UTF-8",
                 EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.H,
                 EncodeHintType.MARGIN to 1
             )
-            val writer = MultiFormatWriter()
-            val bitMatrix: BitMatrix = writer.encode(
+            MultiFormatWriter().encode(
                 content,
                 BarcodeFormat.QR_CODE,
                 size,
                 size,
                 hints
             )
-            val width = bitMatrix.width
-            val height = bitMatrix.height
-            val pixels = IntArray(width * height)
-
-            for (y in 0 until height) {
-                val offset = y * width
-                for (x in 0 until width) {
-                    pixels[offset + x] = if (bitMatrix.get(x, y)) Color.BLACK else Color.WHITE
-                }
-            }
-
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            bitmap.setPixels(pixels, 0, width, 0, 0, width, height)
-            bitmap
         } catch (e: Exception) {
             e.printStackTrace()
             null
+        }
+    }
+
+    fun generateQRCodeBitmap(
+        content: String,
+        size: Int = 512
+    ): Bitmap? {
+        val matrix = generateQRCodeBitMatrix(content, size) ?: return null
+        return matrixToBitmap(matrix)
+    }
+
+    private fun matrixToBitmap(matrix: BitMatrix): Bitmap {
+        val width = matrix.width
+        val height = matrix.height
+        val pixels = IntArray(width * height)
+        for (y in 0 until height) {
+            val offset = y * width
+            for (x in 0 until width) {
+                pixels[offset + x] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
+            }
+        }
+        return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, width, 0, 0, width, height)
         }
     }
 
@@ -87,38 +95,32 @@ object BarcodeGenerator {
      * Encodes a given text string (e.g. student_code "ST-001") as a Code 128 1D Barcode Bitmap.
      * Returns null if encoding fails (e.g. empty string or non-ASCII).
      */
-    fun generateCode128Bitmap(
+    fun generateCode128BitMatrix(
         content: String,
         width: Int = 600,
         height: Int = 200
-    ): Bitmap? {
-        if (content.isBlank()) return null
+    ): BitMatrix? {
+        if (content.isBlank() || width < 1 || height < 1) return null
         return try {
-            val writer = MultiFormatWriter()
-            val bitMatrix: BitMatrix = writer.encode(
+            MultiFormatWriter().encode(
                 content,
                 BarcodeFormat.CODE_128,
                 width,
                 height
             )
-            val matrixWidth = bitMatrix.width
-            val matrixHeight = bitMatrix.height
-            val pixels = IntArray(matrixWidth * matrixHeight)
-
-            for (y in 0 until matrixHeight) {
-                val offset = y * matrixWidth
-                for (x in 0 until matrixWidth) {
-                    pixels[offset + x] = if (bitMatrix.get(x, y)) Color.BLACK else Color.WHITE
-                }
-            }
-
-            val bitmap = Bitmap.createBitmap(matrixWidth, matrixHeight, Bitmap.Config.ARGB_8888)
-            bitmap.setPixels(pixels, 0, matrixWidth, 0, 0, matrixWidth, matrixHeight)
-            bitmap
         } catch (e: Exception) {
             e.printStackTrace()
             null
         }
+    }
+
+    fun generateCode128Bitmap(
+        content: String,
+        width: Int = 600,
+        height: Int = 200
+    ): Bitmap? {
+        val matrix = generateCode128BitMatrix(content, width, height) ?: return null
+        return matrixToBitmap(matrix)
     }
 
     /**

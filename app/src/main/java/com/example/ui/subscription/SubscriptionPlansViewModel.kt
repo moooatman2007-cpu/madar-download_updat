@@ -136,10 +136,16 @@ class SubscriptionPlansViewModel(
     }
 
     fun updatePayerPhone(phone: String) {
+        if (_uiState.value.payerPhone != phone) {
+            currentIdempotencyKey = UUID.randomUUID().toString()
+        }
         _uiState.update { it.copy(payerPhone = phone, submitErrorMessage = null) }
     }
 
     fun updateTransferReference(reference: String) {
+        if (_uiState.value.transferReference != reference) {
+            currentIdempotencyKey = UUID.randomUUID().toString()
+        }
         _uiState.update { it.copy(transferReference = reference, submitErrorMessage = null) }
     }
 
@@ -449,7 +455,7 @@ class SubscriptionPlansViewModel(
                         displayName = receipt.displayName,
                         mimeType = receipt.mimeType,
                         sizeBytes = receipt.sizeBytes,
-                        errorMessage = uploadResult.exceptionOrNull()?.message ?: "فشل رفع إيصال الدفع.",
+                        errorMessage = uploadResult.exceptionOrNull()?.message ?: "فشل التحقق من ملف الإيصال.",
                         cacheFilePath = receipt.cacheFilePath,
                         selectedUriString = uriString,
                         previewBytes = previewBytes,
@@ -499,19 +505,19 @@ class SubscriptionPlansViewModel(
             }
             if (state.receiptUploadState is ReceiptUploadState.Uploading) {
                 _uiState.update {
-                    it.copy(submitErrorMessage = "يرجى الانتظار حتى يكتمل رفع إيصال الدفع.")
+                    it.copy(submitErrorMessage = "يرجى الانتظار حتى يكتمل التحقق من ملف الإيصال.")
                 }
                 return
             }
             if (state.receiptUploadState is ReceiptUploadState.Selected) {
                 _uiState.update {
-                    it.copy(submitErrorMessage = "يرجى الضغط على «رفع الإيصال» وتأكيد رفعه قبل إرسال طلب الاشتراك.")
+                    it.copy(submitErrorMessage = "يرجى الضغط على «تجهيز الإيصال» والتحقق من الملف قبل إرسال طلب الاشتراك.")
                 }
                 return
             }
             if (uploadedReceipt == null || uploadedReceipt.storagePath.isBlank()) {
                 _uiState.update {
-                    it.copy(submitErrorMessage = "يجب رفع إيصال الدفع بنجاح قبل إرسال طلب الاشتراك.")
+                    it.copy(submitErrorMessage = "يجب التحقق من ملف الإيصال قبل إرسال طلب الاشتراك.")
                 }
                 return
             }
@@ -531,22 +537,46 @@ class SubscriptionPlansViewModel(
         val billingPeriod = if (isFree) "monthly" else state.selectedBillingPeriod
         val normalizedPayerPhone = if (isFree) "" else PhoneUtil.normalizeDigits(state.payerPhone.trim())
         val normalizedTransferRef = if (isFree) null else state.transferReference.trim().ifBlank { null }
-        val receiptPath = if (isFree) "" else uploadedReceipt!!.storagePath
-
+        
         // Set isSubmitting synchronously before coroutine launch to block double-tap race conditions.
         _uiState.update { it.copy(isSubmitting = true, submitErrorMessage = null) }
 
         viewModelScope.launch {
             try {
-                val result = subscriptionRepository.submitSubscriptionRequest(
-                    planId = plan.id,
-                    billingPeriod = billingPeriod,
-                    paymentMethod = "vodafone_cash",
-                    payerPhone = normalizedPayerPhone,
-                    transferReference = normalizedTransferRef,
-                    receiptPath = receiptPath,
-                    idempotencyKey = idempotencyKey
-                )
+                val result = if (isFree) {
+                    subscriptionRepository.submitSubscriptionRequest(
+                        planId = plan.id,
+                        billingPeriod = billingPeriod,
+                        paymentMethod = "vodafone_cash",
+                        payerPhone = normalizedPayerPhone,
+                        transferReference = normalizedTransferRef,
+                        receiptPath = "",
+                        idempotencyKey = idempotencyKey
+                    )
+                } else {
+                    val receipt = pendingReceipt ?: run {
+                        _uiState.update {
+                            it.copy(
+                                isSubmitting = false,
+                                submitErrorMessage = "ملف الإيصال غير متاح. أعد اختياره ثم حاول مرة أخرى."
+                            )
+                        }
+                        return@launch
+                    }
+                    subscriptionRepository.submitSubscriptionRequestWithReceipt(
+                        ReceiptWhatsAppSendParams(
+                            bytes = receipt.bytes,
+                            fileName = receipt.storageFileName,
+                            teacherId = teacherId,
+                            mimeType = receipt.mimeType,
+                            planId = plan.id,
+                            billingPeriod = billingPeriod,
+                            payerPhone = normalizedPayerPhone,
+                            transferReference = normalizedTransferRef,
+                            idempotencyKey = idempotencyKey
+                        )
+                    )
+                }
 
                 if (result.isSuccess) {
                     val rpcResult = result.getOrThrow()

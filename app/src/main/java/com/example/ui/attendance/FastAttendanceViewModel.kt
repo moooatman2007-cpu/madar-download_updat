@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
@@ -39,6 +40,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 enum class ScanResultType {
     SUCCESS_PRESENT,
+    SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE,
+    MARKED_ABSENT,
     ALREADY_PRESENT,
     ALREADY_ABSENT,
     NOT_FOUND,
@@ -48,7 +51,8 @@ enum class ScanResultType {
 data class ScanFeedback(
     val student: Student? = null,
     val type: ScanResultType,
-    val rawCode: String = ""
+    val rawCode: String = "",
+    val eventId: Long = System.nanoTime()
 )
 
 data class FastAttendanceSummary(
@@ -73,6 +77,8 @@ data class FastAttendanceUiState(
     val lateStudentIds: Set<String> = emptySet(),
     val excusedStudentIds: Set<String> = emptySet(),
     val attendanceStatusMap: Map<String, AttendanceStatus> = emptyMap(),
+    val previousLessonAbsentStudentIds: Set<String> = emptySet(),
+    val isLoadingPreviousLessonAttendance: Boolean = false,
     val currentDate: String = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd")),
     val currentYear: Int = LocalDate.now().year,
     val currentMonth: Int = LocalDate.now().monthValue,
@@ -111,6 +117,9 @@ class FastAttendanceViewModel(
     // O(1) In-memory lookup maps for instant scanning without UI lag
     private var studentCodeMap: Map<String, Student> = emptyMap()
     private var inScopeStudentIdsSet: Set<String> = emptySet()
+    private var previousGroupHistoryJob: Job? = null
+    private var pendingScanDrainJob: Job? = null
+    private val pendingScanCodes = linkedMapOf<String, String?>()
 
     init {
         loadData()
@@ -152,11 +161,19 @@ class FastAttendanceViewModel(
                 val statusMap = records.associate { it.studentId to it.status }
 
                 val allScopeIds = state.allStudentsInScope.map { it.studentId }.toSet()
-                val extraFromDb = records.filter { !allScopeIds.contains(it.studentId) }
-                    .mapNotNull { rec -> allStudentsList.find { it.studentId == rec.studentId } }
+                val extraFromDb = if (groupId == null) {
+                    records.filter { !allScopeIds.contains(it.studentId) }
+                        .mapNotNull { rec -> allStudentsList.find { it.studentId == rec.studentId } }
+                } else {
+                    emptyList()
+                }
 
                 _uiState.update { currentState ->
-                    val combinedExtra = (currentState.extraSessionStudents + extraFromDb).distinctBy { it.studentId }
+                    val combinedExtra = if (currentState.selectedGroupId == null) {
+                        (currentState.extraSessionStudents + extraFromDb).distinctBy { it.studentId }
+                    } else {
+                        emptyList()
+                    }
                     val combinedScope = (currentState.baseGroupStudents + combinedExtra).distinctBy { it.studentId }
                     
                     // Merge loaded attendance with potentially already scanned students
@@ -205,10 +222,13 @@ class FastAttendanceViewModel(
 
     fun setInitialGroupId(groupId: String?, initialGroupName: String? = null) {
         if (groupId.isNullOrBlank()) return
+        val groupChanged = _uiState.value.selectedGroupId != groupId
         _uiState.update {
             it.copy(
                 selectedGroupId = groupId,
-                groupName = initialGroupName ?: it.groupName
+                groupName = initialGroupName ?: it.groupName,
+                extraSessionStudents = if (groupChanged) emptyList() else it.extraSessionStudents,
+                previousLessonAbsentStudentIds = if (groupChanged) emptySet() else it.previousLessonAbsentStudentIds
             )
         }
         viewModelScope.launch {
@@ -250,6 +270,7 @@ class FastAttendanceViewModel(
                 val currentGradeId = _uiState.value.selectedGradeId
                 updateLookupMaps(allStudentsList, currentGradeId, groupId)
                 applyFilters()
+                loadPreviousGroupAttendance(groupId)
                 loadExistingAttendance()
             } catch (e: CancellationException) {
                 throw e
@@ -274,7 +295,7 @@ class FastAttendanceViewModel(
             selectedGradeId != null -> activeStudents.filter { it.gradeId == selectedGradeId }
             else -> activeStudents
         }
-        val extra = _uiState.value.extraSessionStudents
+        val extra = if (selectedGroupId == null) _uiState.value.extraSessionStudents else emptyList()
         val scope = (base + extra).distinctBy { it.studentId }
         inScopeStudentIdsSet = scope.mapTo(HashSet()) { it.studentId }
     }
@@ -373,7 +394,7 @@ class FastAttendanceViewModel(
                     currentGradeId != null -> activeStudents.filter { it.gradeId == currentGradeId }
                     else -> activeStudents
                 }
-                val extra = _uiState.value.extraSessionStudents
+                val extra = if (currentGroupId == null) _uiState.value.extraSessionStudents else emptyList()
                 val scope = (base + extra).distinctBy { it.studentId }
 
                 val currentPayments = _uiState.value.paymentsMap
@@ -384,6 +405,7 @@ class FastAttendanceViewModel(
                     state.copy(
                         grades = gradesList,
                         baseGroupStudents = base,
+                        extraSessionStudents = extra,
                         allStudentsInScope = scope,
                         paidCount = paid,
                         unpaidCount = unpaid,
@@ -522,25 +544,36 @@ class FastAttendanceViewModel(
     }
 
     fun toggleStudentPresent(studentId: String) {
+        val currentState = _uiState.value
         val student = allStudentsList.find { it.studentId == studentId }
-        val studentName = student?.fullName ?: "الطالب"
-        _uiState.update { state ->
-            val currentPresent = state.presentStudentIds.toMutableSet()
-            val currentAbsent = state.absentStudentIds.toMutableSet()
-            val currentStatusMap = state.attendanceStatusMap.toMutableMap()
-            val message: String
+            ?: currentState.allStudentsInScope.find { it.studentId == studentId }
+            ?: return
 
-            if (currentPresent.contains(studentId)) {
-                currentPresent.remove(studentId)
-                currentAbsent.add(studentId)
-                currentStatusMap[studentId] = AttendanceStatus.ABSENT
-                message = "تم تسجيل $studentName غائبًا"
-            } else {
-                currentPresent.add(studentId)
-                currentAbsent.remove(studentId)
-                currentStatusMap[studentId] = AttendanceStatus.PRESENT
-                message = "تم تسجيل حضور $studentName ✓"
-            }
+        val selectedGroupId = currentState.selectedGroupId
+        if (selectedGroupId != null && student.groupId != selectedGroupId) {
+            _uiState.update { it.copy(errorMessage = "${student.fullName} ليس ضمن المجموعة المحددة.") }
+            updateScanFeedback(ScanFeedback(student, ScanResultType.WRONG_GROUP, student.studentCode))
+            return
+        }
+
+        val wasPresent = currentState.presentStudentIds.contains(studentId)
+        val currentPresent = currentState.presentStudentIds.toMutableSet()
+        val currentAbsent = currentState.absentStudentIds.toMutableSet()
+        val currentStatusMap = currentState.attendanceStatusMap.toMutableMap()
+
+        val message = if (wasPresent) {
+            currentPresent.remove(studentId)
+            currentAbsent.add(studentId)
+            currentStatusMap[studentId] = AttendanceStatus.ABSENT
+            "تم تسجيل ${student.fullName} غائبًا"
+        } else {
+            currentPresent.add(studentId)
+            currentAbsent.remove(studentId)
+            currentStatusMap[studentId] = AttendanceStatus.PRESENT
+            "تم تسجيل حضور ${student.fullName} ✓"
+        }
+
+        _uiState.update { state ->
             state.copy(
                 presentStudentIds = currentPresent,
                 absentStudentIds = currentAbsent,
@@ -548,29 +581,56 @@ class FastAttendanceViewModel(
                 statusChangeMessage = message
             )
         }
+
+        updateScanFeedback(
+            if (wasPresent) {
+                ScanFeedback(student, ScanResultType.MARKED_ABSENT, student.studentCode)
+            } else {
+                presentFeedbackFor(student)
+            }
+        )
     }
 
     fun changeAbsentToPresent(studentId: String) {
         val student = allStudentsList.find { it.studentId == studentId }
-        val studentName = student?.fullName ?: "الطالب"
-        _uiState.update { state ->
-            val updatedPresent = state.presentStudentIds + studentId
-            val updatedAbsent = state.absentStudentIds - studentId
-            val updatedStatusMap = state.attendanceStatusMap + (studentId to AttendanceStatus.PRESENT)
-            val updatedRecent = if (student != null) {
-                (listOf(student) + state.recentScannedStudents.filter { it.studentId != studentId }).take(5)
-            } else state.recentScannedStudents
+            ?: _uiState.value.allStudentsInScope.find { it.studentId == studentId }
+            ?: return
+        val selectedGroupId = _uiState.value.selectedGroupId
+        if (selectedGroupId != null && student.groupId != selectedGroupId) {
+            _uiState.update { it.copy(errorMessage = "${student.fullName} ليس ضمن المجموعة المحددة.") }
+            updateScanFeedback(ScanFeedback(student, ScanResultType.WRONG_GROUP, student.studentCode))
+            return
+        }
 
+        val updatedPresent = _uiState.value.presentStudentIds + studentId
+        val updatedAbsent = _uiState.value.absentStudentIds - studentId
+        val updatedStatusMap = _uiState.value.attendanceStatusMap + (studentId to AttendanceStatus.PRESENT)
+        val updatedRecent = (listOf(student) + _uiState.value.recentScannedStudents.filter { it.studentId != studentId }).take(5)
+
+        _uiState.update { state ->
             state.copy(
                 presentStudentIds = updatedPresent,
                 absentStudentIds = updatedAbsent,
                 attendanceStatusMap = updatedStatusMap,
                 recentScannedStudents = updatedRecent,
-                scanFeedback = if (student != null) ScanFeedback(student, ScanResultType.SUCCESS_PRESENT, student.studentCode) else null,
-                statusChangeMessage = "تم تعديل حالة $studentName من غائب إلى حاضر بنجاح ✓"
+                statusChangeMessage = "تم تعديل حالة ${student.fullName} من غائب إلى حاضر بنجاح ✓"
             )
         }
+        updateScanFeedback(presentFeedbackFor(student))
         applyFilters()
+    }
+
+    private fun presentFeedbackFor(student: Student): ScanFeedback {
+        val wasAbsentLastLesson = _uiState.value.previousLessonAbsentStudentIds.contains(student.studentId)
+        return ScanFeedback(
+            student = student,
+            type = if (wasAbsentLastLesson) {
+                ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE
+            } else {
+                ScanResultType.SUCCESS_PRESENT
+            },
+            rawCode = student.studentCode
+        )
     }
 
     fun clearStatusChangeMessage() {
@@ -584,11 +644,94 @@ class FastAttendanceViewModel(
     private var feedbackJob: Job? = null
     private val lastScannedCodeRef = AtomicReference("")
 
+    private fun loadPreviousGroupAttendance(groupId: String) {
+        val targetDate = _uiState.value.currentDate
+        previousGroupHistoryJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isLoadingPreviousLessonAttendance = true,
+                previousLessonAbsentStudentIds = emptySet()
+            )
+        }
+
+        previousGroupHistoryJob = viewModelScope.launch {
+            try {
+                // Refresh the teacher-scoped history first; if offline, use the local cache.
+                val refreshed = attendanceRepository.refreshAllAttendanceForTeacher()
+                val cached = runCatching {
+                    attendanceRepository.getAllAttendanceForTeacher().first()
+                }.getOrDefault(emptyList())
+                val history = refreshed.getOrNull()?.takeIf { it.isNotEmpty() } ?: cached
+
+                val previousGroupRecords = history.filter {
+                    it.groupId == groupId && it.date < targetDate
+                }
+                val lastLessonDate = previousGroupRecords.maxOfOrNull { it.date }
+                val absentIds = if (lastLessonDate == null) {
+                    emptySet()
+                } else {
+                    previousGroupRecords
+                        .filter { it.date == lastLessonDate && it.status == AttendanceStatus.ABSENT }
+                        .mapTo(HashSet()) { it.studentId }
+                }
+
+                _uiState.update { state ->
+                    if (state.selectedGroupId == groupId && state.currentDate == targetDate) {
+                        state.copy(
+                            previousLessonAbsentStudentIds = absentIds,
+                            isLoadingPreviousLessonAttendance = false
+                        )
+                    } else {
+                        state
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (BuildConfig.DEBUG) {
+                    android.util.Log.w("FastAttendanceVM", "Could not load previous group lesson history", e)
+                }
+                _uiState.update { state ->
+                    if (state.selectedGroupId == groupId && state.currentDate == targetDate) {
+                        state.copy(
+                            previousLessonAbsentStudentIds = emptySet(),
+                            isLoadingPreviousLessonAttendance = false
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
+    private fun queueBarcodeUntilPreviousHistoryLoads(code: String, groupId: String?) {
+        pendingScanCodes[code.lowercase()] = groupId
+        if (pendingScanDrainJob?.isActive == true) return
+
+        pendingScanDrainJob = viewModelScope.launch {
+            uiState.first { !it.isLoadingPreviousLessonAttendance }
+            val activeGroupId = _uiState.value.selectedGroupId
+            val readyCodes = pendingScanCodes
+                .filterValues { it == activeGroupId }
+                .keys
+                .toList()
+            pendingScanCodes.clear()
+            readyCodes.forEach { queuedCode ->
+                processScannedBarcode(queuedCode)
+            }
+        }
+    }
+
     fun processScannedBarcode(rawBarcode: String) {
         val code = rawBarcode.trim()
         if (code.isBlank()) return
 
         val state = _uiState.value
+        if (state.selectedGroupId != null && state.isLoadingPreviousLessonAttendance) {
+            queueBarcodeUntilPreviousHistoryLoads(code, state.selectedGroupId)
+            return
+        }
         // O(1) Instant lookup
         val foundGlobalStudent = studentCodeMap[code.lowercase()]
         if (foundGlobalStudent == null) {
@@ -609,6 +752,17 @@ class FastAttendanceViewModel(
                 type = ScanResultType.NOT_FOUND,
                 rawCode = code
             ))
+            return
+        }
+
+        if (state.selectedGroupId != null && foundGlobalStudent.groupId != state.selectedGroupId) {
+            updateScanFeedback(
+                ScanFeedback(
+                    student = foundGlobalStudent,
+                    type = ScanResultType.WRONG_GROUP,
+                    rawCode = code
+                )
+            )
             return
         }
 
@@ -633,11 +787,9 @@ class FastAttendanceViewModel(
             return
         }
 
-        // Guest student from another group: allow and add to extraSessionStudents without altering primary group
-        val isDifferentGroup = state.selectedGroupId != null && foundGlobalStudent.groupId != state.selectedGroupId
+        // Extra students are allowed only in non-group sessions. Group sessions are strict.
         val alreadyInScope = state.allStudentsInScope.any { it.studentId == foundGlobalStudent.studentId }
-
-        val updatedExtra = if (isDifferentGroup && !alreadyInScope) {
+        val updatedExtra = if (state.selectedGroupId == null && !alreadyInScope) {
             state.extraSessionStudents + foundGlobalStudent
         } else {
             state.extraSessionStudents
@@ -660,11 +812,7 @@ class FastAttendanceViewModel(
         }
         applyFilters()
         
-        updateScanFeedback(ScanFeedback(
-            student = foundGlobalStudent,
-            type = ScanResultType.SUCCESS_PRESENT,
-            rawCode = code
-        ))
+        updateScanFeedback(presentFeedbackFor(foundGlobalStudent).copy(rawCode = code))
     }
 
     fun addStudentToCurrentSession(studentId: String) {
@@ -679,9 +827,16 @@ class FastAttendanceViewModel(
         }
 
         val currentState = _uiState.value
-        val alreadyInScope = currentState.allStudentsInScope.any { it.studentId == studentId }
+        if (currentState.selectedGroupId != null && student.groupId != currentState.selectedGroupId) {
+            _uiState.update {
+                it.copy(errorMessage = "${student.fullName} ليس ضمن المجموعة المحددة.")
+            }
+            updateScanFeedback(ScanFeedback(student, ScanResultType.WRONG_GROUP, student.studentCode))
+            return
+        }
 
-        val updatedExtra = if (!alreadyInScope) {
+        val alreadyInScope = currentState.allStudentsInScope.any { it.studentId == studentId }
+        val updatedExtra = if (currentState.selectedGroupId == null && !alreadyInScope) {
             currentState.extraSessionStudents + student
         } else {
             currentState.extraSessionStudents
@@ -697,6 +852,7 @@ class FastAttendanceViewModel(
             )
         }
         applyFilters()
+        updateScanFeedback(presentFeedbackFor(student))
     }
 
     fun openAddStudentDialog() {
@@ -736,7 +892,7 @@ class FastAttendanceViewModel(
                 state.selectedGradeId != null -> allStudentsList.filter { it.gradeId == state.selectedGradeId }
                 else -> allStudentsList
             }
-            val extra = state.extraSessionStudents
+            val extra = if (state.selectedGroupId == null) state.extraSessionStudents else emptyList()
             val scope = (base + extra).distinctBy { it.studentId }
 
             val filtered = scope.filter { student ->
@@ -775,8 +931,12 @@ class FastAttendanceViewModel(
                 val date = currentState.currentDate
                 val presentIds = currentState.presentStudentIds
                 val currentGroupId = currentState.selectedGroupId
-                val baseStudents = currentState.baseGroupStudents
-                val extraStudents = currentState.extraSessionStudents
+                val baseStudents = if (currentGroupId != null) {
+                    currentState.baseGroupStudents.filter { it.groupId == currentGroupId }
+                } else {
+                    currentState.baseGroupStudents
+                }
+                val extraStudents = if (currentGroupId == null) currentState.extraSessionStudents else emptyList()
 
                 val records = mutableListOf<BatchAttendanceItemDto>()
 
@@ -904,6 +1064,8 @@ class FastAttendanceViewModel(
             val paid = actualScope.count { state.paymentsMap[it.studentId]?.isPaid == true }
             val unpaid = (actualScope.size - paid).coerceAtLeast(0)
             state.copy(
+                baseGroupStudents = actualScope,
+                extraSessionStudents = if (selectedGroupId != null) emptyList() else state.extraSessionStudents,
                 allStudentsInScope = actualScope,
                 filteredStudents = actualScope,
                 paidCount = paid,

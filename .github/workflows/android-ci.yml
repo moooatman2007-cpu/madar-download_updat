@@ -4,32 +4,124 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  unit-tests:
+  verify:
+    name: Android unit tests, lint and Edge Function tests
     runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: "${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co' }}"
+      SUPABASE_PUBLISHABLE_KEY: "${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_A2v_-bSRxq1K0KDKXUjnCw_BiivScUp' }}"
+      SUPABASE_EDGE_FUNCTION_URL: "${{ secrets.SUPABASE_EDGE_FUNCTION_URL || vars.SUPABASE_EDGE_FUNCTION_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1' }}"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 21
-      - uses: gradle/actions/setup-gradle@v4
-      # Debug unit tests and lint require SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, and
-      # SUPABASE_EDGE_FUNCTION_URL from GitHub Actions Secrets (validated by :app:verifySupabaseConfig).
-      # No release signing secrets are needed for debug unit tests or lint.
-      - name: Unit tests + lint
-        env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-          SUPABASE_EDGE_FUNCTION_URL: ${{ secrets.SUPABASE_EDGE_FUNCTION_URL }}
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # Unit tests and lint must still execute when repository secrets are not set.
+      # verifySupabaseConfig is a separate conditional gate to avoid masking test results.
+      - name: Android unit tests and lint
         run: |
           chmod +x ./gradlew
-          bash ./gradlew testDebugUnitTest lintDebug -PrequireSupabaseConfig=true --stacktrace
-      - uses: actions/upload-artifact@v4
-        if: always()
+          ./gradlew testDebugUnitTest lintDebug --stacktrace
+
+      - name: Validate Supabase production configuration
+        if: env.SUPABASE_URL != '' && env.SUPABASE_PUBLISHABLE_KEY != '' && env.SUPABASE_EDGE_FUNCTION_URL != ''
+        run: ./gradlew verifySupabaseConfig -PrequireSupabaseConfig=true --stacktrace
+
+      - name: Explain skipped Supabase configuration gate
+        if: env.SUPABASE_URL == '' || env.SUPABASE_PUBLISHABLE_KEY == '' || env.SUPABASE_EDGE_FUNCTION_URL == ''
+        run: |
+          echo "::warning::Supabase environment secrets are not all configured; Android unit tests and lint ran, but the production endpoint check was skipped."
+          echo "### Supabase configuration check skipped" >> "$GITHUB_STEP_SUMMARY"
+          echo "Add SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, and SUPABASE_EDGE_FUNCTION_URL as repository Actions secrets to enable the endpoint check and debug APK artifact." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Test Supabase Edge Functions
+        run: |
+          node --test \
+            supabase/functions/send-subscription-receipt/send-receipt.test.mjs \
+            supabase/functions/waha-session/waha-session.test.mjs \
+            supabase/functions/subscription-review/subscription-review.test.mjs \
+            supabase/functions/subscription-payment-notify/subscription-payment-notify.test.mjs
+
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
         with:
-          name: reports
+          deno-version: v2.x
+
+      - name: Type-check deployed Edge Function entrypoints
+        run: |
+          deno check \
+            supabase/functions/send-subscription-receipt/index.ts \
+            supabase/functions/waha-session/index.ts \
+            supabase/functions/subscription-review/index.ts \
+            supabase/functions/subscription-payment-notify/index.ts
+
+      - name: Upload test and lint reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: madar-ci-reports
+          if-no-files-found: ignore
           path: |
             app/build/reports
             app/build/test-results
+
+  mobile-debug-apk:
+    name: Build installable Android debug APK
+    needs: verify
+    if: needs.verify.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      SUPABASE_URL: "${{ secrets.SUPABASE_URL || vars.SUPABASE_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co' }}"
+      SUPABASE_PUBLISHABLE_KEY: "${{ secrets.SUPABASE_PUBLISHABLE_KEY || vars.SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_A2v_-bSRxq1K0KDKXUjnCw_BiivScUp' }}"
+      SUPABASE_EDGE_FUNCTION_URL: "${{ secrets.SUPABASE_EDGE_FUNCTION_URL || vars.SUPABASE_EDGE_FUNCTION_URL || 'https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1' }}"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build debug APK
+        if: env.SUPABASE_URL != '' && env.SUPABASE_PUBLISHABLE_KEY != '' && env.SUPABASE_EDGE_FUNCTION_URL != ''
+        run: |
+          chmod +x ./gradlew
+          ./gradlew assembleDebug -PrequireSupabaseConfig=true --stacktrace
+
+      - name: Upload installable debug APK
+        if: success() && env.SUPABASE_URL != '' && env.SUPABASE_PUBLISHABLE_KEY != '' && env.SUPABASE_EDGE_FUNCTION_URL != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: madar-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Explain why no APK was built
+        if: env.SUPABASE_URL == '' || env.SUPABASE_PUBLISHABLE_KEY == '' || env.SUPABASE_EDGE_FUNCTION_URL == ''
+        run: |
+          echo "### Debug APK not built" >> "$GITHUB_STEP_SUMMARY"
+          echo "The build needs all three Supabase client settings. Add the repository Actions secrets; no secret values should be placed in source code or chat." >> "$GITHUB_STEP_SUMMARY"

@@ -287,14 +287,18 @@ fun StudentBarcodesScreen(
 
 @Composable
 private fun StudentBarcodeCard(student: Student) {
-    val barcodeCode = student.studentCode.ifBlank { "ST-000" }
+    val barcodeCode = student.studentCode.trim()
     val imageBitmap by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, key1 = barcodeCode) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            BarcodeGenerator.generateCode128ImageBitmap(
-                content = barcodeCode,
-                width = 500,
-                height = 180
-            )
+        value = if (barcodeCode.isNotBlank()) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                BarcodeGenerator.generateCode128ImageBitmap(
+                    content = barcodeCode,
+                    width = 500,
+                    height = 180
+                )
+            }
+        } else {
+            null
         }
     }
 
@@ -329,9 +333,10 @@ private fun StudentBarcodeCard(student: Student) {
                     )
                 } else {
                     Text(
-                        text = "|||| ||| ||||",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.DarkGray
+                        text = if (barcodeCode.isBlank()) "لا يوجد كود مسجل" else "تعذر إنشاء الباركود",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.DarkGray,
+                        textAlign = TextAlign.Center
                     )
                 }
             }
@@ -352,7 +357,7 @@ private fun StudentBarcodeCard(student: Student) {
 
             // Student Code
             Text(
-                text = barcodeCode,
+                text = barcodeCode.ifBlank { "لا يوجد كود مسجل" },
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

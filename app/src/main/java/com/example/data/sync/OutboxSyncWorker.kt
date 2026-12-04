@@ -142,6 +142,9 @@ class OutboxSyncWorker(
             }
 
             val outboxDao = db.outboxDao()
+            // WorkManager uses a unique chain for this worker. Recover claims left by a
+            // process death before selecting the next batch.
+            outboxDao.recoverInterruptedOperationsForTeacher(teacherId)
             val pendingOps = outboxDao.getUnsyncedOperationsForTeacher(teacherId)
                 .filter { it.status == "PENDING" || (it.status == "FAILED" && it.retryCount < MAX_RETRIES) }
                 .sortedWith(compareBy<OutboxEntity> { dependencyPriority(it) }.thenBy { it.createdAt })
@@ -157,35 +160,36 @@ class OutboxSyncWorker(
                 if (op.teacherId != teacherId) {
                     continue
                 }
+                // Atomic compare-and-set prevents two workers from sending the same op.
+                if (outboxDao.claimOperation(op.id, teacherId) != 1) continue
                 val latest = outboxDao.getOperationById(op.id) ?: continue
-                if (latest.status == "SYNCED") continue
+                if (latest.status != "SYNCING" || latest.teacherId != teacherId) continue
 
                 try {
                     dispatchOperation(latest, db, remotes)
-
-                    val postOp = outboxDao.getOperationById(latest.id)
-                    if (postOp != null && postOp.createdAt == latest.createdAt) {
-                        outboxDao.updateOperation(
-                            postOp.copy(status = "SYNCED", lastError = null)
-                        )
+                    if (outboxDao.markOperationSynced(latest.id, teacherId, latest.createdAt) == 1) {
+                        synced++
+                    } else {
+                        Log.w(TAG, "Outbox op ${latest.id} changed during sync; preserving the newer local operation.")
                     }
-                    synced++
                 } catch (ce: CancellationException) {
+                    // Leave the claim for the next unique WorkManager run to recover.
                     throw ce
                 } catch (e: Exception) {
                     val nextRetry = latest.retryCount + 1
                     val isPermanent = isNonRetryableError(e) || nextRetry >= MAX_RETRIES
-                    outboxDao.updateOperation(
-                        latest.copy(
-                            status = if (isPermanent) "FAILED" else "PENDING",
-                            retryCount = nextRetry,
-                            lastError = e.message?.take(500) ?: e.javaClass.simpleName
-                        )
+                    val nextStatus = if (isPermanent) "FAILED" else "PENDING"
+                    val errorMessage = e.message?.take(500) ?: e.javaClass.simpleName
+                    val updated = outboxDao.markOperationFailed(
+                        id = latest.id,
+                        teacherId = teacherId,
+                        createdAt = latest.createdAt,
+                        status = nextStatus,
+                        retryCount = nextRetry,
+                        lastError = errorMessage
                     )
-                    if (isPermanent) {
-                        permanent++
-                    } else {
-                        retryable++
+                    if (updated == 1) {
+                        if (isPermanent) permanent++ else retryable++
                     }
                     Log.w(TAG, "Failed syncing outbox op ${latest.id} (${latest.entityType}/${latest.operationType}): ${e.message}")
                 }

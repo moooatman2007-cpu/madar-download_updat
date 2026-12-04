@@ -29,6 +29,7 @@ import com.example.core.model.SubscriptionPlan
 import com.example.core.model.Teacher
 import com.example.core.model.TeacherSubscription
 import com.example.core.model.TeacherSubscriptionRequest
+import com.example.data.repository.ReceiptWhatsAppSendParams
 import com.example.data.repository.SubmitSubscriptionResult
 import com.example.data.repository.SubscriptionRepository
 import com.example.data.repository.TeacherRepository
@@ -123,7 +124,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
     private class RecordingSubscriptionRepo(
         private val plans: List<SubscriptionPlan>,
         var uploadHandler: suspend (ByteArray, String, String, String) -> Result<String> = { _, fileName, teacherId, _ ->
-            Result.success("$teacherId/$fileName")
+            Result.success("whatsapp://prepared")
         },
         var submitHandler: suspend (String, String, String, String, String?, String, String) -> Result<SubmitSubscriptionResult> = { _, _, _, _, _, _, _ ->
             Result.success(
@@ -146,6 +147,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
         var lastSubmittedReceiptPath: String? = null
         var lastSubmittedPlanId: String? = null
         var lastSubmittedPayerPhone: String? = null
+        var lastSubmittedReceiptParams: ReceiptWhatsAppSendParams? = null
 
         override suspend fun getPlans(): List<SubscriptionPlan> = plans
         override suspend fun getCurrentSubscription(teacherId: String): TeacherSubscription? = null
@@ -167,6 +169,26 @@ class SubscriptionReceiptLifecycleRobolectricTest {
         override suspend fun deleteReceipt(receiptPath: String): Result<Unit> {
             deletedReceiptPaths.add(receiptPath)
             return Result.success(Unit)
+        }
+
+        override suspend fun submitSubscriptionRequestWithReceipt(
+            params: ReceiptWhatsAppSendParams
+        ): Result<SubmitSubscriptionResult> {
+            submitCallCount.incrementAndGet()
+            submittedIdempotencyKeys.add(params.idempotencyKey)
+            lastSubmittedPlanId = params.planId
+            lastSubmittedPayerPhone = params.payerPhone
+            lastSubmittedReceiptPath = "whatsapp://prepared"
+            lastSubmittedReceiptParams = params
+            return submitHandler(
+                params.planId,
+                params.billingPeriod,
+                "vodafone_cash",
+                params.payerPhone,
+                params.transferReference,
+                "whatsapp://prepared",
+                params.idempotencyKey
+            )
         }
 
         override suspend fun submitSubscriptionRequest(
@@ -590,7 +612,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
             }
             composeTestRule.waitForIdle()
 
-            // Explicit upload button press sends bytes to Storage
+            // Explicit preparation button validates the selected file locally; the request sends it.
             scrollToTag("upload_receipt_button")
             composeTestRule.onNodeWithTag("upload_receipt_button").performClick()
             composeTestRule.waitUntil(5_000L) {
@@ -603,7 +625,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
             assertEquals(ReceiptFileProcessor.MIME_PNG, repo.lastUploadedMime)
 
             val uploaded = vm.uiState.value.receiptUploadState as ReceiptUploadState.Uploaded
-            assertTrue(uploaded.storagePath.startsWith("teacher-1/"))
+            assertEquals("whatsapp://prepared", uploaded.storagePath)
             scrollToTag("receipt_status_uploaded")
             composeTestRule.onNodeWithTag("receipt_status_uploaded").assertIsDisplayed()
 
@@ -625,7 +647,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
                 if (failUpload) {
                     Result.failure(Exception("تعذر رفع الإيصال إلى الخادم. يرجى المحاولة مرة أخرى."))
                 } else {
-                    Result.success("$teacherId/$fileName")
+                    Result.success("whatsapp://prepared")
                 }
             }
         )
@@ -669,7 +691,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
             scrollToTag("submit_subscription_button")
             composeTestRule.onNodeWithTag("submit_subscription_button").assertIsNotEnabled()
 
-            // Retry now succeeds without needing to re-pick
+            // Retry the local preparation without needing to re-pick
             failUpload = false
             scrollToTag("retry_receipt_upload_button")
             composeTestRule.onNodeWithTag("retry_receipt_upload_button").performClick()
@@ -688,7 +710,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
 
     // 11. اختبار حفظ طلب الاشتراك بعد الرفع
     @Test
-    fun `test 11_save_subscription_request_after_upload_links_receipt_path_and_shows_confirmation`() {
+    fun `test 11_saves_subscription_request_and_submits_receipt_in_one_call`() {
         val (imgFile, imgUri) = createTempPngUri("final_receipt.png")
         val repo = RecordingSubscriptionRepo(listOf(freePlan, proPlan))
         val vm = SubscriptionPlansViewModel(repo, FakeTeacherRepo(), ioDispatcher = Dispatchers.Unconfined)
@@ -726,7 +748,8 @@ class SubscriptionReceiptLifecycleRobolectricTest {
             composeTestRule.waitUntil(5_000L) {
                 vm.uiState.value.receiptUploadState is ReceiptUploadState.Uploaded
             }
-            val expectedStoragePath = (vm.uiState.value.receiptUploadState as ReceiptUploadState.Uploaded).storagePath
+            val preparedReference = (vm.uiState.value.receiptUploadState as ReceiptUploadState.Uploaded).storagePath
+            assertEquals("whatsapp://prepared", preparedReference)
             composeTestRule.waitForIdle()
 
             scrollToTag("submit_subscription_button")
@@ -740,7 +763,10 @@ class SubscriptionReceiptLifecycleRobolectricTest {
             assertEquals(1, repo.submitCallCount.get())
             assertEquals(proPlan.id, repo.lastSubmittedPlanId)
             assertEquals("01012345678", repo.lastSubmittedPayerPhone)
-            assertEquals(expectedStoragePath, repo.lastSubmittedReceiptPath)
+            assertEquals("whatsapp://prepared", repo.lastSubmittedReceiptPath)
+            assertEquals(proPlan.id, repo.lastSubmittedReceiptParams?.planId)
+            assertEquals(ReceiptFileProcessor.MIME_PNG, repo.lastSubmittedReceiptParams?.mimeType)
+            assertTrue((repo.lastSubmittedReceiptParams?.bytes?.size ?: 0) > 0)
             composeTestRule.onNodeWithTag("subscription_confirmation_view").assertIsDisplayed()
         } finally {
             imgFile.delete()
@@ -760,7 +786,7 @@ class SubscriptionReceiptLifecycleRobolectricTest {
                     plans = listOf(freePlan, proPlan),
                     uploadHandler = { _, fileName, teacherId, _ ->
                         uploadGate.await()
-                        Result.success("$teacherId/$fileName")
+                        Result.success("whatsapp://prepared")
                     },
                     submitHandler = { _, _, _, _, _, _, _ ->
                         delay(100L)
@@ -831,7 +857,9 @@ class SubscriptionReceiptLifecycleRobolectricTest {
                 assertEquals(2, repo.submitCallCount.get())
                 assertEquals(2, repo.submittedIdempotencyKeys.size)
                 assertEquals(repo.submittedIdempotencyKeys[0], repo.submittedIdempotencyKeys[1])
-                assertEquals("teacher-1/receipt_dedup.jpg", repo.lastSubmittedReceiptPath)
+                assertEquals("whatsapp://prepared", repo.lastSubmittedReceiptPath)
+                assertEquals("receipt_dedup.jpg", repo.lastSubmittedReceiptParams?.fileName)
+                assertEquals(repo.submittedIdempotencyKeys.last(), repo.lastSubmittedReceiptParams?.idempotencyKey)
                 assertNotNull(vm.uiState.value.submittedConfirmation)
             }
         } finally {

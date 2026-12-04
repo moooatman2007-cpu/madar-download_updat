@@ -841,7 +841,16 @@ export async function handleWahaSessionRequest(
       if (connectedPhone !== null || !isWorkingStatus(status)) {
         payload.connected_phone = connectedPhone;
       }
-      await deps.upsertSession(payload);
+      const result = await deps.upsertSession(payload);
+      if (result?.error) {
+        safeLog("error", {
+          action,
+          phase: "DB_SESSION_UPSERT_FAILED",
+          session_name: sessionName,
+          error: result.error.message || "Database upsert failed",
+        });
+        throw new Error("تعذر حفظ حالة جلسة واتساب في قاعدة البيانات.");
+      }
     }
 
     async function resolveConnectedPhone(sessionData: any): Promise<string | null> {

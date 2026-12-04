@@ -13,7 +13,9 @@ data class SubmitSubscriptionResult(
     val status: String? = null,
     val durationDays: Int? = null,
     val price: Double? = null,
-    val idempotentReplay: Boolean = false
+    val idempotentReplay: Boolean = false,
+    val receiptDeliveryStatus: String? = null,
+    val receiptReference: String? = null
 )
 
 /**
@@ -86,13 +88,9 @@ interface SubscriptionRepository {
      * authenticated `send-subscription-receipt` Edge Function (WAHA).
      * Returns a non-storage receipt delivery reference on success (never Base64 or a public URL).
      */
+    @Deprecated("Paid receipt delivery must be part of submitSubscriptionRequestWithReceipt")
     suspend fun sendReceiptToWhatsApp(params: ReceiptWhatsAppSendParams): Result<String> =
-        uploadReceipt(
-            bytes = params.bytes,
-            fileName = params.fileName,
-            teacherId = params.teacherId,
-            mimeType = params.mimeType
-        )
+        Result.failure(IllegalStateException("أرسل طلب الاشتراك مع الإيصال في خطوة واحدة."))
 
     /**
      * Compatibility entry point delegating to direct WhatsApp delivery (never uses cloud storage).
@@ -110,8 +108,21 @@ interface SubscriptionRepository {
     suspend fun deleteReceipt(receiptPath: String): Result<Unit> = Result.success(Unit)
 
     /**
-     * Submit a subscription request via the `submit_teacher_subscription_request` RPC.
+     * Creates a paid WhatsApp receipt request and submits its media through one idempotent server flow.
+     * Production implementations must persist the request before attempting provider delivery.
      */
+    suspend fun submitSubscriptionRequestWithReceipt(
+        params: ReceiptWhatsAppSendParams
+    ): Result<SubmitSubscriptionResult> = submitSubscriptionRequest(
+        planId = params.planId,
+        billingPeriod = params.billingPeriod,
+        paymentMethod = "vodafone_cash",
+        payerPhone = params.payerPhone,
+        transferReference = params.transferReference,
+        receiptPath = "whatsapp://prepared",
+        idempotencyKey = params.idempotencyKey
+    )
+
     suspend fun submitSubscriptionRequest(
         planId: String,
         billingPeriod: String,

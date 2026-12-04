@@ -39,6 +39,7 @@ import com.example.data.repository.StudentRemoteDataSource
 import com.example.data.sync.OutboxRemoteDependencies
 import com.example.data.sync.OutboxSyncWorker
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -76,6 +77,35 @@ class OutboxSyncWorkerTest {
         AccountSessionManager.setActiveTeacherId(null)
         db.close()
         DatabaseProvider.resetForTesting()
+    }
+
+    @Test
+    fun outboxClaimIsAtomicAndInterruptedClaimCanBeRecovered() = runBlocking {
+        val op = outbox("claim-test", "INSERT", "GRADE", "grade-1", 100L)
+        db.outboxDao().insertOperations(listOf(op))
+
+        assertEquals(1, db.outboxDao().claimOperation(op.id, "teacher_A"))
+        assertEquals("SYNCING", db.outboxDao().getOperationById(op.id)?.status)
+        assertEquals(1, db.outboxDao().observePendingCount().first())
+        // A second worker cannot claim the same row while it is in progress.
+        assertEquals(0, db.outboxDao().claimOperation(op.id, "teacher_A"))
+
+        assertEquals(1, db.outboxDao().recoverInterruptedOperationsForTeacher("teacher_A"))
+        assertEquals("PENDING", db.outboxDao().getOperationById(op.id)?.status)
+
+        // Recovery requeues the active teacher's interrupted work but never crosses tenants.
+        val interruptedA = op.copy(id = "interrupted-a", status = "SYNCING")
+        val interruptedB = op.copy(id = "interrupted-b", teacherId = "teacher_B", status = "SYNCING")
+        db.outboxDao().insertOperations(listOf(interruptedA, interruptedB))
+        // App startup must discover even a SYNCING-only teacher so recovery can run.
+        assertTrue(db.outboxDao().getTeachersWithUnsyncedOperations().contains("teacher_B"))
+        assertTrue(
+            db.outboxDao().getUnsyncedOperationsForTeacher("teacher_B")
+                .any { it.id == "interrupted-b" && it.status == "SYNCING" }
+        )
+        assertEquals(1, db.outboxDao().recoverInterruptedOperationsForTeacher("teacher_A"))
+        assertEquals("PENDING", db.outboxDao().getOperationById("interrupted-a")?.status)
+        assertEquals("SYNCING", db.outboxDao().getOperationById("interrupted-b")?.status)
     }
 
     @Test

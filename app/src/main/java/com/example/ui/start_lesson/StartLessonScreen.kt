@@ -1,5 +1,7 @@
 package com.example.ui.start_lesson
 
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -57,8 +59,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +91,7 @@ import com.example.ui.theme.Dimens
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.EmeraldGreenLight
+import com.example.ui.theme.WarmAmberLight
 import com.example.ui.theme.PrimaryIndigo
 import com.example.ui.theme.PrimaryIndigoLight
 import com.example.ui.theme.VioletPurple
@@ -100,6 +105,27 @@ fun StartLessonScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val toneGenerator = remember {
+        runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90) }.getOrNull()
+    }
+
+    DisposableEffect(toneGenerator) {
+        onDispose { toneGenerator?.release() }
+    }
+
+    LaunchedEffect(uiState.scanFeedback?.eventId) {
+        val feedback = uiState.scanFeedback ?: return@LaunchedEffect
+        val tone = when (feedback.type) {
+            ScanResultType.SUCCESS_PRESENT -> ToneGenerator.TONE_PROP_ACK
+            ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE -> ToneGenerator.TONE_PROP_BEEP2
+            ScanResultType.MARKED_ABSENT -> ToneGenerator.TONE_PROP_BEEP
+            ScanResultType.WRONG_GROUP, ScanResultType.NOT_FOUND -> ToneGenerator.TONE_PROP_NACK
+            ScanResultType.ALREADY_PRESENT, ScanResultType.ALREADY_ABSENT -> null
+        }
+        if (tone != null) {
+            toneGenerator?.startTone(tone, 220)
+        }
+    }
 
     LaunchedEffect(uiState.errorMessage) {
         uiState.errorMessage?.let { err ->
@@ -531,6 +557,8 @@ fun StepAttendanceContent(uiState: StartLessonUiState, viewModel: StartLessonVie
                         colors = CardDefaults.cardColors(
                             containerColor = when (feedback.type) {
                                 ScanResultType.SUCCESS_PRESENT -> EmeraldGreenLight
+                                ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE -> WarmAmberLight
+                                ScanResultType.MARKED_ABSENT -> DangerRedLight
                                 ScanResultType.ALREADY_PRESENT -> Color(0xFFFFF8E1)
                                 ScanResultType.ALREADY_ABSENT -> DangerRedLight
                                 ScanResultType.NOT_FOUND -> DangerRedLight
@@ -550,10 +578,12 @@ fun StepAttendanceContent(uiState: StartLessonUiState, viewModel: StartLessonVie
                                 Text(
                                     text = when (feedback.type) {
                                         ScanResultType.SUCCESS_PRESENT -> "${feedback.student?.fullName} ✓ حاضر"
+                                        ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE -> "${feedback.student?.fullName} ✓ حاضر — كان غائبًا في آخر حصة"
+                                        ScanResultType.MARKED_ABSENT -> "${feedback.student?.fullName ?: "الطالب"} تم تسجيله غائبًا"
                                         ScanResultType.ALREADY_PRESENT -> "⚠️ تم تسجيل حضوره مسبقاً"
                                         ScanResultType.ALREADY_ABSENT -> "⚠️ ${feedback.student?.fullName ?: "الطالب"} مسجل غائب بالفعل"
                                         ScanResultType.NOT_FOUND -> "❌ طالب غير مسجل (${feedback.rawCode})"
-                                        ScanResultType.WRONG_GROUP -> "⚠️ الطالب ينتمي لمجموعة أخرى"
+                                        ScanResultType.WRONG_GROUP -> "⚠️ الطالب ليس ضمن هذه المجموعة"
                                     },
                                     fontWeight = FontWeight.Bold
                                 )

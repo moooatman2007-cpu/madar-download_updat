@@ -18,6 +18,7 @@ import android.print.PrintManager
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.example.core.model.Student
+import com.google.zxing.common.BitMatrix
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -70,7 +71,7 @@ object BarcodePdfExporter {
                 ensureActive()
 
                 withContext(Dispatchers.IO) {
-                    val outputFile = File(appContext.cacheDir, "students_barcodes.pdf")
+                    val outputFile = File.createTempFile("students_barcodes_", ".pdf", appContext.cacheDir)
                     FileOutputStream(outputFile).use { fos ->
                         pdfDocument.writeTo(fos)
                         fos.flush()
@@ -132,25 +133,47 @@ object BarcodePdfExporter {
             val cardRect = RectF(left, top, right, bottom)
             canvas.drawRoundRect(cardRect, 10f, 10f, cardBorderPaint)
 
-            // Draw Barcode (Code 128 with QR fallback) only if studentCode is non-blank
+            // Render directly into the PDF canvas as vector bars/modules.
+            // This avoids bitmap embedding/rendering differences between PDF viewers.
             val barcodeCode = student.studentCode.trim()
-            val barcodeBitmap = if (barcodeCode.isNotBlank()) {
-                BarcodeGenerator.generateCode128Bitmap(
-                    content = barcodeCode,
-                    width = (right - left - 24f).toInt().coerceAtLeast(100),
-                    height = (cardHeight * 0.45f).toInt().coerceAtLeast(50)
-                ) ?: BarcodeGenerator.generateQRCodeBitmap(
-                    content = barcodeCode,
-                    size = (cardHeight * 0.45f).toInt().coerceAtLeast(60)
-                )
-            } else {
-                null
-            }
+            val barcodeBounds = RectF(
+                left + 20f,
+                top + 16f,
+                right - 20f,
+                top + (cardHeight * 0.53f)
+            )
 
-            if (barcodeBitmap != null) {
-                val bcLeft = left + (cardWidth - 16f - barcodeBitmap.width) / 2f
-                val bcTop = top + 16f
-                canvas.drawBitmap(barcodeBitmap, bcLeft, bcTop, null)
+            if (barcodeCode.isNotBlank()) {
+                val code128Matrix = BarcodeGenerator.generateCode128BitMatrix(
+                    content = barcodeCode,
+                    width = 1200,
+                    height = 360
+                )
+
+                if (code128Matrix != null) {
+                    drawLinearBarcodeMatrix(canvas, code128Matrix, barcodeBounds)
+                } else {
+                    val qrMatrix = BarcodeGenerator.generateQRCodeBitMatrix(
+                        content = barcodeCode,
+                        size = 320
+                    )
+                    if (qrMatrix != null) {
+                        drawQrBarcodeMatrix(canvas, qrMatrix, barcodeBounds)
+                    } else {
+                        val errorPaint = Paint().apply {
+                            color = Color.RED
+                            textSize = 10f
+                            textAlign = Paint.Align.CENTER
+                            isAntiAlias = true
+                        }
+                        canvas.drawText(
+                            "تعذر إنشاء الباركود",
+                            (left + right) / 2f,
+                            top + cardHeight * 0.42f,
+                            errorPaint
+                        )
+                    }
+                }
             }
 
             // Student Name
@@ -162,6 +185,77 @@ object BarcodePdfExporter {
             // Student Code
             val codeY = nameY + 16f
             canvas.drawText(barcodeCode.ifBlank { "بدون كود" }, centerX, codeY, codePaint)
+        }
+    }
+
+    private fun drawLinearBarcodeMatrix(
+        canvas: Canvas,
+        matrix: BitMatrix,
+        bounds: RectF
+    ) {
+        val whitePaint = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
+        val blackPaint = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.FILL
+            isAntiAlias = false
+            isFilterBitmap = false
+        }
+        canvas.drawRect(bounds, whitePaint)
+
+        val row = matrix.height / 2
+        val moduleWidth = bounds.width() / matrix.width.toFloat()
+        var x = 0
+        while (x < matrix.width) {
+            if (!matrix.get(x, row)) {
+                x++
+                continue
+            }
+            val runStart = x
+            while (x < matrix.width && matrix.get(x, row)) x++
+            val left = bounds.left + runStart * moduleWidth
+            val right = bounds.left + x * moduleWidth
+            canvas.drawRect(left, bounds.top, right, bounds.bottom, blackPaint)
+        }
+    }
+
+    private fun drawQrBarcodeMatrix(
+        canvas: Canvas,
+        matrix: BitMatrix,
+        bounds: RectF
+    ) {
+        val whitePaint = Paint().apply { color = Color.WHITE; style = Paint.Style.FILL }
+        val blackPaint = Paint().apply {
+            color = Color.BLACK
+            style = Paint.Style.FILL
+            isAntiAlias = false
+            isFilterBitmap = false
+        }
+
+        val side = minOf(bounds.width(), bounds.height())
+        val left = bounds.centerX() - side / 2f
+        val top = bounds.centerY() - side / 2f
+        val moduleWidth = side / matrix.width.toFloat()
+        val moduleHeight = side / matrix.height.toFloat()
+        val qrBounds = RectF(left, top, left + side, top + side)
+        canvas.drawRect(qrBounds, whitePaint)
+
+        for (y in 0 until matrix.height) {
+            var x = 0
+            while (x < matrix.width) {
+                if (!matrix.get(x, y)) {
+                    x++
+                    continue
+                }
+                val runStart = x
+                while (x < matrix.width && matrix.get(x, y)) x++
+                canvas.drawRect(
+                    left + runStart * moduleWidth,
+                    top + y * moduleHeight,
+                    left + x * moduleWidth,
+                    top + (y + 1) * moduleHeight,
+                    blackPaint
+                )
+            }
         }
     }
 

@@ -42,7 +42,7 @@ object OutboxSyncScheduler {
 
             WorkManager.getInstance(ctx).enqueueUniqueWork(
                 UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.REPLACE,
+                ExistingWorkPolicy.APPEND_OR_REPLACE,
                 request
             )
         } catch (e: Exception) {

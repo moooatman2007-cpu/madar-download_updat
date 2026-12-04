@@ -496,9 +496,9 @@ fun SubscriptionPlansScreen(
                                 if (!isFree && !uiState.isReceiptUploaded && !uiState.hasPendingRequest) {
                                     Text(
                                         text = if (uiState.receiptUploadState is ReceiptUploadState.Selected) {
-                                            "تم اختيار الإيصال. اضغط على «رفع الإيصال» أولاً لتفعيل إرسال الطلب."
+                                            "تم اختيار الإيصال. اضغط على «تجهيز الإيصال» لفحص الملف قبل إرسال الطلب."
                                         } else {
-                                            "يرجى اختيار ورفع إيصال الدفع بنجاح أولاً لتفعيل زر إرسال الطلب."
+                                            "يرجى اختيار ملف إيصال صالح وتجهيزه قبل إرسال الطلب."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

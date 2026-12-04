@@ -25,16 +25,37 @@ interface OutboxDao {
     @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status = 'PENDING' ORDER BY createdAt ASC")
     suspend fun getPendingOperationsForTeacher(teacherId: String): List<OutboxEntity>
 
-    @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status IN ('PENDING', 'FAILED') ORDER BY createdAt ASC")
+    @Query("UPDATE outbox_operations SET status = 'PENDING', lastError = 'Recovered after interrupted sync' WHERE teacherId = :teacherId AND status = 'SYNCING'")
+    suspend fun recoverInterruptedOperationsForTeacher(teacherId: String): Int
+
+    @Query("UPDATE outbox_operations SET status = 'SYNCING' WHERE id = :id AND teacherId = :teacherId AND status IN ('PENDING', 'FAILED')")
+    suspend fun claimOperation(id: String, teacherId: String): Int
+
+    @Query("UPDATE outbox_operations SET status = 'SYNCED', lastError = NULL WHERE id = :id AND teacherId = :teacherId AND createdAt = :createdAt AND status = 'SYNCING'")
+    suspend fun markOperationSynced(id: String, teacherId: String, createdAt: Long): Int
+
+    @Query("UPDATE outbox_operations SET status = :status, retryCount = :retryCount, lastError = :lastError WHERE id = :id AND teacherId = :teacherId AND createdAt = :createdAt AND status = 'SYNCING'")
+    suspend fun markOperationFailed(
+        id: String,
+        teacherId: String,
+        createdAt: Long,
+        status: String,
+        retryCount: Int,
+        lastError: String
+    ): Int
+
+    // Include interrupted SYNCING rows so reconciliation can enqueue the recovery worker.
+    @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status IN ('PENDING', 'FAILED', 'SYNCING') ORDER BY createdAt ASC")
     suspend fun getUnsyncedOperationsForTeacher(teacherId: String): List<OutboxEntity>
 
-    @Query("SELECT DISTINCT teacherId FROM outbox_operations WHERE status IN ('PENDING', 'FAILED')")
+    // Include interrupted claims so app startup can enqueue a worker that recovers them.
+    @Query("SELECT DISTINCT teacherId FROM outbox_operations WHERE status IN ('PENDING', 'FAILED', 'SYNCING')")
     suspend fun getTeachersWithUnsyncedOperations(): List<String>
 
     @Query("DELETE FROM outbox_operations WHERE teacherId = :teacherId AND status = 'SYNCED'")
     suspend fun purgeSyncedOperations(teacherId: String)
 
-    @Query("SELECT COUNT(*) FROM outbox_operations WHERE status = 'PENDING'")
+    @Query("SELECT COUNT(*) FROM outbox_operations WHERE status IN ('PENDING', 'SYNCING')")
     fun observePendingCount(): Flow<Int>
 
     @Query("SELECT COUNT(*) FROM outbox_operations WHERE status = 'FAILED'")

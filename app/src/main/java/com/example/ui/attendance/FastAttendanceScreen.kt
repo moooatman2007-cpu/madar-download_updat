@@ -1,5 +1,7 @@
 package com.example.ui.attendance
 
+import android.media.AudioManager
+import android.media.ToneGenerator
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,6 +56,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,6 +101,27 @@ fun FastAttendanceScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val toneGenerator = remember {
+        runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 90) }.getOrNull()
+    }
+
+    DisposableEffect(toneGenerator) {
+        onDispose { toneGenerator?.release() }
+    }
+
+    LaunchedEffect(uiState.scanFeedback?.eventId) {
+        val feedback = uiState.scanFeedback ?: return@LaunchedEffect
+        val tone = when (feedback.type) {
+            ScanResultType.SUCCESS_PRESENT -> ToneGenerator.TONE_PROP_ACK
+            ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE -> ToneGenerator.TONE_PROP_BEEP2
+            ScanResultType.MARKED_ABSENT -> ToneGenerator.TONE_PROP_BEEP
+            ScanResultType.WRONG_GROUP, ScanResultType.NOT_FOUND -> ToneGenerator.TONE_PROP_NACK
+            ScanResultType.ALREADY_PRESENT, ScanResultType.ALREADY_ABSENT -> null
+        }
+        if (tone != null) {
+            toneGenerator?.startTone(tone, 220)
+        }
+    }
 
     LaunchedEffect(gradeIdArg, groupIdArg, groupNameArg) {
         if (!groupIdArg.isNullOrBlank()) {
@@ -556,6 +580,8 @@ fun FastAttendanceScreen(
                     uiState.scanFeedback?.let { feedback ->
                         val colorScheme = when (feedback.type) {
                             ScanResultType.SUCCESS_PRESENT -> EmeraldGreen to EmeraldGreenLight
+                            ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE -> WarmAmber to WarmAmberLight
+                            ScanResultType.MARKED_ABSENT -> DangerRed to DangerRedLight
                             ScanResultType.ALREADY_PRESENT -> Color(0xFFF57F17) to Color(0xFFFFF8E1)
                             ScanResultType.ALREADY_ABSENT -> DangerRed to DangerRedLight
                             ScanResultType.NOT_FOUND -> DangerRed to DangerRedLight
@@ -586,10 +612,12 @@ fun FastAttendanceScreen(
                                 ) {
                                     Icon(
                                         imageVector = when (feedback.type) {
-                                            ScanResultType.SUCCESS_PRESENT -> Icons.Default.CheckCircle
+                                            ScanResultType.SUCCESS_PRESENT,
+                                            ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE,
                                             ScanResultType.ALREADY_PRESENT -> Icons.Default.CheckCircle
-                                            ScanResultType.ALREADY_ABSENT -> Icons.Default.Clear
-                                            ScanResultType.NOT_FOUND -> Icons.Default.Clear
+                                            ScanResultType.MARKED_ABSENT,
+                                            ScanResultType.ALREADY_ABSENT,
+                                            ScanResultType.NOT_FOUND,
                                             ScanResultType.WRONG_GROUP -> Icons.Default.Clear
                                         },
                                         contentDescription = null,
@@ -606,10 +634,12 @@ fun FastAttendanceScreen(
                                     Text(
                                         text = when (feedback.type) {
                                             ScanResultType.SUCCESS_PRESENT -> "تم تسجيل الحضور ✓"
+                                            ScanResultType.SUCCESS_PRESENT_AFTER_PREVIOUS_ABSENCE -> "تم تسجيل الحضور — كان غائبًا في آخر حصة"
+                                            ScanResultType.MARKED_ABSENT -> "تم تسجيل الطالب غائبًا"
                                             ScanResultType.ALREADY_PRESENT -> "مسجل مسبقاً ✓"
                                             ScanResultType.ALREADY_ABSENT -> "مسجل غائب بالفعل ⚠️"
                                             ScanResultType.NOT_FOUND -> "كود غير معروف ❌"
-                                            ScanResultType.WRONG_GROUP -> "الطالب غير موجود في هذه المجموعة."
+                                            ScanResultType.WRONG_GROUP -> "الطالب ليس ضمن هذه المجموعة ❌"
                                         },
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = colorScheme.first

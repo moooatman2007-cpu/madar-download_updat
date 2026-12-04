@@ -162,6 +162,16 @@ class StudentBarcodesViewModel(
             return
         }
 
+        val studentsWithoutCode = targetStudents.count { it.studentCode.isBlank() }
+        if (studentsWithoutCode > 0) {
+            Toast.makeText(
+                context,
+                "لا يمكن تصدير الباركودات: يوجد $studentsWithoutCode طالب بدون كود. اتصل بالإنترنت وانتظر المزامنة ثم حدّث القائمة.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
         _uiState.update { it.copy(isExporting = true) }
         val appContext = context.applicationContext
 
@@ -188,6 +198,15 @@ class StudentBarcodesViewModel(
         val targetStudents = _uiState.value.filteredStudents
         if (targetStudents.isEmpty()) {
             Toast.makeText(context, "لا يوجد طلاب للطباعة", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val studentsWithoutCode = targetStudents.count { it.studentCode.isBlank() }
+        if (studentsWithoutCode > 0) {
+            Toast.makeText(
+                context,
+                "لا يمكن طباعة الباركودات: يوجد $studentsWithoutCode طالب بدون كود. اتصل بالإنترنت وانتظر المزامنة ثم حدّث القائمة.",
+                Toast.LENGTH_LONG
+            ).show()
             return
         }
         BarcodePdfExporter.printBarcodes(context, targetStudents)
