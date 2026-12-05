@@ -60,7 +60,7 @@ jobs:
             supabase/functions/send-subscription-receipt/send-receipt.test.mjs \
             supabase/functions/waha-session/waha-session.test.mjs \
             supabase/functions/subscription-review/subscription-review.test.mjs \
-            supabase/functions/subscription-payment-notify/subscription-payment-notify.test.mjs
+            supabase/functions/subscription-payment-notify/subscription-payment-notify.test.mjs \
             supabase/functions/studentmanager-notification-worker/notification-worker.test.mjs
 
       - name: Set up Deno
