@@ -68,7 +68,7 @@ export function extractWahaMessageId(resData: any): string | null {
   return null;
 }
 
-import { constructNotificationMessage } from "./notifications.ts";
+import { constructNotificationMessage, extractWahaChatIdFromCheckExists } from "./notifications.ts";
 
 
 export interface ResolveRecipientResult {
@@ -143,16 +143,15 @@ export async function resolveWahaRecipient(
     if (checkRes.ok) {
       const checkData = await checkRes.json();
       if (checkData && checkData.numberExists) {
-        let extractedId: string | null = null;
-        if (typeof checkData.id === "string" && checkData.id.trim().length > 0) {
-          extractedId = checkData.id.trim();
-        } else if (checkData.id && typeof checkData.id === "object") {
-          if (typeof checkData.id._serialized === "string" && checkData.id._serialized.trim().length > 0) {
-            extractedId = checkData.id._serialized.trim();
-          }
-        }
-        if (extractedId && (extractedId.endsWith("@lid") || extractedId.endsWith("@c.us"))) {
-          return { chatId: extractedId };
+        const extractedId = extractWahaChatIdFromCheckExists(checkData);
+        if (extractedId) {
+          return {
+            chatId: extractedId,
+            lid: extractedId.endsWith("@lid") ? extractedId : null,
+            pn: typeof checkData.pn === "string" && checkData.pn.trim()
+              ? checkData.pn.trim()
+              : `${formattedPhone}@c.us`,
+          };
         }
       }
     }
