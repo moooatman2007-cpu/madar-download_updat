@@ -1,15 +1,10 @@
 package com.example.data.repository
 
 import android.util.Log
-import com.example.core.model.AbsenceNotificationEventInsertDto
 import com.example.core.model.ApproveRecitationResultDto
-import com.example.core.model.ExamNotificationEventInsertDto
-import com.example.core.model.HomeworkNotificationEventInsertDto
-import com.example.core.model.MonthlyReportNotificationEventInsertDto
 import com.example.core.model.ManualNotificationResultDto
 import com.example.core.model.NotificationEvent
 import com.example.core.model.PendingRecitationNotificationDto
-import com.example.core.model.RecitationNotificationEventInsertDto
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
 import io.github.jan.supabase.SupabaseClient
@@ -294,75 +289,39 @@ class SupabaseNotificationEventRepository(
                 message = "انتهت الجلسة، يرجى تسجيل الدخول أولاً."
             )
 
-        val targetTable = event.eventType.tableName
-
         try {
-            when (event) {
-                is NotificationEvent.Absence -> {
-                    val dto = AbsenceNotificationEventInsertDto(
-                        id = event.id,
-                        teacherId = teacherId,
-                        studentId = event.studentId,
-                        attendanceId = event.attendanceId,
-                        status = "PENDING",
-                        attempts = 0
-                    )
-                    client.postgrest[targetTable].insert(dto)
-                }
-                is NotificationEvent.Recitation -> {
-                    val dto = RecitationNotificationEventInsertDto(
-                        id = event.id,
-                        teacherId = teacherId,
-                        studentId = event.studentId,
-                        recitationId = event.recitationId,
-                        status = "PENDING",
-                        attempts = 0
-                    )
-                    client.postgrest[targetTable].insert(dto)
-                }
-                is NotificationEvent.Homework -> {
-                    val dto = HomeworkNotificationEventInsertDto(
-                        id = event.id,
-                        teacherId = teacherId,
-                        studentId = event.studentId,
-                        homeworkId = event.homeworkId,
-                        status = "PENDING",
-                        attempts = 0
-                    )
-                    client.postgrest[targetTable].insert(dto)
-                }
-                is NotificationEvent.Exam -> {
-                    val dto = ExamNotificationEventInsertDto(
-                        id = event.id,
-                        teacherId = teacherId,
-                        studentId = event.studentId,
-                        examId = event.examId,
-                        status = "PENDING",
-                        attempts = 0
-                    )
-                    client.postgrest[targetTable].insert(dto)
-                }
-                is NotificationEvent.MonthlyReport -> {
-                    val dto = MonthlyReportNotificationEventInsertDto(
-                        id = event.id,
-                        teacherId = teacherId,
-                        studentId = event.studentId,
-                        monthlyReportId = event.monthlyReportId,
-                        status = "PENDING",
-                        attempts = 0
-                    )
-                    client.postgrest[targetTable].insert(dto)
-                }
-            }
-
-            if (!isStillAuthorized(teacherId)) {
+            // Production blocks direct INSERTs into notification-event tables.
+            // Use the authorized, idempotent RPC used by the Reports flow.
+            val requestKey = "android:${event.eventType.name}:${event.sourceId}"
+            val result = requestManualNotification(
+                eventType = event.eventType.name,
+                sourceId = event.sourceId,
+                requestKey = requestKey
+            )
+            if (result.isFailure) {
+                val error = result.exceptionOrNull()
+                    ?: IllegalStateException("فشل طلب إشعار واتساب")
                 return@withContext NotificationEventCreationResult.Failed(
-                    error = IllegalStateException("انتهت الجلسة أثناء إنشاء حدث الإشعار."),
-                    message = "انتهت الجلسة أثناء إنشاء حدث الإشعار."
+                    error = error,
+                    message = "فشل طلب إشعار واتساب: ${error.message ?: "خطأ غير معروف"}"
                 )
             }
 
-            NotificationEventCreationResult.Created(event)
+            when (val requested = result.getOrThrow()) {
+                is ManualNotificationRequestResult.Requested,
+                is ManualNotificationRequestResult.Idempotent ->
+                    NotificationEventCreationResult.Created(event)
+                is ManualNotificationRequestResult.AlreadySent ->
+                    NotificationEventCreationResult.AlreadyExists(
+                        sourceId = event.sourceId,
+                        eventType = event.eventType
+                    )
+                is ManualNotificationRequestResult.Failed ->
+                    NotificationEventCreationResult.Failed(
+                        error = requested.error,
+                        message = requested.message
+                    )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

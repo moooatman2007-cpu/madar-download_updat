@@ -435,7 +435,7 @@ object ReceiptFileProcessor {
 
     private fun writeTempShareFile(context: Context, fileName: String, bytes: ByteArray): String? {
         return try {
-            val shareDir = File(context.cacheDir, SHARE_CACHE_DIR)
+            val shareDir = File(context.filesDir, SHARE_CACHE_DIR)
             if (!shareDir.exists()) {
                 shareDir.mkdirs()
             }
