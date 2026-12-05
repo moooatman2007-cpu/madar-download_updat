@@ -1,3 +1,30 @@
+/**
+ * Extract the chat JID from WAHA's /api/contacts/check-exists response.
+ *
+ * Current WAHA responses expose the recipient JID in `chatId` (typically
+ * an @lid JID for WEBJS). Older WAHA builds may expose an `id` field, so
+ * retain those shapes as compatibility fallbacks.
+ */
+export function extractWahaChatIdFromCheckExists(checkData: any): string | null {
+  if (!checkData || checkData.numberExists !== true) return null;
+
+  const candidates = [checkData.chatId, checkData.id, checkData.lid];
+  for (const candidate of candidates) {
+    let value = "";
+    if (typeof candidate === "string") {
+      value = candidate.trim();
+    } else if (candidate && typeof candidate === "object") {
+      const nested = candidate._serialized || candidate.id || candidate.chatId;
+      if (typeof nested === "string") value = nested.trim();
+    }
+
+    if (value.endsWith("@lid") || value.endsWith("@c.us")) {
+      return value;
+    }
+  }
+  return null;
+}
+
 export function constructNotificationMessage(
   eventType: "ABSENCE" | "HOMEWORK" | "RECITATION" | "EXAM" | "MONTHLY_REPORT",
   studentName: string,
