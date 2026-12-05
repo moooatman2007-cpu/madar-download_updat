@@ -572,14 +572,6 @@ fun RecitationItemCard(
                         )
                     }
 
-                    if (recitation.content.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = recitation.content,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                 }
 
                 // Score Badge
@@ -605,8 +597,7 @@ fun RecitationItemCard(
                 }
             }
 
-            if (!recitation.note.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(Dimens.Spacing8))
+            Spacer(modifier = Modifier.height(Dimens.Spacing8))
                 Surface(
                     shape = RoundedCornerShape(Dimens.Radius8),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),

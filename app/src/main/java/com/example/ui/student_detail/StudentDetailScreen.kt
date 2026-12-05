@@ -18,6 +18,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -65,6 +66,31 @@ fun StudentDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    val tabGroups = remember {
+        listOf(
+            "بيانات الطالب" to listOf(
+                StudentDetailTab.OVERVIEW,
+                StudentDetailTab.ATTENDANCE
+            ),
+            "التقييم والمتابعة" to listOf(
+                StudentDetailTab.RECITATIONS,
+                StudentDetailTab.EXAMS,
+                StudentDetailTab.HOMEWORK
+            ),
+            "المالية والتقارير" to listOf(
+                StudentDetailTab.PAYMENTS,
+                StudentDetailTab.MONTHLY_REPORT
+            )
+        )
+    }
+    val selectedTabGroupIndex = tabGroups
+        .indexOfFirst { uiState.selectedTab in it.second }
+        .coerceAtLeast(0)
+    val visibleTabs = tabGroups[selectedTabGroupIndex].second
+    val selectedVisibleTabIndex = visibleTabs
+        .indexOf(uiState.selectedTab)
+        .coerceAtLeast(0)
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
@@ -157,17 +183,42 @@ fun StudentDetailScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                // Navigation Tabs
+                // Main sections keep the student workspace organized.
+                TabRow(
+                    selectedTabIndex = selectedTabGroupIndex,
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("student_detail_tab_groups")
+                ) {
+                    tabGroups.forEachIndexed { index, group ->
+                        Tab(
+                            selected = selectedTabGroupIndex == index,
+                            onClick = { viewModel.selectTab(group.second.first()) },
+                            text = {
+                                Text(
+                                    text = group.first,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (selectedTabGroupIndex == index) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                )
+                            }
+                        )
+                    }
+                }
+
+                // Secondary tabs show only the options in the selected section.
                 ScrollableTabRow(
-                    selectedTabIndex = uiState.selectedTab.ordinal,
-                    edgePadding = Dimens.Spacing16,
+                    selectedTabIndex = selectedVisibleTabIndex,
+                    edgePadding = Dimens.Spacing12,
                     containerColor = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("student_detail_tabs")
                 ) {
-                    StudentDetailTab.entries.forEach { tab ->
+                    visibleTabs.forEach { tab ->
                         Tab(
                             selected = uiState.selectedTab == tab,
                             onClick = { viewModel.selectTab(tab) },
@@ -179,7 +230,7 @@ fun StudentDetailScreen(
                                     )
                                 )
                             },
-                            modifier = Modifier.testTag("tab_${tab.name.lowercase()}")
+                            modifier = Modifier.testTag("tab_" + tab.name.lowercase())
                         )
                     }
                 }

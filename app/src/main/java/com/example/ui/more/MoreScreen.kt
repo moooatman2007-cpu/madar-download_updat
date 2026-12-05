@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
@@ -226,216 +226,159 @@ fun MoreScreen(
                 }
             }
 
-            // Settings Grouped Card
+            // الاشتراك
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                ) {
-                    Column {
-                        // 1. الحساب
-                        SettingMenuItem(
-                            icon = Icons.Default.Person,
-                            title = "الحساب",
-                            subtitle = "بياناتك الشخصية",
-                            iconBg = Color(0xFFDBEAFE),
-                            iconColor = Color(0xFF2563EB),
-                            onClick = onNavigateToProfile,
-                            testTag = "setting_account"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
+                SettingsSectionCard(title = "الاشتراك") {
+                    SettingMenuItem(
+                        icon = Icons.Default.WorkspacePremium,
+                        title = "الباقات والاشتراكات",
+                        subtitle = "إدارة الباقة الحالية وطلبات الترقية",
+                        iconBg = Color(0xFFFEF3C7),
+                        iconColor = Color(0xFFD97706),
+                        onClick = onNavigateToSubscriptions,
+                        testTag = "setting_subscriptions"
+                    )
+                }
+            }
 
-                        // 1.b الباقات والاشتراكات
-                        SettingMenuItem(
-                            icon = Icons.Default.WorkspacePremium,
-                            title = "الباقات والاشتراكات",
-                            subtitle = "إدارة الباقة الحالية وطلبات الترقية",
-                            iconBg = Color(0xFFFEF3C7),
-                            iconColor = Color(0xFFD97706),
-                            onClick = onNavigateToSubscriptions,
-                            testTag = "setting_subscriptions"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
+            // إدارة الطلاب
+            item {
+                SettingsSectionCard(title = "إدارة الطلاب") {
+                    SettingMenuItem(
+                        icon = Icons.AutoMirrored.Filled.MenuBook,
+                        title = "إدارة الصفوف",
+                        subtitle = if (uiState.grades.isNotEmpty()) {
+                            "الصفوف المسجلة (" + uiState.grades.size + ")"
+                        } else {
+                            "إضافة صف أو تعديله"
+                        },
+                        iconBg = Color(0xFFEDE9FE),
+                        iconColor = Color(0xFF7C3AED),
+                        onClick = onNavigateToGrades,
+                        testTag = "setting_grades"
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(horizontal = Dimens.Spacing16)
+                    )
+                    SettingMenuItem(
+                        icon = Icons.Default.Groups,
+                        title = "إدارة المجموعات",
+                        subtitle = "المجموعات ومواعيد حضور الطلاب",
+                        iconBg = Color(0xFFE0F2FE),
+                        iconColor = Color(0xFF0284C7),
+                        onClick = onNavigateToGroups,
+                        testTag = "setting_groups"
+                    )
+                }
+            }
 
-                        // 2. إدارة الصفوف
-                        SettingMenuItem(
-                            icon = Icons.AutoMirrored.Filled.MenuBook,
-                            title = "إدارة الصفوف",
-                            subtitle = if (uiState.grades.isNotEmpty()) "الصفوف المسجلة (${uiState.grades.size})" else "إضافة صف أو تعديله",
-                            iconBg = Color(0xFFEDE9FE),
-                            iconColor = Color(0xFF7C3AED),
-                            onClick = onNavigateToGrades,
-                            testTag = "setting_grades"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
-
-                        // 2.b إدارة المجموعات
-                        SettingMenuItem(
-                            icon = Icons.Default.Groups,
-                            title = "إدارة المجموعات",
-                            subtitle = "المجموعات ومواعيد حضور الطلاب",
-                            iconBg = Color(0xFFE0F2FE),
-                            iconColor = Color(0xFF0284C7),
-                            onClick = onNavigateToGroups,
-                            testTag = "setting_groups"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
-
-                        // 3. الإشعارات والرسوم الافتراضية
-                        val notifSubtitle = buildString {
-                            val activeAlerts = listOf(
-                                uiState.notificationPrefs.attendanceRemindersEnabled,
-                                uiState.notificationPrefs.absenceAlertsEnabled,
-                                uiState.notificationPrefs.monthlyReportAlertsEnabled
-                            ).count { it }
-                            append("التنبيهات المفعّلة ($activeAlerts/3)")
-                            if (uiState.defaultMonthlyFee > 0.0) {
-                                append(" • الاشتراك الافتراضي ${uiState.defaultMonthlyFee.toLong()} ج.م")
-                            }
-                        }
-                        SettingMenuItem(
-                            icon = Icons.Default.Notifications,
-                            title = "الإشعارات والرسوم الافتراضية",
-                            subtitle = notifSubtitle,
-                            iconBg = Color(0xFFFEF3C7),
-                            iconColor = Color(0xFFD97706),
-                            onClick = viewModel::openNotificationsDialog,
-                            testTag = "setting_notifications"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
-
-                        // 4. المظهر
-                        SettingMenuItem(
-                            icon = Icons.Default.Palette,
-                            title = "المظهر",
-                            subtitle = when (uiState.themeMode) {
-                                ThemeMode.SYSTEM -> "فاتح / داكن / تلقائي"
-                                ThemeMode.LIGHT -> "الوضع الفاتح"
-                                ThemeMode.DARK -> "الوضع الداكن"
-                            },
-                            iconBg = Color(0xFFFCE7F3),
-                            iconColor = Color(0xFFDB2777),
-                            onClick = viewModel::openThemeDialog,
-                            testTag = "setting_theme"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
-
-                        // 5. اللغة
-                        SettingMenuItem(
-                            icon = Icons.Default.Language,
-                            title = "اللغة",
-                            subtitle = "العربية (الواجهة الافتراضية RTL)",
-                            iconBg = Color(0xFFCCFBF1),
-                            iconColor = Color(0xFF0D9488),
-                            onClick = viewModel::openLanguageDialog,
-                            testTag = "setting_language"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
-
-                        // 6. ربط WhatsApp
-                        val wahaConnected = WahaSessionNormalizer.isConnected(uiState.wahaSessionStatus)
-                        val wahaHasError = !uiState.wahaStatusError.isNullOrBlank() ||
-                            WahaSessionNormalizer.isError(uiState.wahaSessionStatus)
-                        val wahaWaiting = WahaSessionNormalizer.isWaitingForPairing(uiState.wahaSessionStatus)
-                        SettingMenuItem(
-                            icon = when {
-                                wahaConnected -> Icons.Default.CheckCircle
-                                wahaHasError -> Icons.Default.ErrorOutline
-                                else -> Icons.Default.Language
-                            },
-                            title = "ربط WhatsApp",
-                            subtitle = WahaSessionNormalizer.formatArabicSubtitle(
-                                status = uiState.wahaSessionStatus,
-                                connectedPhone = uiState.wahaConnectedPhone,
-                                statusError = uiState.wahaStatusError
-                            ),
-                            iconBg = when {
-                                wahaConnected -> Color(0xFFDCFCE7)
-                                wahaHasError -> Color(0xFFFEE2E2)
-                                wahaWaiting -> Color(0xFFFEF3C7)
-                                else -> Color(0xFFE8F5E9)
-                            },
-                            iconColor = when {
-                                wahaConnected -> Color(0xFF16A34A)
-                                wahaHasError -> Color(0xFFDC2626)
-                                wahaWaiting -> Color(0xFFD97706)
-                                else -> Color(0xFF2E7D32)
-                            },
-                            onClick = viewModel::openWahaPairingDialog,
-                            testTag = "setting_waha_pairing"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
-
-                        // 6.c مزامنة إعدادات WhatsApp
-                        SettingMenuItem(
-                            icon = Icons.Default.Notifications,
-                            title = "مزامنة إعدادات WhatsApp",
-                            subtitle = "مزامنة وتحديث إعدادات ربط الإشعارات مع الخادم",
-                            iconBg = Color(0xFFE0E7FF),
-                            iconColor = PrimaryIndigo,
-                            onClick = {
-                                viewModel.openWahaPairingDialog()
-                                viewModel.syncWahaConfig()
-                            },
-                            testTag = "setting_waha_sync"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
-
-                        // 7. حول التطبيق
-                        SettingMenuItem(
-                            icon = Icons.Default.Info,
-                            title = "حول التطبيق",
-                            subtitle = "الإصدار ${BuildConfig.VERSION_NAME}",
-                            iconBg = Color(0xFFEFF6FF),
-                            iconColor = Color(0xFF3B82F6),
-                            onClick = viewModel::openAboutDialog,
-                            testTag = "setting_about"
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f),
-                            modifier = Modifier.padding(horizontal = Dimens.Spacing16)
-                        )
-
-                        // 8. تسجيل الخروج
-                        SettingMenuItem(
-                            icon = Icons.AutoMirrored.Filled.ExitToApp,
-                            title = "تسجيل الخروج",
-                            subtitle = "إنهاء الجلسة الحالية والعودة لصفحة الدخول",
-                            iconBg = Color(0xFFFEE2E2),
-                            iconColor = Color(0xFFDC2626),
-                            onClick = viewModel::openLogoutDialog,
-                            testTag = "setting_logout"
-                        )
+            // التنبيهات والاتصال
+            item {
+                val notifSubtitle = buildString {
+                    val activeAlerts = listOf(
+                        uiState.notificationPrefs.attendanceRemindersEnabled,
+                        uiState.notificationPrefs.absenceAlertsEnabled,
+                        uiState.notificationPrefs.monthlyReportAlertsEnabled
+                    ).count { it }
+                    append("التنبيهات المفعّلة ($activeAlerts/3)")
+                    if (uiState.defaultMonthlyFee > 0.0) {
+                        append(" • الاشتراك الافتراضي " + uiState.defaultMonthlyFee.toLong() + " ج.م")
                     }
+                }
+                val wahaConnected = WahaSessionNormalizer.isConnected(uiState.wahaSessionStatus)
+                val wahaHasError = !uiState.wahaStatusError.isNullOrBlank() ||
+                    WahaSessionNormalizer.isError(uiState.wahaSessionStatus)
+                val wahaWaiting = WahaSessionNormalizer.isWaitingForPairing(uiState.wahaSessionStatus)
+
+                SettingsSectionCard(title = "التنبيهات والاتصال") {
+                    SettingMenuItem(
+                        icon = Icons.Default.Notifications,
+                        title = "الإشعارات والرسوم الافتراضية",
+                        subtitle = notifSubtitle,
+                        iconBg = Color(0xFFFEF3C7),
+                        iconColor = Color(0xFFD97706),
+                        onClick = viewModel::openNotificationsDialog,
+                        testTag = "setting_notifications"
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(horizontal = Dimens.Spacing16)
+                    )
+                    SettingMenuItem(
+                        icon = when {
+                            wahaConnected -> Icons.Default.CheckCircle
+                            wahaHasError -> Icons.Default.ErrorOutline
+                            else -> Icons.Default.Language
+                        },
+                        title = "ربط WhatsApp",
+                        subtitle = WahaSessionNormalizer.formatArabicSubtitle(
+                            status = uiState.wahaSessionStatus,
+                            connectedPhone = uiState.wahaConnectedPhone,
+                            statusError = uiState.wahaStatusError
+                        ),
+                        iconBg = when {
+                            wahaConnected -> Color(0xFFDCFCE7)
+                            wahaHasError -> Color(0xFFFEE2E2)
+                            wahaWaiting -> Color(0xFFFEF3C7)
+                            else -> Color(0xFFE8F5E9)
+                        },
+                        iconColor = when {
+                            wahaConnected -> Color(0xFF16A34A)
+                            wahaHasError -> Color(0xFFDC2626)
+                            wahaWaiting -> Color(0xFFD97706)
+                            else -> Color(0xFF2E7D32)
+                        },
+                        onClick = viewModel::openWahaPairingDialog,
+                        testTag = "setting_waha_pairing"
+                    )
+                }
+            }
+
+            // التفضيلات
+            item {
+                SettingsSectionCard(title = "التفضيلات") {
+                    SettingMenuItem(
+                        icon = Icons.Default.Palette,
+                        title = "المظهر",
+                        subtitle = when (uiState.themeMode) {
+                            ThemeMode.SYSTEM -> "تلقائي حسب إعدادات الجهاز"
+                            ThemeMode.LIGHT -> "الوضع الفاتح"
+                            ThemeMode.DARK -> "الوضع الداكن"
+                        },
+                        iconBg = Color(0xFFFCE7F3),
+                        iconColor = Color(0xFFDB2777),
+                        onClick = viewModel::openThemeDialog,
+                        testTag = "setting_theme"
+                    )
+                }
+            }
+
+            // معلومات التطبيق والحساب
+            item {
+                SettingsSectionCard(title = "عن مدار") {
+                    SettingMenuItem(
+                        icon = Icons.Default.Info,
+                        title = "حول التطبيق",
+                        subtitle = "الإصدار " + BuildConfig.VERSION_NAME,
+                        iconBg = Color(0xFFEFF6FF),
+                        iconColor = Color(0xFF3B82F6),
+                        onClick = viewModel::openAboutDialog,
+                        testTag = "setting_about"
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(horizontal = Dimens.Spacing16)
+                    )
+                    SettingMenuItem(
+                        icon = Icons.AutoMirrored.Filled.ExitToApp,
+                        title = "تسجيل الخروج",
+                        subtitle = "إنهاء الجلسة الحالية والعودة لصفحة الدخول",
+                        iconBg = Color(0xFFFEE2E2),
+                        iconColor = Color(0xFFDC2626),
+                        onClick = viewModel::openLogoutDialog,
+                        testTag = "setting_logout"
+                    )
                 }
             }
 
@@ -1755,6 +1698,32 @@ fun MoreScreen(
                 shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.testTag("waha_reauth_confirm_dialog")
             )
+        }
+    }
+}
+
+@Composable
+private fun SettingsSectionCard(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(Dimens.Spacing8)
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = Dimens.Spacing4)
+        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        ) {
+            Column(content = content)
         }
     }
 }

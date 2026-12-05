@@ -309,31 +309,12 @@ fun ExamItemCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                    Text(
+                        text = exam.date,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp)
-                    ) {
-                        if (!exam.subject.isNullOrBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = ElectricBlueLight
-                            ) {
-                                Text(
-                                    text = exam.subject,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = ElectricBlue,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-
-                        Text(
-                            text = exam.date,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    )
                 }
 
                 // Score Badge
@@ -357,17 +338,11 @@ fun ExamItemCard(
                                 color = scoreColor.copy(alpha = 0.8f)
                             )
                         }
-                        Text(
-                            text = "${String.format(Locale.ENGLISH, "%.1f", percentage)}%",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = scoreColor
-                        )
                     }
                 }
             }
 
-            if (!exam.note.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(Dimens.Spacing8))
+            Spacer(modifier = Modifier.height(Dimens.Spacing8))
                 Surface(
                     shape = RoundedCornerShape(Dimens.Radius8),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),

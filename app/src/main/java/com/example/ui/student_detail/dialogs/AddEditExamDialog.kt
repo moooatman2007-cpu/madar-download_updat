@@ -47,11 +47,9 @@ fun AddEditExamDialog(
     onSave: (examName: String, subject: String?, date: String, score: Double, maxScore: Double, note: String?) -> Unit
 ) {
     var examName by remember { mutableStateOf(examToEdit?.examName ?: "") }
-    var subject by remember { mutableStateOf(examToEdit?.subject ?: "") }
     var date by remember { mutableStateOf(examToEdit?.date ?: defaultDate) }
     var scoreStr by remember { mutableStateOf(examToEdit?.score?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "") }
     var maxScoreStr by remember { mutableStateOf(examToEdit?.maxScore?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "100") }
-    var note by remember { mutableStateOf(examToEdit?.note ?: "") }
 
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -97,36 +95,12 @@ fun AddEditExamDialog(
                         examName = it
                         errorMessage = null
                     },
-                    label = { Text("اسم الامتحان * (مثال: امتحان سبتمبر)") },
+                    label = { Text("اسم الامتحان *") },
                     singleLine = true,
                     isError = errorMessage != null && examName.isBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("exam_name_input"),
-                    shape = RoundedCornerShape(Dimens.Radius12)
-                )
-
-                // Subject Input
-                OutlinedTextField(
-                    value = subject,
-                    onValueChange = { subject = it },
-                    label = { Text("المادة (اختياري - مثال: القرآن الكريم)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("exam_subject_input"),
-                    shape = RoundedCornerShape(Dimens.Radius12)
-                )
-
-                // Date Input
-                OutlinedTextField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = { Text("التاريخ (YYYY-MM-DD)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("exam_date_input"),
                     shape = RoundedCornerShape(Dimens.Radius12)
                 )
 
@@ -156,7 +130,7 @@ fun AddEditExamDialog(
                             maxScoreStr = it
                             errorMessage = null
                         },
-                        label = { Text("الدرجة الكاملة *") },
+                        label = { Text("الدرجة النهائية *") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier
@@ -166,18 +140,6 @@ fun AddEditExamDialog(
                     )
                 }
 
-                // Note Input
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("الملاحظات (اختياري)") },
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("exam_note_input"),
-                    shape = RoundedCornerShape(Dimens.Radius12)
-                )
             }
         },
         confirmButton = {
@@ -206,7 +168,7 @@ fun AddEditExamDialog(
                         return@Button
                     }
 
-                    onSave(examName.trim(), subject.ifBlank { null }, date.trim(), score, maxScore, note.ifBlank { null })
+                    onSave(examName.trim(), examToEdit?.subject, date.trim(), score, maxScore, examToEdit?.note)
                 },
                 shape = RoundedCornerShape(Dimens.Radius12),
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),

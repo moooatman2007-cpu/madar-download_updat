@@ -48,11 +48,9 @@ fun AddEditRecitationDialog(
     onSave: (title: String, content: String, date: String, score: Double, maxScore: Double, note: String?) -> Unit
 ) {
     var title by remember { mutableStateOf(recitationToEdit?.title ?: "") }
-    var content by remember { mutableStateOf(recitationToEdit?.content ?: "") }
     var date by remember { mutableStateOf(recitationToEdit?.date ?: defaultDate) }
     var scoreStr by remember { mutableStateOf(recitationToEdit?.score?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "") }
     var maxScoreStr by remember { mutableStateOf(recitationToEdit?.maxScore?.let { if (it % 1.0 == 0.0) it.toInt().toString() else it.toString() } ?: "10") }
-    var note by remember { mutableStateOf(recitationToEdit?.note ?: "") }
 
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -98,36 +96,12 @@ fun AddEditRecitationDialog(
                         title = it
                         errorMessage = null
                     },
-                    label = { Text("اسم التسميع * (مثال: سورة البقرة)") },
+                    label = { Text("اسم التسميع *") },
                     singleLine = true,
                     isError = errorMessage != null && title.isBlank(),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("recitation_title_input"),
-                    shape = RoundedCornerShape(Dimens.Radius12)
-                )
-
-                // Content Input
-                OutlinedTextField(
-                    value = content,
-                    onValueChange = { content = it },
-                    label = { Text("المحتوى / الآيات (مثال: من الآية 1 إلى 20)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("recitation_content_input"),
-                    shape = RoundedCornerShape(Dimens.Radius12)
-                )
-
-                // Date Input
-                OutlinedTextField(
-                    value = date,
-                    onValueChange = { date = it },
-                    label = { Text("التاريخ (YYYY-MM-DD)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("recitation_date_input"),
                     shape = RoundedCornerShape(Dimens.Radius12)
                 )
 
@@ -157,7 +131,7 @@ fun AddEditRecitationDialog(
                             maxScoreStr = it
                             errorMessage = null
                         },
-                        label = { Text("الدرجة الكاملة *") },
+                        label = { Text("الدرجة النهائية *") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier
@@ -167,18 +141,6 @@ fun AddEditRecitationDialog(
                     )
                 }
 
-                // Note Input
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("الملاحظات (اختياري - مثل ممتاز، يراجع التجويد)") },
-                    minLines = 2,
-                    maxLines = 3,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("recitation_note_input"),
-                    shape = RoundedCornerShape(Dimens.Radius12)
-                )
             }
         },
         confirmButton = {
@@ -207,7 +169,7 @@ fun AddEditRecitationDialog(
                         return@Button
                     }
 
-                    onSave(title.trim(), content.trim(), date.trim(), score, maxScore, note.ifBlank { null })
+                    onSave(title.trim(), recitationToEdit?.content.orEmpty(), date.trim(), score, maxScore, recitationToEdit?.note)
                 },
                 shape = RoundedCornerShape(Dimens.Radius12),
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
