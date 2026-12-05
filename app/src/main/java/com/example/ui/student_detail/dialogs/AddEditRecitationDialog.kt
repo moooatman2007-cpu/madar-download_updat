@@ -161,7 +161,7 @@ fun AddEditRecitationDialog(
                     }
                     val maxScore = maxScoreStr.toDoubleOrNull()
                     if (maxScore == null || maxScore <= 0.0) {
-                        errorMessage = "الدرجة الكاملة يجب أن تكون أكبر من صفر"
+                        errorMessage = "الدرجة النهائية يجب أن تكون أكبر من صفر"
                         return@Button
                     }
                     if (score > maxScore) {

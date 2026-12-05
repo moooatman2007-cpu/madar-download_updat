@@ -598,21 +598,6 @@ fun RecitationItemCard(
             }
 
             Spacer(modifier = Modifier.height(Dimens.Spacing8))
-                Surface(
-                    shape = RoundedCornerShape(Dimens.Radius8),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "ملاحظة: ${recitation.note}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = Dimens.Spacing10, vertical = Dimens.Spacing6)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(Dimens.Spacing8))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
