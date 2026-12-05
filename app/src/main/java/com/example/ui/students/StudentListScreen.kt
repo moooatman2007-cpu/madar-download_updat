@@ -1,5 +1,6 @@
 package com.example.ui.students
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -45,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -61,6 +65,7 @@ import com.example.ui.theme.Dimens
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.PrimaryIndigo
+import com.example.ui.theme.PrimaryIndigoLight
 import com.example.ui.theme.VioletPurple
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,72 +151,56 @@ fun StudentListScreen(
                             }
                         }
                     } else {
-                        // Main Students Header (Matching Screenshot 4)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier.fillMaxWidth()
+                        Text(
+                            text = "الطلاب",
+                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(start = Dimens.Spacing4)
+                        )
+                    }
+                },
+                actions = {
+                    if (!isGradeSelected) {
+                        // Refresh Students Circular Action Button
+                        IconButton(
+                            onClick = { viewModel.refresh() },
+                            modifier = Modifier.testTag("students_refresh_button")
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8)
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier.size(40.dp)
                             ) {
-                                // Fast Attendance Top Action Pill Button
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = ActionAttendanceBg,
-                                    contentColor = ActionAttendanceIcon,
-                                    modifier = Modifier
-                                        .clickable { onNavigateToFastAttendance(null) }
-                                        .testTag("student_list_fast_attendance_button")
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.CalendarToday,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "الحضور السريع",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                    }
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "تحديث الطلاب",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
+                            }
+                        }
 
-                                // Student Barcodes Button
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = PrimaryIndigo.copy(alpha = 0.12f),
-                                    contentColor = PrimaryIndigo,
-                                    modifier = Modifier
-                                        .clickable { onNavigateToBarcodes() }
-                                        .testTag("student_barcodes_top_button")
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = "Barcodes الطلاب",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                    }
-                                }
-
-                                // Circular Add Student Button
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(PrimaryIndigo)
-                                        .clickable { onNavigateToAddStudent(null) }
-                                        .testTag("top_add_student_button")
-                                ) {
+                        // Circular Add Student Button
+                        IconButton(
+                            onClick = { onNavigateToAddStudent(null) },
+                            modifier = Modifier.testTag("top_add_student_button")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = PrimaryIndigo,
+                                shadowElevation = 2.dp,
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
                                         contentDescription = "إضافة طالب",
@@ -219,26 +208,10 @@ fun StudentListScreen(
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
-
-                                IconButton(
-                                    onClick = { viewModel.refresh() },
-                                    modifier = Modifier.testTag("students_refresh_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Refresh,
-                                        contentDescription = "تحديث الطلاب",
-                                        tint = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
                             }
-
-                            // Title on Right
-                            Text(
-                                text = "الطلاب",
-                                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
                         }
+
+                        Spacer(modifier = Modifier.width(Dimens.Spacing4))
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -254,6 +227,95 @@ fun StudentListScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            if (!isGradeSelected) {
+                // Quick Actions Strip: Fast Attendance & Student Barcodes
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = Dimens.Spacing20,
+                            end = Dimens.Spacing20,
+                            top = Dimens.Spacing4,
+                            bottom = Dimens.Spacing8
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing10)
+                ) {
+                    // Fast Attendance Pill
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = ActionAttendanceBg,
+                        contentColor = ActionAttendanceIcon,
+                        border = BorderStroke(1.dp, ActionAttendanceIcon.copy(alpha = 0.28f)),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onNavigateToFastAttendance(null) }
+                            .testTag("student_list_fast_attendance_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarToday,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(Dimens.Spacing8))
+                            Text(
+                                text = "الحضور السريع",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Student Barcodes Pill
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = PrimaryIndigoLight,
+                        contentColor = PrimaryIndigo,
+                        border = BorderStroke(1.dp, PrimaryIndigo.copy(alpha = 0.25f)),
+                        shadowElevation = 1.dp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onNavigateToBarcodes() }
+                            .testTag("student_barcodes_top_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCode2,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(Dimens.Spacing8))
+                            Text(
+                                text = "باركود الطلاب",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             // Search Input Field (Matching Screenshots 4, 5)
             Box(
                 modifier = Modifier.padding(
