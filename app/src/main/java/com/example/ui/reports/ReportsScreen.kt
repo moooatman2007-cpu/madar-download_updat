@@ -39,6 +39,14 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.launch
+
+private data class QuickNotificationDialogData(
+    val title: String,
+    val description: String,
+    val total: Int,
+    val validPhones: Int
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,6 +57,9 @@ fun ReportsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    var showDashboard by remember { mutableStateOf(true) }
+    var quickNotificationType by remember { mutableStateOf<NotificationEventType?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDateRangePicker by remember { mutableStateOf(false) }
     var absenceConfirmTargets by remember { mutableStateOf<List<StudentDailyAttendance>?>(null) }
@@ -72,9 +83,24 @@ fun ReportsScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
-                title = { Text("📊 التقارير والإحصائيات", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    if (!showDashboard) {
+                        IconButton(onClick = { showDashboard = true }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "العودة للوحة التقارير"
+                            )
+                        }
+                    }
+                },
+                title = {
+                    Text(
+                        if (showDashboard) "التقارير والإحصائيات" else "تفاصيل التقرير",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 actions = {
-                    if (uiState.selectedTab == ReportsTab.STUDENT) {
+                    if (!showDashboard && uiState.selectedTab == ReportsTab.STUDENT) {
                         IconButton(onClick = { showDateRangePicker = true }) {
                             Icon(Icons.Default.DateRange, contentDescription = "فترة التقرير")
                         }
@@ -93,6 +119,7 @@ fun ReportsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            if (!showDashboard) {
             // Report Types Tab Row
             ScrollableTabRow(
                 selectedTabIndex = when {
@@ -319,6 +346,59 @@ fun ReportsScreen(
                 }
             }
 
+            }
+
+            if (showDashboard) {
+                ReportsDashboardContent(
+                    uiState = uiState,
+                    onPickDate = { showDatePicker = true },
+                    onOpenReport = { tab, monthly ->
+                        isMonthlyReportMode = monthly
+                        if (tab == ReportsTab.GROUP_DAILY) {
+                            viewModel.setGroupReportMode(GroupReportMode.DAILY)
+                        }
+                        viewModel.selectTab(tab)
+                        showDashboard = false
+                    },
+                    onSendAbsence = {
+                        val targets = uiState.allAbsentStudents
+                        if (targets.isEmpty()) {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("لا يوجد غياب مسجل في التاريخ المحدد")
+                            }
+                        } else {
+                            absenceConfirmTargets = targets
+                        }
+                    },
+                    onSendRecitations = {
+                        if (uiState.allDailyRecitations.isEmpty()) {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("لا توجد تسميعات مسجلة في التاريخ المحدد")
+                            }
+                        } else {
+                            quickNotificationType = NotificationEventType.RECITATION
+                        }
+                    },
+                    onSendExams = {
+                        if (uiState.allDailyExams.isEmpty()) {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("لا توجد امتحانات مسجلة في التاريخ المحدد")
+                            }
+                        } else {
+                            quickNotificationType = NotificationEventType.EXAM
+                        }
+                    },
+                    onSendHomework = {
+                        if (uiState.incompleteHomework.isEmpty()) {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("لا توجد واجبات غير مكتملة في التاريخ المحدد")
+                            }
+                        } else {
+                            quickNotificationType = NotificationEventType.HOMEWORK
+                        }
+                    }
+                )
+            } else {
             // Report Content
             val hasReportEntities = uiState.students.isNotEmpty() || uiState.groups.isNotEmpty() || uiState.grades.isNotEmpty()
             when {
@@ -420,6 +500,7 @@ fun ReportsScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -489,6 +570,112 @@ fun ReportsScreen(
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+
+    // Confirm bulk notifications from the dashboard before using the existing RPC + worker flow.
+    if (quickNotificationType != null) {
+        val type = quickNotificationType!!
+        val dialogData = when (type) {
+            NotificationEventType.RECITATION -> QuickNotificationDialogData(
+                title = "تجهيز إشعارات التسميع",
+                description = "سيتم تجهيز إشعار نتيجة لكل تسميع مسجل في التاريخ المحدد.",
+                total = uiState.allDailyRecitations.size,
+                validPhones = uiState.allDailyRecitations.count { it.student.parentPhone.isNotBlank() }
+            )
+            NotificationEventType.EXAM -> QuickNotificationDialogData(
+                title = "تجهيز إشعارات الامتحانات",
+                description = "سيتم تجهيز إشعار نتيجة لكل امتحان مسجل في التاريخ المحدد.",
+                total = uiState.allDailyExams.size,
+                validPhones = uiState.allDailyExams.count { it.student.parentPhone.isNotBlank() }
+            )
+            NotificationEventType.HOMEWORK -> QuickNotificationDialogData(
+                title = "متابعة الواجبات غير المكتملة",
+                description = "سيتم تجهيز إشعار لكل سجل واجب حالته «غير مكتمل» في التاريخ المحدد.",
+                total = uiState.incompleteHomework.size,
+                validPhones = uiState.incompleteHomework.count { it.student.parentPhone.isNotBlank() }
+            )
+            else -> QuickNotificationDialogData(
+                title = "تأكيد الإرسال",
+                description = "سيتم تجهيز الإشعارات المحددة.",
+                total = 0,
+                validPhones = 0
+            )
+        }
+        val missingPhoneCount = (dialogData.total - dialogData.validPhones).coerceAtLeast(0)
+
+        AlertDialog(
+            onDismissRequest = {
+                if (!uiState.isSendingNotification) quickNotificationType = null
+            },
+            icon = {
+                Icon(
+                    imageVector = when (type) {
+                        NotificationEventType.RECITATION -> Icons.Default.AutoStories
+                        NotificationEventType.EXAM -> Icons.Default.School
+                        NotificationEventType.HOMEWORK -> Icons.AutoMirrored.Filled.Assignment
+                        else -> Icons.Default.Notifications
+                    },
+                    contentDescription = null,
+                    tint = PrimaryIndigo,
+                    modifier = Modifier.size(28.dp)
+                )
+            },
+            title = {
+                Text(dialogData.title, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(dialogData.description)
+                    Text("عدد السجلات: ${dialogData.total}", fontWeight = FontWeight.Bold)
+                    Text("أرقام أولياء الأمور الصالحة: ${dialogData.validPhones}", color = EmeraldGreen)
+                    if (missingPhoneCount > 0) {
+                        Text(
+                            "سيتم تخطي $missingPhoneCount سجل لعدم وجود رقم هاتف لولي الأمر.",
+                            color = WarmAmber
+                        )
+                    }
+                    Text(
+                        "لن تُرسل أي رسالة قبل تأكيدك. سيتم استخدام نظام الإشعارات الحالي.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        when (type) {
+                            NotificationEventType.RECITATION ->
+                                viewModel.sendRecitationNotifications(uiState.allDailyRecitations) { quickNotificationType = null }
+                            NotificationEventType.EXAM ->
+                                viewModel.sendExamNotifications(uiState.allDailyExams) { quickNotificationType = null }
+                            NotificationEventType.HOMEWORK ->
+                                viewModel.sendHomeworkNotifications(uiState.incompleteHomework) { quickNotificationType = null }
+                            else -> quickNotificationType = null
+                        }
+                    },
+                    enabled = !uiState.isSendingNotification && dialogData.validPhones > 0
+                ) {
+                    if (uiState.isSendingNotification) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(if (uiState.isSendingNotification) "جارٍ التجهيز..." else "تأكيد وتجهيز الإشعارات")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { quickNotificationType = null },
+                    enabled = !uiState.isSendingNotification
+                ) {
+                    Text("إلغاء")
+                }
+            }
+        )
     }
 
     // Absence Confirmation Dialog
@@ -3289,6 +3476,378 @@ private fun TopStudentMetricChip(label: String, count: Int, color: Color) {
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = color
             )
+        }
+    }
+}
+
+
+/**
+ * Teacher-first reports landing page. Detailed report tabs stay available after entering
+ * a section, while common parent follow-ups are one clear action away.
+ */
+@Composable
+private fun ReportsDashboardContent(
+    uiState: ReportsUiState,
+    onPickDate: () -> Unit,
+    onOpenReport: (ReportsTab, Boolean) -> Unit,
+    onSendAbsence: () -> Unit,
+    onSendRecitations: () -> Unit,
+    onSendExams: () -> Unit,
+    onSendHomework: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("reports_dashboard"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF172554)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        "لوحة متابعة المعلم",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color.White
+                    )
+                    Text(
+                        "كل ما يخص طلابك وتقاريرك وإشعارات أولياء الأمور في مكان واحد.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.86f)
+                    )
+                    Surface(
+                        modifier = Modifier.align(Alignment.Start).clickable(onClick = onPickDate),
+                        color = Color.White.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.CalendarToday, contentDescription = null, tint = Color.White)
+                            Text(
+                                uiState.selectedDate.format(
+                                    DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.forLanguageTag("ar"))
+                                ),
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Icon(Icons.Default.DateRange, contentDescription = null, tint = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                ReportsDashboardStatCard(
+                    modifier = Modifier.weight(1f),
+                    title = "الطلاب",
+                    value = uiState.students.size,
+                    icon = Icons.Default.Groups,
+                    color = PrimaryIndigo
+                )
+                ReportsDashboardStatCard(
+                    modifier = Modifier.weight(1f),
+                    title = "المجموعات",
+                    value = uiState.groups.size,
+                    icon = Icons.Default.Groups,
+                    color = ElectricBlue
+                )
+                ReportsDashboardStatCard(
+                    modifier = Modifier.weight(1f),
+                    title = "الصفوف",
+                    value = uiState.grades.size,
+                    icon = Icons.Default.School,
+                    color = VioletPurple
+                )
+            }
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "إشعارات بضغطة واحدة",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    "اختَر المتابعة المطلوبة، راجع العدد، ثم أكّد الإرسال.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                ReportsDashboardActionCard(
+                    modifier = Modifier.weight(1f),
+                    title = "كل الغائبين",
+                    subtitle = "إشعار غياب لأولياء الأمور",
+                    count = uiState.allAbsentStudents.size,
+                    icon = Icons.Default.Cancel,
+                    color = DangerRed,
+                    testTag = "quick_notify_absent",
+                    onClick = onSendAbsence
+                )
+                ReportsDashboardActionCard(
+                    modifier = Modifier.weight(1f),
+                    title = "التسميعات",
+                    subtitle = "إرسال نتائج التسميع",
+                    count = uiState.allDailyRecitations.size,
+                    icon = Icons.Default.AutoStories,
+                    color = EmeraldGreen,
+                    testTag = "quick_notify_recitations",
+                    onClick = onSendRecitations
+                )
+            }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                ReportsDashboardActionCard(
+                    modifier = Modifier.weight(1f),
+                    title = "الامتحانات",
+                    subtitle = "إرسال نتائج الامتحانات",
+                    count = uiState.allDailyExams.size,
+                    icon = Icons.Default.School,
+                    color = PrimaryIndigo,
+                    testTag = "quick_notify_exams",
+                    onClick = onSendExams
+                )
+                ReportsDashboardActionCard(
+                    modifier = Modifier.weight(1f),
+                    title = "لم يؤدوا الواجب",
+                    subtitle = "إشعار بالواجب غير المكتمل",
+                    count = uiState.incompleteHomework.size,
+                    icon = Icons.AutoMirrored.Filled.Assignment,
+                    color = WarmAmber,
+                    testTag = "quick_notify_homework",
+                    onClick = onSendHomework
+                )
+            }
+        }
+
+        item {
+            Text(
+                "التقارير والمتابعة",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                ReportsDashboardShortcutCard(
+                    modifier = Modifier.weight(1f),
+                    title = "المجموعات",
+                    subtitle = "متابعة كل مجموعة",
+                    icon = Icons.Default.Groups,
+                    color = ElectricBlue,
+                    testTag = "open_group_reports",
+                    onClick = { onOpenReport(ReportsTab.GROUP_DAILY, false) }
+                )
+                ReportsDashboardShortcutCard(
+                    modifier = Modifier.weight(1f),
+                    title = "الصفوف",
+                    subtitle = "ملخص كل صف دراسي",
+                    icon = Icons.Default.School,
+                    color = VioletPurple,
+                    testTag = "open_grade_reports",
+                    onClick = { onOpenReport(ReportsTab.GRADE_DAILY, false) }
+                )
+            }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                ReportsDashboardShortcutCard(
+                    modifier = Modifier.weight(1f),
+                    title = "الطلاب",
+                    subtitle = "تقارير الطلاب التفصيلية",
+                    icon = Icons.Default.Groups,
+                    color = PrimaryIndigo,
+                    testTag = "open_student_reports",
+                    onClick = { onOpenReport(ReportsTab.STUDENT, false) }
+                )
+                ReportsDashboardShortcutCard(
+                    modifier = Modifier.weight(1f),
+                    title = "التقرير الشهري",
+                    subtitle = "متابعة شهر كامل",
+                    icon = Icons.Default.CalendarMonth,
+                    color = EmeraldGreen,
+                    testTag = "open_monthly_reports",
+                    onClick = { onOpenReport(ReportsTab.STUDENT, true) }
+                )
+            }
+        }
+
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                ReportsDashboardShortcutCard(
+                    modifier = Modifier.weight(1f),
+                    title = "يوم المعلم",
+                    subtitle = "ملخص يومك بالكامل",
+                    icon = Icons.Default.Assessment,
+                    color = WarmAmber,
+                    testTag = "open_teacher_daily_report",
+                    onClick = { onOpenReport(ReportsTab.TEACHER_DAILY, false) }
+                )
+                ReportsDashboardShortcutCard(
+                    modifier = Modifier.weight(1f),
+                    title = "الأوائل",
+                    subtitle = "ترتيب الطلاب المتميزين",
+                    icon = Icons.Default.Star,
+                    color = VioletPurple,
+                    testTag = "open_top_students_report",
+                    onClick = { onOpenReport(ReportsTab.TOP_STUDENTS, false) }
+                )
+            }
+        }
+
+        item {
+            Text(
+                "الأعداد المعروضة تخص بيانات المعلم المسجّل والتاريخ المحدد، ولا تشمل بيانات معلمين آخرين.",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReportsDashboardStatCard(
+    modifier: Modifier = Modifier,
+    title: String,
+    value: Int,
+    icon: ImageVector,
+    color: Color
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(20.dp))
+            Text(
+                value.toString(),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReportsDashboardActionCard(
+    modifier: Modifier = Modifier,
+    title: String,
+    subtitle: String,
+    count: Int,
+    icon: ImageVector,
+    color: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = modifier
+            .heightIn(min = 138.dp)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.26f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(11.dp)) {
+                    Icon(icon, contentDescription = null, tint = color, modifier = Modifier.padding(8.dp).size(20.dp))
+                }
+                Spacer(Modifier.weight(1f))
+                Text(
+                    count.toString(),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = color
+                )
+            }
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReportsDashboardShortcutCard(
+    modifier: Modifier = Modifier,
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    color: Color,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = modifier
+            .heightIn(min = 116.dp)
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(color = color.copy(alpha = 0.12f), shape = RoundedCornerShape(11.dp)) {
+                Icon(icon, contentDescription = null, tint = color, modifier = Modifier.padding(8.dp).size(22.dp))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

@@ -53,6 +53,11 @@ data class StudentDailyExam(
     val exam: Exam
 )
 
+data class StudentDailyHomework(
+    val student: Student,
+    val homework: Homework
+)
+
 data class NotificationBatchSummary(
     val totalCount: Int,
     val createdCount: Int,
@@ -255,6 +260,10 @@ data class ReportsUiState(
     val topStudentsReport: TopStudentsReportData? = null,
     val topStudentsMode: TopStudentsMode = TopStudentsMode.CLASS,
     val currentMonthlyReport: MonthlyReport? = null,
+    val allAbsentStudents: List<StudentDailyAttendance> = emptyList(),
+    val allDailyRecitations: List<StudentDailyRecitation> = emptyList(),
+    val allDailyExams: List<StudentDailyExam> = emptyList(),
+    val incompleteHomework: List<StudentDailyHomework> = emptyList(),
     val isSendingNotification: Boolean = false,
     val notificationMessage: String? = null,
     val notificationStatus: NotificationDeliveryStatus = NotificationDeliveryStatus.IDLE
@@ -510,6 +519,44 @@ class ReportsViewModel(
                     }
                     StudentDailyStatusInfo(effectiveGroupId, status, att?.note, att)
                 }
+
+                // Global daily actions are scoped to the signed-in teacher, not the selected
+                // group or grade. Only an explicit ABSENT record is included in the absence action.
+                val allAbsentStudents = studentDailyMap.mapNotNull { (student, info) ->
+                    if (info.attendance?.status == AttendanceStatus.ABSENT) {
+                        StudentDailyAttendance(
+                            student = student,
+                            status = DailyAttendanceStatus.ABSENT,
+                            note = info.note,
+                            attendance = info.attendance
+                        )
+                    } else null
+                }.sortedBy { it.student.fullName }
+
+                val studentById = filteredStudents.associateBy { it.studentId }
+                val allDailyRecitations = dateRecitations.mapNotNull { recitation ->
+                    studentById[recitation.studentId]?.let { student ->
+                        StudentDailyRecitation(student, recitation)
+                    }
+                }.sortedBy { it.student.fullName }
+
+                val allDailyExams = dateExams.mapNotNull { exam ->
+                    studentById[exam.studentId]?.let { student ->
+                        StudentDailyExam(student, exam)
+                    }
+                }.sortedBy { it.student.fullName }
+
+                // PENDING homework is awaiting completion; only explicitly NOT_COMPLETED
+                // records are eligible for the dashboard's missed-homework notification.
+                val incompleteHomework = allHomework.asSequence()
+                    .filter { it.date == dateStr && it.status == HomeworkStatus.NOT_COMPLETED }
+                    .mapNotNull { homework ->
+                        studentById[homework.studentId]?.let { student ->
+                            StudentDailyHomework(student, homework)
+                        }
+                    }
+                    .sortedBy { it.student.fullName }
+                    .toList()
 
                 // 1. Group Daily & Period Report
                 val group = if (groupId != null) filteredGroups.find { it.id == groupId } else null
@@ -867,7 +914,11 @@ class ReportsViewModel(
                     studentReport = studentReport,
                     groupReport = groupReport,
                     topStudentsReport = topStudentsReport,
-                    topStudentsMode = params.topStudentsMode
+                    topStudentsMode = params.topStudentsMode,
+                    allAbsentStudents = allAbsentStudents,
+                    allDailyRecitations = allDailyRecitations,
+                    allDailyExams = allDailyExams,
+                    incompleteHomework = incompleteHomework
                 )
             }.combine(_isLoading) { state, loading ->
                 state.copy(isLoading = loading)
@@ -1454,6 +1505,23 @@ class ReportsViewModel(
                 sourceId = target.exam.examId,
                 notificationType = NotificationEventType.EXAM,
                 previewDetails = "${target.exam.examName}: ${target.exam.score}/${target.exam.maxScore}"
+            )
+        }
+        sendBatchNotifications(recipients, onComplete)
+    }
+
+    fun sendHomeworkNotifications(
+        targets: List<StudentDailyHomework>,
+        onComplete: (NotificationBatchSummary) -> Unit = {}
+    ) {
+        val recipients = targets.map { target ->
+            NotificationRecipient(
+                studentId = target.student.studentId,
+                studentName = target.student.fullName,
+                parentPhone = target.student.parentPhone.takeIf { it.isNotBlank() },
+                sourceId = target.homework.homeworkId,
+                notificationType = NotificationEventType.HOMEWORK,
+                previewDetails = "الواجب: ${target.homework.title}"
             )
         }
         sendBatchNotifications(recipients, onComplete)
