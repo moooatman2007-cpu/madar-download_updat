@@ -1,6 +1,45 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { constructNotificationMessage } from "./notifications.ts";
+import { constructNotificationMessage, extractWahaChatIdFromCheckExists } from "./notifications.ts";
+
+describe("WAHA check-exists recipient JID parsing", () => {
+  test("uses the documented chatId field when WAHA returns an LID", () => {
+    assert.equal(
+      extractWahaChatIdFromCheckExists({
+        numberExists: true,
+        chatId: "12345678901234@lid",
+        pn: "201000000000@c.us",
+      }),
+      "12345678901234@lid",
+    );
+  });
+
+  test("accepts a canonical c.us chatId when WAHA returns one", () => {
+    assert.equal(
+      extractWahaChatIdFromCheckExists({
+        numberExists: true,
+        chatId: "201000000000@c.us",
+      }),
+      "201000000000@c.us",
+    );
+  });
+
+  test("keeps compatibility with older id response shapes", () => {
+    assert.equal(
+      extractWahaChatIdFromCheckExists({
+        numberExists: true,
+        id: { _serialized: "12345678901234@lid" },
+      }),
+      "12345678901234@lid",
+    );
+  });
+
+  test("does not return a JID when the contact does not exist or has no valid JID", () => {
+    assert.equal(extractWahaChatIdFromCheckExists({ numberExists: false, chatId: "123@lid" }), null);
+    assert.equal(extractWahaChatIdFromCheckExists({ numberExists: true, chatId: "123" }), null);
+    assert.equal(extractWahaChatIdFromCheckExists(null), null);
+  });
+});
 
 describe("constructNotificationMessage ABSENCE Tests", () => {
     test("primary stage: subject is not displayed", () => {
