@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.room.Room
 import androidx.room.withTransaction
@@ -478,23 +479,29 @@ class GroupDaysMappingAndSaveTest {
         assertTrue(groupRepo.replaceGroupDays("teacher_A", "grp_val", emptyList()).isFailure)
 
         // Legacy Arabic row on Supabase reads safely without firing write calls back to Supabase
-        val callsBefore = backend.insertGroupDaysCalls + backend.deleteGroupDaysCalls
-        backend.remoteGroups["grp_legacy_ar"] = Group("grp_legacy_ar", "teacher_A", "grade_prep_1", "قديمة", startTime = "14:00", endTime = "15:00")
-        backend.remoteGroupDays.add(GroupDay("teacher_A", "grp_legacy_ar", "السبت"))
-        assertTrue(groupRepo.refreshGroups("teacher_A").isSuccess)
-        assertEquals(callsBefore, backend.insertGroupDaysCalls + backend.deleteGroupDaysCalls)
-        assertEquals(listOf("السبت"), GroupDayMapper.toArabicDisplayList(listOf("السبت")))
-
-        // HomeViewModel matches today whether stored in canonical English or legacy Arabic
-        val todayCal = Calendar.getInstance().get(Calendar.DAY_OF_WEEK)
+        val todayCal = Calendar.getInstance(java.util.TimeZone.getTimeZone("Africa/Cairo")).get(Calendar.DAY_OF_WEEK)
         val todayEnglish = GroupDayMapper.canonicalEnglishForCalendarDay(todayCal)!!
         val todayArabic = GroupDayMapper.arabicForCalendarDay(todayCal)
+        val nonTodayArabic = GroupDayMapper.ARABIC_WEEKDAYS.first { it != todayArabic }
+
+        val callsBefore = backend.insertGroupDaysCalls + backend.deleteGroupDaysCalls
+        backend.remoteGroups["grp_legacy_ar"] = Group("grp_legacy_ar", "teacher_A", "grade_prep_1", "قديمة", active = true, startTime = "14:00", endTime = "15:00")
+        backend.remoteGroupDays.add(GroupDay("teacher_A", "grp_legacy_ar", nonTodayArabic))
+        assertTrue(groupRepo.refreshGroups("teacher_A").isSuccess)
+        assertEquals(callsBefore, backend.insertGroupDaysCalls + backend.deleteGroupDaysCalls)
+        assertEquals(listOf(nonTodayArabic), GroupDayMapper.toArabicDisplayList(listOf(nonTodayArabic)))
+
+        // HomeViewModel matches today whether stored in canonical English or legacy Arabic
         assertTrue(GroupDayMapper.matchesCalendarDay(todayEnglish, todayCal))
         assertTrue(GroupDayMapper.matchesCalendarDay(todayArabic, todayCal))
+        assertFalse(GroupDayMapper.matchesCalendarDay(nonTodayArabic, todayCal))
 
+        backend.remoteGroups["grp_legacy_today_ar"] = Group("grp_legacy_today_ar", "teacher_A", "grade_prep_1", "قديمة اليوم", active = true, startTime = "15:00", endTime = "16:00")
+        backend.remoteGroupDays.add(GroupDay("teacher_A", "grp_legacy_today_ar", todayArabic))
         backend.remoteGroups["grp_today_en"] = Group("grp_today_en", "teacher_A", "grade_prep_1", "مجموعة اليوم", active = true, startTime = "16:00", endTime = "17:00")
         backend.remoteGroupDays.add(GroupDay("teacher_A", "grp_today_en", todayEnglish))
-        groupRepo.refreshGroups("teacher_A")
+        assertTrue(groupRepo.refreshGroups("teacher_A").isSuccess)
+        assertEquals(callsBefore, backend.insertGroupDaysCalls + backend.deleteGroupDaysCalls)
 
         val homeVm = HomeViewModel(
             studentRepository = studentRepo,
@@ -507,7 +514,7 @@ class GroupDaysMappingAndSaveTest {
             teacherRepository = teacherRepo
         )
         advanceUntilIdle()
-        assertEquals(listOf("grp_today_en"), homeVm.uiState.value.todayGroups.map { it.id })
+        assertEquals(listOf("grp_legacy_today_ar", "grp_today_en"), homeVm.uiState.value.todayGroups.map { it.id })
     }
 
     @Test
@@ -529,7 +536,7 @@ class GroupDaysMappingAndSaveTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("group_name_field").performTextReplacement("مجموعة واجهة")
-        composeTestRule.onNodeWithTag("day_toggle_الأربعاء").performClick()
+        composeTestRule.onNodeWithTag("day_toggle_الأربعاء").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         assertEquals(listOf("السبت", "الأربعاء"), vm.uiState.value.formDays)
