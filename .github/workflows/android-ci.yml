@@ -54,6 +54,7 @@ jobs:
           echo "Add SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, and SUPABASE_EDGE_FUNCTION_URL as repository Actions secrets to enable the endpoint check and debug APK artifact." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Test Supabase Edge Functions
+        if: always()
         run: |
           node --test \
             supabase/functions/send-subscription-receipt/send-receipt.test.mjs \
