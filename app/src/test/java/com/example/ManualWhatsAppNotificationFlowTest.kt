@@ -204,7 +204,7 @@ class ManualWhatsAppNotificationFlowTest {
         assertEquals("ABSENCE", repo.manualRpcCalls[0].eventType)
         assertEquals("attendance-uuid-101", repo.manualRpcCalls[0].sourceId)
         assertEquals(listOf("ABSENCE"), repo.workerTriggers)
-        assertEquals(NotificationDeliveryStatus.SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
         assertEquals(1, summary?.workerClaimedCount)
         assertEquals(1, summary?.workerSuccessCount)
     }
@@ -306,7 +306,7 @@ class ManualWhatsAppNotificationFlowTest {
 
         assertEquals(1, repo.manualRpcCalls.size)
         assertTrue("Worker MUST NOT be triggered when already_sent=true", repo.workerTriggers.isEmpty())
-        assertEquals(NotificationDeliveryStatus.ALREADY_SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
         assertEquals(1, summary?.alreadyExistsCount)
     }
 
@@ -347,7 +347,7 @@ class ManualWhatsAppNotificationFlowTest {
 
         assertEquals(listOf("EXAM"), repo.workerTriggers)
         assertEquals(1, summary?.createdCount)
-        assertEquals(NotificationDeliveryStatus.SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
     }
 
     @Test
@@ -377,7 +377,7 @@ class ManualWhatsAppNotificationFlowTest {
     }
 
     @Test
-    fun `7_failure_for_one_student_does_not_block_remaining_students`() = runTest {
+    fun `7_atomic_batch_rolls_back_all_requests_when_any_selected_event_is_invalid`() = runTest {
         val repo = FakeManualNotificationRepository(
             rpcHandler = { call ->
                 if (call.sourceId == "att-fail") {
@@ -400,11 +400,13 @@ class ManualWhatsAppNotificationFlowTest {
         ) { summary = it }
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(3, repo.manualRpcCalls.size)
-        assertEquals(listOf("ABSENCE"), repo.workerTriggers)
-        assertEquals(2, summary?.createdCount)
-        assertEquals(1, summary?.failedCount)
-        assertEquals(NotificationDeliveryStatus.SENT, summary?.deliveryStatus)
+        // The production batch RPC is transactional: one invalid event rolls
+        // back the complete selection, and the worker is not started.
+        assertEquals(1, repo.manualRpcCalls.size)
+        assertTrue(repo.workerTriggers.isEmpty())
+        assertEquals(0, summary?.createdCount)
+        assertEquals(3, summary?.failedCount)
+        assertEquals(NotificationDeliveryStatus.FAILED, summary?.deliveryStatus)
     }
 
     @Test
@@ -441,8 +443,8 @@ class ManualWhatsAppNotificationFlowTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertNotNull(summary)
-        assertEquals(NotificationDeliveryStatus.NO_ELIGIBLE_EVENT, summary?.deliveryStatus)
-        assertEquals(NotificationDeliveryStatus.NO_ELIGIBLE_EVENT, vm.uiState.value.notificationStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, vm.uiState.value.notificationStatus)
         assertFalse(summary!!.message.contains("تم إرسال الرسالة بنجاح"))
         assertTrue(summary!!.message.contains("لم يعثر العامل على حدث مؤهل"))
 
@@ -511,6 +513,46 @@ class ManualWhatsAppNotificationFlowTest {
         assertEquals("Bearer user-jwt-abc", req.header("Authorization"))
         assertEquals("sb_publishable_xyz", req.header("apikey"))
         assertTrue(req.url.toString().endsWith("/functions/v1/studentmanager-notification-worker"))
+    }
+
+
+    @Test
+    fun `100_selected_notifications_are_never_reported_delivered_from_one_worker_success`() = runTest {
+        val repo = FakeManualNotificationRepository(
+            workerHandler = {
+                NotificationWorkerResult.Success(
+                    message = "عامل الإشعارات نجح في رسالة واحدة",
+                    claimedCount = 100,
+                    successCount = 1,
+                    failedCount = 0
+                )
+            }
+        )
+        val vm = buildViewModel(repo)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        val recipients = (1..100).map { index ->
+            NotificationRecipient(
+                studentId = "student-$index",
+                studentName = "طالب $index",
+                parentPhone = "010${index.toString().padStart(8, '0')}",
+                sourceId = "attendance-$index",
+                notificationType = NotificationEventType.ABSENCE
+            )
+        }
+
+        var summary: NotificationBatchSummary? = null
+        vm.sendBatchNotifications(recipients) { summary = it }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertNotNull(summary)
+        assertEquals(100, summary?.totalCount)
+        assertEquals(100, summary?.createdCount)
+        assertEquals(1, summary?.workerSuccessCount)
+        assertEquals(0, summary?.deviceDeliveredCount)
+        assertEquals(100, summary?.pendingDeliveryCount)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
+        assertFalse(summary!!.message.contains("تم تأكيد وصول كل الإشعارات"))
     }
 
     private fun buildTestSupabaseRepo(responseBody: String, statusCode: Int = 200): SupabaseNotificationEventRepository {
@@ -737,7 +779,7 @@ class ManualWhatsAppNotificationFlowTest {
         assertNotNull("Expected batch summary callback after real RPC decode", summary)
         assertEquals(1, wrapperRepo.workerCalledCount)
         assertEquals(1, summary?.createdCount)
-        assertEquals(NotificationDeliveryStatus.NO_ELIGIBLE_EVENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
 
         // Verify already_sent = true via real RPC decode NEVER calls worker
         val alreadySentRepo = buildTestSupabaseRepo(
@@ -782,6 +824,6 @@ class ManualWhatsAppNotificationFlowTest {
 
         assertNotNull(alreadySentSummary)
         assertEquals(0, alreadySentWrapper.workerCalledCount)
-        assertEquals(NotificationDeliveryStatus.ALREADY_SENT, alreadySentSummary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, alreadySentSummary?.deliveryStatus)
     }
 }
