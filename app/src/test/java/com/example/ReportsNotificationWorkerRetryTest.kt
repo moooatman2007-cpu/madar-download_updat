@@ -70,8 +70,28 @@ class ReportsNotificationWorkerRetryTest {
     private class TestNotificationEventRepository(
         var manualRequestResultBuilder: (String, String, String) -> Result<ManualNotificationRequestResult>,
         var workerResultBuilder: suspend () -> NotificationWorkerResult = { NotificationWorkerResult.Success("OK") },
-        var deliveryStatusResultBuilder: suspend (List<ManualNotificationSourceRef>) -> Result<ManualNotificationDeliveryStatusDto> = {
-            Result.failure(UnsupportedOperationException("Delivery status is not configured in this test"))
+        var deliveryStatusResultBuilder: suspend (List<ManualNotificationSourceRef>) -> Result<ManualNotificationDeliveryStatusDto> = { refs ->
+            Result.success(
+                ManualNotificationDeliveryStatusDto(
+                    totalCount = refs.size,
+                    deliveredCount = refs.size,
+                    pendingCount = 0,
+                    failedCount = 0,
+                    items = refs.map { ref ->
+                        ManualNotificationDeliveryItemDto(
+                            eventType = ref.eventType,
+                            sourceId = ref.sourceId,
+                            eventId = "ev_${ref.sourceId}",
+                            eventStatus = "SENT",
+                            providerStatus = "SENT",
+                            reconciliationStatus = "CONFIRMED_SENT",
+                            providerAck = 2,
+                            providerAckName = "DEVICE",
+                            deliveryState = "DELIVERED"
+                        )
+                    }
+                )
+            )
         }
     ) : NotificationEventRepository {
         val manualRequests = mutableListOf<Triple<String, String, String>>()
