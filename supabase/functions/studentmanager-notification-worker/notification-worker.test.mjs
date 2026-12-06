@@ -1,6 +1,34 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { constructNotificationMessage, extractWahaChatIdFromCheckExists, chooseWahaRecipientChatId } from "./notifications.ts";
+import {
+  constructNotificationMessage,
+  extractWahaChatIdFromCheckExists,
+  chooseWahaRecipientChatId
+} from "./notifications.ts";
+import { extractWahaChatIdFromMessageId } from "./index.ts";
+
+describe("WAHA provider message ID parsing for ack reconciliation", () => {
+  test("extracts an LID chat ID from a full outgoing message ID", () => {
+    assert.equal(
+      extractWahaChatIdFromMessageId("true_12345678901234@lid_3EB0ABCDEF"),
+      "12345678901234@lid",
+    );
+  });
+
+  test("extracts a c.us chat ID from a full outgoing message ID", () => {
+    assert.equal(
+      extractWahaChatIdFromMessageId("true_201012345678@c.us_3EB0ABCDEF_out"),
+      "201012345678@c.us",
+    );
+  });
+
+  test("rejects incoming, malformed, and non-chat IDs without guessing", () => {
+    assert.equal(extractWahaChatIdFromMessageId("false_201012345678@c.us_3EB0ABCDEF"), null);
+    assert.equal(extractWahaChatIdFromMessageId("true__3EB0ABCDEF"), null);
+    assert.equal(extractWahaChatIdFromMessageId("true_201012345678_3EB0ABCDEF"), null);
+    assert.equal(extractWahaChatIdFromMessageId(null), null);
+  });
+});
 
 describe("WAHA check-exists recipient JID parsing", () => {
   test("uses the documented chatId field when WAHA returns an LID", () => {
@@ -225,6 +253,10 @@ describe("Notification Worker Production-Grade Idempotency & Reconciliation (12 
       },
 
       async rpc(funcName, params) {
+        if (funcName === "claim_notification_ack_reconciliation_candidates_v1") {
+          return { data: [], error: null };
+        }
+
         if (funcName.startsWith("claim_")) {
           let eventType = "ABSENCE";
           if (funcName.includes("homework")) eventType = "HOMEWORK";
