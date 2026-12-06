@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import {
   constructNotificationMessage,
   extractWahaChatIdFromCheckExists,
-  chooseWahaRecipientChatId
+  chooseWahaRecipientChatId,
+  extractWahaChatIdFromMessageId
 } from "./notifications.ts";
-import { extractWahaChatIdFromMessageId } from "./index.ts";
 
 describe("WAHA provider message ID parsing for ack reconciliation", () => {
   test("extracts an LID chat ID from a full outgoing message ID", () => {
