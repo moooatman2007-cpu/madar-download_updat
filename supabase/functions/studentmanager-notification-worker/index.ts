@@ -1687,13 +1687,22 @@ export async function runWorkerCycle(
     scopedTeacherId
   );
 
-  // Automatic recovery is intentionally disabled. A failed send must be
-  // re-requested from Reports through the manual RPC; this prevents Cron from
-  // turning FAILED/PROCESSING rows into a new send without teacher action.
-  results.recovery = {
-    skipped: true,
-    reason: "Automatic recovery disabled; manual Reports retry is required",
-  };
+  // Retry only an explicit WAHA ACK ERROR for a manually authorized request.
+  // UNKNOWN/timeouts and SERVER-only sends are deliberately not retried because
+  // WhatsApp may already have accepted or delivered those messages.
+  const { data: autoRetryData, error: autoRetryError } = await supabase.rpc(
+    "requeue_confirmed_waha_ack_errors_v1",
+    {
+      p_teacher_id: scopedTeacherId || null,
+      p_limit: 50,
+    }
+  );
+  if (autoRetryError) {
+    console.error("[notification-worker] confirmed WAHA error retry failed:", autoRetryError.message);
+    results.autoRetry = { ok: false, error: autoRetryError.message, requeued_count: 0 };
+  } else {
+    results.autoRetry = autoRetryData || { ok: true, requeued_count: 0 };
+  }
 
   const MAX_ITEMS_PER_TYPE_PER_CYCLE = targetEventId ? 1 : 25;
 
