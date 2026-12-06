@@ -25,6 +25,24 @@ export function extractWahaChatIdFromCheckExists(checkData: any): string | null 
   return null;
 }
 
+/**
+ * Select a WAHA recipient JID without unsafe self-chat fallback.
+ * For the connected WhatsApp account, WEBJS requires an @lid JID.
+ * A canonical @c.us value is accepted only for non-self recipients.
+ */
+export function chooseWahaRecipientChatId(candidate: any, isOwnPhone = false): string | null {
+  let value = "";
+  if (typeof candidate === "string") {
+    value = candidate.trim();
+  } else if (candidate && typeof candidate === "object") {
+    const nested = candidate._serialized || candidate.id || candidate.chatId || candidate.lid;
+    if (typeof nested === "string") value = nested.trim();
+  }
+  if (value.endsWith("@lid")) return value;
+  if (!isOwnPhone && value.endsWith("@c.us")) return value;
+  return null;
+}
+
 export function constructNotificationMessage(
   eventType: "ABSENCE" | "HOMEWORK" | "RECITATION" | "EXAM" | "MONTHLY_REPORT",
   studentName: string,
