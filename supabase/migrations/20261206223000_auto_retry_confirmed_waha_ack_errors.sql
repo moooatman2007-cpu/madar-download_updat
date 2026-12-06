@@ -43,7 +43,7 @@ begin
           and e.manual_send_requested_at is not null
           and e.manual_send_requested_by is not null
           and e.manual_send_request_key is not null
-          and (p_teacher_id is null or e.teacher_id = p_teacher_id)
+          and ($2 is null or e.teacher_id = $2)
           and exists (
             select 1
             from public.notification_delivery_attempts a
