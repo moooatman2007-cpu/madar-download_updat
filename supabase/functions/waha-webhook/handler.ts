@@ -50,6 +50,15 @@ export interface WahaWebhookDeps {
     phoneE164: string,
     payload: Record<string, unknown>
   ) => Promise<{ error?: { message?: string } | null }>;
+  recordMessageAck: (payload: {
+    session_name: string;
+    provider_message_id: string;
+    ack: number;
+    ack_name: string;
+  }) => Promise<{
+    data?: { matched_attempts?: number; buffered?: boolean } | null;
+    error?: { message?: string } | null;
+  }>;
   fetchImpl?: (url: string, init?: RequestInit) => Promise<Response>;
   logInfo?: (...args: unknown[]) => void;
   logWarn?: (...args: unknown[]) => void;
@@ -445,12 +454,70 @@ export async function handleWahaWebhookRequest(
     }
 
     const event = body?.event;
-    if (event !== "message" && event !== "session.status") {
+    if (event !== "message" && event !== "message.ack" && event !== "session.status") {
       return jsonResponse({
         ok: true,
         ignored: true,
         reason: "Unsupported event type",
         event: event ?? null,
+      });
+    }
+
+    if (event === "message.ack") {
+      const sessionName = typeof body?.session === "string" ? body.session.trim() : "";
+      const payload = body?.payload;
+      if (!sessionName || !payload || typeof payload !== "object") {
+        return jsonResponse({ ok: false, error: "Invalid message.ack payload" }, 400);
+      }
+      if (payload.fromMe !== true) {
+        return jsonResponse({ ok: true, ignored: true, reason: "Incoming message acknowledgement" });
+      }
+      const providerMessageId = typeof payload.id === "string" ? payload.id.trim() : "";
+      const ack = Number(payload.ack);
+      if (!providerMessageId || !Number.isInteger(ack) || ack < -1 || ack > 4) {
+        return jsonResponse({ ok: false, error: "Invalid message acknowledgement identity or status" }, 400);
+      }
+      const ackNames: Record<number, string> = {
+        [-1]: "ERROR",
+        0: "PENDING",
+        1: "SERVER",
+        2: "DEVICE",
+        3: "READ",
+        4: "PLAYED",
+      };
+      const { data: session, error: sessionError } = await deps.findSessionByName(sessionName);
+      if (sessionError) {
+        logError("[waha-webhook] message.ack session lookup failed:", sessionError.message || "unknown");
+        return jsonResponse({ ok: false, error: "Session lookup failed" }, 503);
+      }
+      if (!session?.teacher_id) {
+        return jsonResponse({ ok: true, ignored: true, reason: "Unknown WhatsApp session" });
+      }
+      if (
+        sessionName.startsWith("teacher_") &&
+        sessionName !== `teacher_${session.teacher_id}`
+      ) {
+        return jsonResponse({ ok: true, ignored: true, reason: "Session ownership mismatch" });
+      }
+
+      const recorded = await deps.recordMessageAck({
+        session_name: sessionName,
+        provider_message_id: providerMessageId,
+        ack,
+        ack_name: ackNames[ack],
+      });
+      if (recorded?.error) {
+        logError("[waha-webhook] message.ack persistence failed:", recorded.error.message || "unknown");
+        return jsonResponse({ ok: false, error: "Failed to persist message acknowledgement" }, 503);
+      }
+      return jsonResponse({
+        ok: true,
+        processed: true,
+        event: "message.ack",
+        ack,
+        ack_name: ackNames[ack],
+        matched_attempts: recorded?.data?.matched_attempts ?? 0,
+        buffered: recorded?.data?.buffered ?? false,
       });
     }
 
