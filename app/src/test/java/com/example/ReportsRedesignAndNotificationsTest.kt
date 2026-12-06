@@ -64,6 +64,7 @@ class ReportsRedesignAndNotificationsTest {
         }
     ) : NotificationEventRepository {
         val rpcCalls = mutableListOf<Triple<String, String, String>>()
+        val batchCalls = mutableListOf<List<ManualNotificationBatchRequest>>()
         val workerTriggers = mutableListOf<String?>()
 
         override suspend fun createNotificationEvent(event: NotificationEvent): NotificationEventCreationResult =
@@ -77,6 +78,57 @@ class ReportsRedesignAndNotificationsTest {
             val call = Triple(eventType, sourceId, requestKey)
             rpcCalls += call
             return rpcHandler(call)
+        }
+
+        override suspend fun requestManualNotificationBatch(
+            items: List<ManualNotificationBatchRequest>
+        ): Result<ManualNotificationBatchRequestResult> {
+            batchCalls += items.toList()
+            if (items.isEmpty() || items.size > 500) {
+                return Result.failure(IllegalArgumentException("Invalid atomic batch size"))
+            }
+            val unique = items.distinctBy { it.eventType.uppercase() to it.sourceId }
+            if (unique.size != items.size) {
+                return Result.failure(IllegalArgumentException("Duplicate event in atomic batch"))
+            }
+
+            val stagedCalls = mutableListOf<Triple<String, String, String>>()
+            val stagedItems = mutableListOf<ManualNotificationBatchItemResult>()
+            var requested = 0
+            var idempotent = 0
+            var alreadySent = 0
+            for (item in unique) {
+                val call = Triple(item.eventType, item.sourceId, item.requestKey)
+                val result = rpcHandler(call).getOrElse { return Result.failure(it) }
+                when (result) {
+                    is ManualNotificationRequestResult.Requested -> {
+                        requested++
+                        stagedItems += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, false, false)
+                    }
+                    is ManualNotificationRequestResult.Idempotent -> {
+                        idempotent++
+                        stagedItems += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, false, true)
+                    }
+                    is ManualNotificationRequestResult.AlreadySent -> {
+                        alreadySent++
+                        stagedItems += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, true, false)
+                    }
+                    is ManualNotificationRequestResult.Failed -> return Result.failure(result.error)
+                }
+                stagedCalls += call
+            }
+            rpcCalls += stagedCalls
+            return Result.success(
+                ManualNotificationBatchRequestResult(
+                    inputCount = items.size,
+                    totalCount = stagedItems.size,
+                    requestedCount = requested,
+                    idempotentCount = idempotent,
+                    alreadySentCount = alreadySent,
+                    duplicateCount = items.size - stagedItems.size,
+                    items = stagedItems
+                )
+            )
         }
 
         override suspend fun triggerNotificationWorker(eventType: String?): NotificationWorkerResult {
@@ -305,7 +357,7 @@ class ReportsRedesignAndNotificationsTest {
     }
 
     @Test
-    fun `5_missing_phone_is_skipped_and_double_tap_lock_prevents_concurrent_send`() = runTest {
+    fun `5_missing_phone_stops_the_complete_batch_and_double_tap_lock_remains_safe`() = runTest {
         val grade = gradeRepo.getGrades().first().first()
         val withPhone = addStudentAssigned("طالب برقم", grade.id, "01077777771", true, null, teacher.id)
         val withoutPhone = addStudentAssigned("طالب بدون رقم", grade.id, "", false, null, teacher.id)
@@ -337,11 +389,14 @@ class ReportsRedesignAndNotificationsTest {
         gate.complete(Unit)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(1, workerCount.get())
-        assertEquals(1, notifRepo.rpcCalls.size)
-        assertEquals(1, summary?.skippedCount)
-        assertEquals(1, summary?.workerSuccessCount)
-        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
+        assertEquals(0, workerCount.get())
+        assertTrue("No partial notification batch may reach the database", notifRepo.rpcCalls.isEmpty())
+        assertTrue(notifRepo.batchCalls.isEmpty())
+        assertEquals(2, summary?.skippedCount)
+        assertEquals(0, summary?.createdCount)
+        assertEquals(0, summary?.workerSuccessCount)
+        assertEquals(NotificationDeliveryStatus.NO_PHONE, summary?.deliveryStatus)
+        assertTrue(summary!!.message.contains("لم يتم تسجيل أو إرسال أي إشعار"))
     }
 
     @Test
