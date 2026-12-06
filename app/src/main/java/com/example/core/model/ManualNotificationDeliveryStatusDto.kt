@@ -24,5 +24,6 @@ data class ManualNotificationDeliveryItemDto(
     @SerialName("provider_ack_name") val providerAckName: String? = null,
     @SerialName("delivered_at") val deliveredAt: String? = null,
     @SerialName("read_at") val readAt: String? = null,
-    @SerialName("delivery_state") val deliveryState: String = "UNKNOWN"
+    @SerialName("delivery_state") val deliveryState: String = "UNKNOWN",
+    @SerialName("manual_authorized") val manualAuthorized: Boolean? = null
 )
