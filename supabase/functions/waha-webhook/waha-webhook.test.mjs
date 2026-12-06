@@ -55,6 +55,10 @@ function createDeps(initialSession = null, overrides = {}) {
       updateContact: async () => ({ error: null }),
       insertContact: async () => ({ data: { id: "contact-1" }, error: null }),
       updateContactByTeacherAndPhone: async () => ({ error: null }),
+      recordMessageAck: async (_sessionName, _providerMessageId, ack, ackName) => ({
+        data: { ok: true, matched_attempts: 1, buffered: false, ack, ack_name: ackName },
+        error: null,
+      }),
       logInfo: (...args) => logs.push(args.join(" ")),
       logWarn: (...args) => logs.push(args.join(" ")),
       logError: (...args) => logs.push(args.join(" ")),
@@ -197,6 +201,59 @@ describe("waha-webhook Handler Audit Tests (DB CHECK Constraints, States & Redac
       assert.equal(json.db_status_preserved, true);
       assert.equal(upserts.length, 0);
     }
+  });
+
+  test("6. Persists outgoing message.ack using the exact provider message ID", async () => {
+    const calls = [];
+    const { deps } = createDeps({
+      teacher_id: teacherAId,
+      session_name: `teacher_${teacherAId}`,
+      status: "CONNECTED",
+    }, {
+      recordMessageAck: async (...args) => {
+        calls.push(args);
+        return { data: { ok: true, matched_attempts: 1, buffered: false }, error: null };
+      },
+    });
+    const res = await handleWahaWebhookRequest(makeWebhookReq({
+      event: "message.ack",
+      session: `teacher_${teacherAId}`,
+      payload: {
+        id: "true_123@c.us_ABCDEF",
+        fromMe: true,
+        ack: 2,
+        ackName: "DEVICE",
+      },
+    }), deps);
+    const json = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(json.processed, true);
+    assert.equal(json.matched_attempts, 1);
+    assert.deepEqual(calls, [[`teacher_${teacherAId}`, "true_123@c.us_ABCDEF", 2, "DEVICE"]]);
+  });
+
+  test("7. Ignores incoming message acknowledgements and rejects cross-teacher sessions", async () => {
+    let calls = 0;
+    const { deps } = createDeps({
+      teacher_id: teacherBId,
+      session_name: `teacher_${teacherBId}`,
+      status: "CONNECTED",
+    }, {
+      recordMessageAck: async () => { calls++; return { data: { ok: true }, error: null }; },
+    });
+    const incoming = await handleWahaWebhookRequest(makeWebhookReq({
+      event: "message.ack",
+      session: `teacher_${teacherBId}`,
+      payload: { id: "msg-in", fromMe: false, ack: 2 },
+    }), deps);
+    assert.equal((await incoming.json()).ignored, true);
+    const cross = await handleWahaWebhookRequest(makeWebhookReq({
+      event: "message.ack",
+      session: `teacher_${teacherAId}`,
+      payload: { id: "msg-cross", fromMe: true, ack: 2 },
+    }), deps);
+    assert.equal((await cross.json()).ignored, true);
+    assert.equal(calls, 0);
   });
 
   test("6. Rejects cross-teacher session ownership mismatch in webhook payload", async () => {
