@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.util.Log
 import com.example.core.model.ApproveRecitationResultDto
 import com.example.core.model.ManualNotificationResultDto
+import com.example.core.model.ManualNotificationDeliveryStatusDto
 import com.example.core.model.NotificationEvent
 import com.example.core.model.PendingRecitationNotificationDto
 import com.example.data.SupabaseClientProvider
@@ -387,6 +388,48 @@ class SupabaseNotificationEventRepository(
         }
     }
 
+
+    override suspend fun getManualNotificationDeliveryStatus(
+        items: List<ManualNotificationSourceRef>
+    ): Result<ManualNotificationDeliveryStatusDto> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+
+        val uniqueItems = items
+            .filter { it.eventType.trim().isNotBlank() && it.sourceId.trim().isNotBlank() }
+            .distinctBy { "${it.eventType.trim().uppercase()}:${it.sourceId.trim()}" }
+        if (uniqueItems.isEmpty()) {
+            return@withContext Result.success(ManualNotificationDeliveryStatusDto())
+        }
+        if (uniqueItems.size > 500) {
+            return@withContext Result.failure(IllegalArgumentException("لا يمكن التحقق من أكثر من 500 إشعار في الدفعة الواحدة."))
+        }
+
+        try {
+            val params = buildJsonObject {
+                put("p_items", JsonArray(uniqueItems.map { item ->
+                    buildJsonObject {
+                        put("event_type", item.eventType.trim().uppercase())
+                        put("source_id", item.sourceId.trim())
+                    }
+                }))
+            }
+            val response = client.postgrest.rpc(
+                "get_manual_whatsapp_delivery_status",
+                parameters = params
+            ).decodeSingle<ManualNotificationDeliveryStatusDto>()
+
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء التحقق من وصول إشعارات واتساب."))
+            }
+            Result.success(response)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseNotifRepo", "getManualNotificationDeliveryStatus failed: ${e.message}", e)
+            Result.failure(Exception("تعذر التحقق من وصول إشعارات واتساب: ${e.message ?: "خطأ غير معروف"}", e))
+        }
+    }
 
     override suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
