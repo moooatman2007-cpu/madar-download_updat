@@ -65,11 +65,14 @@ jobs:
             supabase/functions/waha-webhook/waha-webhook.test.mjs
 
       - name: Set up Deno
+        id: setup-deno
+        if: always()
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: Type-check deployed Edge Function entrypoints
+        if: always() && steps.setup-deno.outcome == 'success'
         run: |
           deno check \
             supabase/functions/send-subscription-receipt/index.ts \
