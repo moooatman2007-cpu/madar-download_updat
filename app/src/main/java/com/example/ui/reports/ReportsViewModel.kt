@@ -594,24 +594,49 @@ class ReportsViewModel(
         viewModelScope.launch {
             _isSendingNotification.value = true
             try {
-                val validRecipients = recipients.filter {
-                    !it.parentPhone.isNullOrBlank() && it.sourceId.isNotBlank() && it.studentId.isNotBlank()
+                val invalidRecipients = recipients.filter {
+                    it.parentPhone.isNullOrBlank() || it.sourceId.isBlank() || it.studentId.isBlank()
                 }
-                val uniqueRecipients = validRecipients.distinctBy { it.notificationType.name to it.sourceId }
-                val skipped = recipients.size - uniqueRecipients.size
-                if (uniqueRecipients.isEmpty()) {
-                    val msg = "لم يتم إرسال أي إشعار: لا توجد أرقام هواتف ومعرفات صالحة."
+                val duplicateCount = recipients.size -
+                    recipients.distinctBy { it.notificationType.name to it.sourceId }.size
+                val overLimit = recipients.size > 500
+
+                // Fail closed: never send a partial selection. If 1 of 100 has a
+                // missing phone/ID, duplicate source, or the batch exceeds the DB
+                // limit, register and send zero messages until the teacher fixes it.
+                if (invalidRecipients.isNotEmpty() || duplicateCount > 0 || overLimit) {
+                    val missingPhones = recipients.count { it.parentPhone.isNullOrBlank() }
+                    val missingIds = recipients.count { it.sourceId.isBlank() || it.studentId.isBlank() }
+                    val msg = buildString {
+                        append("لم يتم تسجيل أو إرسال أي إشعار. تم إيقاف الدفعة بالكامل قبل الإرسال.")
+                        if (missingPhones > 0) append(" أرقام هواتف ناقصة: $missingPhones.")
+                        if (missingIds > 0) append(" سجلات بمعرّفات ناقصة: $missingIds.")
+                        if (duplicateCount > 0) append(" سجلات مكررة: $duplicateCount.")
+                        if (overLimit) append(" الحد الأقصى للدفعة الواحدة 500 إشعار.")
+                    }
+                    val status = if (missingPhones > 0) {
+                        NotificationDeliveryStatus.NO_PHONE
+                    } else {
+                        NotificationDeliveryStatus.FAILED
+                    }
                     val summary = NotificationBatchSummary(
-                        totalCount = recipients.size, createdCount = 0, alreadyExistsCount = 0,
-                        failedCount = 0, skippedCount = skipped, message = msg,
-                        deliveryStatus = NotificationDeliveryStatus.NO_PHONE
+                        totalCount = recipients.size,
+                        createdCount = 0,
+                        alreadyExistsCount = 0,
+                        failedCount = 0,
+                        skippedCount = recipients.size,
+                        message = msg,
+                        deliveryStatus = status
                     )
                     _lastBatchSummary.value = summary
-                    _notificationStatus.value = summary.deliveryStatus
+                    _notificationStatus.value = status
                     _notificationMessage.value = msg
                     onComplete(summary)
                     return@launch
                 }
+
+                val uniqueRecipients = recipients
+                val skipped = 0
 
                 val currentTeacherId = _teacherId.value.takeIf { it.isNotBlank() }
                     ?: teacherRepository.fetchCurrentTeacher()?.id?.takeIf { it.isNotBlank() }
