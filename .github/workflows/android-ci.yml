@@ -61,7 +61,8 @@ jobs:
             supabase/functions/waha-session/waha-session.test.mjs \
             supabase/functions/subscription-review/subscription-review.test.mjs \
             supabase/functions/subscription-payment-notify/subscription-payment-notify.test.mjs \
-            supabase/functions/studentmanager-notification-worker/notification-worker.test.mjs
+            supabase/functions/studentmanager-notification-worker/notification-worker.test.mjs \
+            supabase/functions/waha-webhook/waha-webhook.test.mjs
 
       - name: Set up Deno
         uses: denoland/setup-deno@v2
@@ -73,6 +74,8 @@ jobs:
           deno check \
             supabase/functions/send-subscription-receipt/index.ts \
             supabase/functions/waha-session/index.ts \
+            supabase/functions/waha-webhook/index.ts \
+            supabase/functions/studentmanager-notification-worker/index.ts \
             supabase/functions/subscription-review/index.ts \
             supabase/functions/subscription-payment-notify/index.ts
 
