@@ -35,6 +35,7 @@ fun ReportsDashboardSection(
     lastBatchSummary: NotificationBatchSummary?,
     onPickDateClick: () -> Unit,
     onDismissBatchSummary: () -> Unit,
+    onRefreshBatchStatus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val formattedDate = remember(summary.date) {
@@ -198,7 +199,8 @@ fun ReportsDashboardSection(
         lastBatchSummary?.let { batch ->
             BatchDeliveryStatusBanner(
                 summary = batch,
-                onDismiss = onDismissBatchSummary
+                onDismiss = onDismissBatchSummary,
+                onRefresh = onRefreshBatchStatus
             )
         }
     }
@@ -375,7 +377,8 @@ private fun DashboardStatMiniCard(
 @Composable
 private fun BatchDeliveryStatusBanner(
     summary: NotificationBatchSummary,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit
 ) {
     val isSuccess = summary.deliveryStatus == NotificationDeliveryStatus.SENT
     val accent = when (summary.deliveryStatus) {
@@ -423,6 +426,16 @@ private fun BatchDeliveryStatusBanner(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
+                if (summary.deliveryStatus != NotificationDeliveryStatus.SENT &&
+                    (summary.pendingDeliveryCount > 0 || summary.serverSentCount > 0)
+                ) {
+                    IconButton(
+                        onClick = onRefresh,
+                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = "تحديث حالة وصول الإشعارات", tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
@@ -431,14 +444,23 @@ private fun BatchDeliveryStatusBanner(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text("مسجل: ${summary.createdCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("نجح: ${summary.workerSuccessCount}", style = MaterialTheme.typography.labelSmall, color = EmeraldGreen)
-                Text("فشل: ${summary.failedCount + summary.workerFailedCount}", style = MaterialTheme.typography.labelSmall, color = DangerRed)
-                Text("متخطى: ${summary.skippedCount}", style = MaterialTheme.typography.labelSmall, color = WarmAmber)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("مسجل: ${summary.createdCount + summary.alreadyExistsCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("وصل للجهاز: ${summary.deviceDeliveredCount}", style = MaterialTheme.typography.labelSmall, color = EmeraldGreen)
+                    Text("أرسل للخادم: ${summary.serverSentCount}", style = MaterialTheme.typography.labelSmall, color = PrimaryIndigo)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("قيد التأكيد: ${summary.pendingDeliveryCount}", style = MaterialTheme.typography.labelSmall, color = WarmAmber)
+                    Text("فشل/مفقود: ${summary.failedCount + summary.missingDeliveryCount}", style = MaterialTheme.typography.labelSmall, color = DangerRed)
+                    Text("متخطى: ${summary.skippedCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
     }
