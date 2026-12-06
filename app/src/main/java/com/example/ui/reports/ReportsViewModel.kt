@@ -388,6 +388,29 @@ class ReportsViewModel(
         }
     }
 
+    private suspend fun pollNotificationDeviceDelivery(
+        items: List<ManualNotificationDeliveryStatusQueryItem>,
+        maxChecks: Int = 7
+    ): ManualNotificationDeliveryStatus? {
+        var latest: ManualNotificationDeliveryStatus? = null
+        repeat(maxChecks) { index ->
+            val result = notificationEventRepository.getManualNotificationDeliveryStatus(items)
+            if (result.isSuccess) {
+                latest = result.getOrThrow()
+                val status = latest!!
+                val terminalCount = status.deliveredCount + status.failedCount + status.missingCount
+                if (status.allDeviceDelivered || (status.pendingCount == 0 && status.serverSentCount == 0 && terminalCount >= status.totalCount)) {
+                    return status
+                }
+            } else {
+                val error = result.exceptionOrNull()
+                if (error is UnsupportedOperationException) return latest
+            }
+            if (index < maxChecks - 1) delay(5_000)
+        }
+        return latest
+    }
+
     fun sendMonthlyReportNotification(
         student: Student,
         report: MonthlyReport,
@@ -415,71 +438,73 @@ class ReportsViewModel(
                 val teacherId = _teacherId.value.takeIf { it.isNotBlank() }
                     ?: teacherRepository.fetchCurrentTeacher()?.id?.takeIf { it.isNotBlank() }
                     ?: "teacher"
-                val requestKey = "manual:$teacherId:${NotificationEventType.MONTHLY_REPORT.name}:${report.reportId}"
-
-                val manualResult = notificationEventRepository.requestManualNotification(
+                val request = ManualNotificationBatchRequest(
                     eventType = NotificationEventType.MONTHLY_REPORT.name,
                     sourceId = report.reportId,
-                    requestKey = requestKey
-                ).getOrElse { err ->
-                    val msg = err.message ?: "فشل تسجيل طلب إشعار التقرير الشهري"
+                    requestKey = "manual:$teacherId:MONTHLY_REPORT:${report.reportId}"
+                )
+                val batch = notificationEventRepository.requestManualNotificationBatch(listOf(request))
+                    .getOrElse { err ->
+                        val msg = "فشل تسجيل طلب إشعار التقرير الشهري: ${err.message ?: "خطأ غير معروف"}"
+                        _notificationStatus.value = NotificationDeliveryStatus.FAILED
+                        _notificationMessage.value = msg
+                        onComplete(false, msg)
+                        return@launch
+                    }
+
+                if (batch.totalCount != 1 || batch.items.size != 1) {
+                    val msg = "رد قاعدة البيانات غير مكتمل: لم يتم تسجيل إشعار التقرير مرة واحدة بالضبط."
                     _notificationStatus.value = NotificationDeliveryStatus.FAILED
-                    _notificationMessage.value = "فشل الإرسال: $msg"
+                    _notificationMessage.value = msg
                     onComplete(false, msg)
                     return@launch
                 }
 
-                when (manualResult) {
-                    is ManualNotificationRequestResult.Failed -> {
-                        _notificationStatus.value = NotificationDeliveryStatus.FAILED
-                        _notificationMessage.value = "فشل الإرسال: ${manualResult.message}"
-                        onComplete(false, manualResult.message)
+                val item = batch.items.single()
+                _notificationStatus.value = NotificationDeliveryStatus.SENDING
+                var workerError: String? = null
+                if (!item.alreadySent) {
+                    when (val result = notificationEventRepository.triggerNotificationWorker(NotificationEventType.MONTHLY_REPORT.name)) {
+                        is NotificationWorkerResult.Error -> workerError = result.message
+                        is NotificationWorkerResult.NoEligibleEvents -> workerError = result.message
+                        is NotificationWorkerResult.Skipped -> workerError = result.reason
+                        is NotificationWorkerResult.Success -> Unit
                     }
-                    is ManualNotificationRequestResult.AlreadySent -> {
+                }
+
+                val delivery = pollNotificationDeviceDelivery(
+                    listOf(ManualNotificationDeliveryStatusQueryItem(item.eventType, item.eventId))
+                )
+                when {
+                    delivery?.allDeviceDelivered == true && delivery.totalCount == 1 -> {
                         _alreadySentSourceIds.update { it + report.reportId }
-                        val msg = "تم إرسال إشعار التقرير الشهري مسبقاً دون إعادة إرسال ✓"
-                        _notificationStatus.value = NotificationDeliveryStatus.ALREADY_SENT
+                        val msg = "تم تأكيد وصول إشعار التقرير الشهري إلى جهاز ولي الأمر ✅"
+                        _notificationStatus.value = NotificationDeliveryStatus.SENT
                         _notificationMessage.value = msg
                         onComplete(true, msg)
                     }
-                    is ManualNotificationRequestResult.Requested,
-                    is ManualNotificationRequestResult.Idempotent -> {
-                        _notificationStatus.value = NotificationDeliveryStatus.SENDING
-                        when (val workerResult = notificationEventRepository.triggerNotificationWorker(NotificationEventType.MONTHLY_REPORT.name)) {
-                            is NotificationWorkerResult.Success -> {
-                                if (workerResult.failedCount == 0 && workerResult.successCount > 0) {
-                                    _alreadySentSourceIds.update { it + report.reportId }
-                                }
-                                val msg = "تم إرسال رسالة التقرير الشهري بنجاح ✅"
-                                _notificationStatus.value = NotificationDeliveryStatus.SENT
-                                _notificationMessage.value = msg
-                                onComplete(true, msg)
-                            }
-                            is NotificationWorkerResult.NoEligibleEvents -> {
-                                val msg = "تم تسجيل طلب الإرسال، لكن لم يعثر العامل على حدث مؤهل للمعالجة"
-                                _notificationStatus.value = NotificationDeliveryStatus.NO_ELIGIBLE_EVENT
-                                _notificationMessage.value = msg
-                                onComplete(false, msg)
-                            }
-                            is NotificationWorkerResult.Error -> {
-                                val msg = "تم تسجيل طلب الإرسال، لكن فشل الإرسال: ${workerResult.message}"
-                                _notificationStatus.value = NotificationDeliveryStatus.FAILED
-                                _notificationMessage.value = msg
-                                onComplete(false, msg)
-                            }
-                            is NotificationWorkerResult.Skipped -> {
-                                val msg = "تم تسجيل طلب الإرسال (${workerResult.reason})"
-                                _notificationStatus.value = NotificationDeliveryStatus.QUEUED
-                                _notificationMessage.value = msg
-                                onComplete(true, msg)
-                            }
+                    delivery != null && (delivery.failedCount > 0 || delivery.missingCount > 0) -> {
+                        val msg = "لم يكتمل وصول إشعار التقرير الشهري. وصل إلى الجهاز: ${delivery.deliveredCount}/1، فشل: ${delivery.failedCount}، غير موجود: ${delivery.missingCount}."
+                        _notificationStatus.value = NotificationDeliveryStatus.FAILED
+                        _notificationMessage.value = msg
+                        onComplete(false, msg)
+                    }
+                    else -> {
+                        val sentToServer = delivery?.serverSentCount ?: 0
+                        val msg = buildString {
+                            append("تم تسجيل إشعار التقرير الشهري، لكن لم يصل تأكيد وصوله لجهاز ولي الأمر بعد.")
+                            if (sentToServer > 0) append(" واتساب أكد استلامه من الخادم فقط.")
+                            workerError?.takeIf { it.isNotBlank() }?.let { append(" تفاصيل المعالج: $it") }
                         }
+                        _notificationStatus.value = NotificationDeliveryStatus.QUEUED
+                        _notificationMessage.value = msg
+                        onComplete(false, msg)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = "فشل الإرسال: ${e.message ?: "خطأ غير معروف"}"
+                val msg = "فشل فحص تسليم إشعار التقرير الشهري: ${e.message ?: "خطأ غير معروف"}"
                 _notificationStatus.value = NotificationDeliveryStatus.FAILED
                 _notificationMessage.value = msg
                 onComplete(false, msg)
@@ -567,163 +592,159 @@ class ReportsViewModel(
         viewModelScope.launch {
             _isSendingNotification.value = true
             try {
-                var requested = 0
-                var idempotentCount = 0
-                var alreadySent = 0
-                var failed = 0
-                var skipped = 0
-                val failureReasons = mutableListOf<String>()
-                val workerEventTypes = linkedSetOf<NotificationEventType>()
-                val dispatchedIdsByType = mutableMapOf<NotificationEventType, MutableList<String>>()
-                val confirmedAlreadySentIds = mutableSetOf<String>()
-
-                val currentTeacherId = _teacherId.value.takeIf { it.isNotBlank() }
-                    ?: teacherRepository.fetchCurrentTeacher()?.id?.takeIf { it.isNotBlank() }
-                    ?: "teacher"
-
-                for (r in recipients) {
-                    if (r.parentPhone.isNullOrBlank() || r.sourceId.isBlank() || r.studentId.isBlank()) {
-                        skipped++
-                        continue
-                    }
-                    val requestKey = "manual:$currentTeacherId:${r.notificationType.name}:${r.sourceId}"
-                    try {
-                        notificationEventRepository.requestManualNotification(
-                            eventType = r.notificationType.name,
-                            sourceId = r.sourceId,
-                            requestKey = requestKey
-                        ).fold(
-                            onSuccess = { manualResult ->
-                                when (manualResult) {
-                                    is ManualNotificationRequestResult.Requested -> {
-                                        requested++
-                                        workerEventTypes.add(r.notificationType)
-                                        dispatchedIdsByType.getOrPut(r.notificationType) { mutableListOf() }.add(r.sourceId)
-                                    }
-                                    is ManualNotificationRequestResult.Idempotent -> {
-                                        idempotentCount++
-                                        workerEventTypes.add(r.notificationType)
-                                        dispatchedIdsByType.getOrPut(r.notificationType) { mutableListOf() }.add(r.sourceId)
-                                    }
-                                    is ManualNotificationRequestResult.AlreadySent -> {
-                                        alreadySent++
-                                        confirmedAlreadySentIds.add(r.sourceId)
-                                    }
-                                    is ManualNotificationRequestResult.Failed -> {
-                                        failed++
-                                        if (manualResult.message.isNotBlank()) failureReasons.add(manualResult.message)
-                                    }
-                                }
-                            },
-                            onFailure = { err ->
-                                failed++
-                                err.message?.takeIf { it.isNotBlank() }?.let { failureReasons.add(it) }
-                            }
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        failed++
-                        e.message?.takeIf { it.isNotBlank() }?.let { failureReasons.add(it) }
-                    }
+                val validRecipients = recipients.filter {
+                    !it.parentPhone.isNullOrBlank() && it.sourceId.isNotBlank() && it.studentId.isNotBlank()
                 }
-
-                if (confirmedAlreadySentIds.isNotEmpty()) {
-                    _alreadySentSourceIds.update { it + confirmedAlreadySentIds }
-                }
-
-                val existingOrAlreadySent = alreadySent + idempotentCount
-                if (workerEventTypes.isEmpty()) {
-                    val status = when {
-                        alreadySent > 0 && failed == 0 -> NotificationDeliveryStatus.ALREADY_SENT
-                        failed > 0 -> NotificationDeliveryStatus.FAILED
-                        else -> NotificationDeliveryStatus.IDLE
-                    }
-                    val msg = buildString {
-                        if (alreadySent > 0) append("تم إرسال الإشعار مسبقاً ($alreadySent) دون إعادة إرسال. ")
-                        if (skipped > 0) append("($skipped تم تخطيه لعدم وجود هاتف أو معرف صالح). ")
-                        if (failed > 0) {
-                            append("فشل الإرسال لـ $failed طالب")
-                            if (failureReasons.isNotEmpty()) append(": ${failureReasons.distinct().joinToString("؛ ")}")
-                            append(".")
-                        }
-                    }.trim().ifBlank { "لم يتم العثور على طلبات إرسال صالحة." }
-
+                val uniqueRecipients = validRecipients.distinctBy { it.notificationType.name to it.sourceId }
+                val skipped = recipients.size - uniqueRecipients.size
+                if (uniqueRecipients.isEmpty()) {
+                    val msg = "لم يتم إرسال أي إشعار: لا توجد أرقام هواتف ومعرفات صالحة."
                     val summary = NotificationBatchSummary(
-                        totalCount = recipients.size, createdCount = requested, alreadyExistsCount = existingOrAlreadySent,
-                        failedCount = failed, skippedCount = skipped, message = msg, deliveryStatus = status
+                        totalCount = recipients.size, createdCount = 0, alreadyExistsCount = 0,
+                        failedCount = 0, skippedCount = skipped, message = msg,
+                        deliveryStatus = NotificationDeliveryStatus.NO_PHONE
                     )
                     _lastBatchSummary.value = summary
-                    _notificationStatus.value = status
+                    _notificationStatus.value = summary.deliveryStatus
                     _notificationMessage.value = msg
                     onComplete(summary)
                     return@launch
                 }
 
+                val currentTeacherId = _teacherId.value.takeIf { it.isNotBlank() }
+                    ?: teacherRepository.fetchCurrentTeacher()?.id?.takeIf { it.isNotBlank() }
+                    ?: "teacher"
+                val requestItems = uniqueRecipients.map { recipient ->
+                    ManualNotificationBatchRequest(
+                        eventType = recipient.notificationType.name,
+                        sourceId = recipient.sourceId,
+                        requestKey = "manual:$currentTeacherId:${recipient.notificationType.name}:${recipient.sourceId}"
+                    )
+                }
+
                 _notificationStatus.value = NotificationDeliveryStatus.SENDING
+                // Production uses one atomic RPC: either the whole selected eligible
+                // batch is registered or the transaction rolls back completely.
+                val batchResult = notificationEventRepository.requestManualNotificationBatch(requestItems)
+                val batch = batchResult.getOrElse { err ->
+                    val msg = "فشل تسجيل الدفعة بالكامل؛ لم نعتبر أي رسالة ناجحة: ${err.message ?: "خطأ غير معروف"}"
+                    val summary = NotificationBatchSummary(
+                        totalCount = recipients.size, createdCount = 0, alreadyExistsCount = 0,
+                        failedCount = uniqueRecipients.size, skippedCount = skipped, message = msg,
+                        deliveryStatus = NotificationDeliveryStatus.FAILED
+                    )
+                    _lastBatchSummary.value = summary
+                    _notificationStatus.value = summary.deliveryStatus
+                    _notificationMessage.value = msg
+                    onComplete(summary)
+                    return@launch
+                }
 
-                var totalWorkerClaimed = 0
-                var totalWorkerSuccess = 0
-                var totalWorkerFailed = 0
-                var noEligibleEventsTypes = 0
-                var skippedWorkerTypes = 0
+                if (batch.totalCount != uniqueRecipients.size ||
+                    batch.items.size != uniqueRecipients.size ||
+                    batch.items.map { it.eventType to it.sourceId }.toSet() != requestItems.map { it.eventType to it.sourceId }.toSet()
+                ) {
+                    val msg = "توقف الإرسال الآمن: عدد أو معرفات الأحداث التي سجلتها قاعدة البيانات لا تطابق الدفعة المحددة."
+                    val summary = NotificationBatchSummary(
+                        totalCount = recipients.size, createdCount = batch.requestedCount,
+                        alreadyExistsCount = batch.idempotentCount + batch.alreadySentCount,
+                        failedCount = uniqueRecipients.size, skippedCount = skipped, message = msg,
+                        deliveryStatus = NotificationDeliveryStatus.FAILED
+                    )
+                    _lastBatchSummary.value = summary
+                    _notificationStatus.value = summary.deliveryStatus
+                    _notificationMessage.value = msg
+                    onComplete(summary)
+                    return@launch
+                }
+
+                var workerClaimed = 0
+                var workerSuccess = 0
+                var workerFailed = 0
                 val workerErrors = mutableListOf<String>()
-                val workerConfirmedIds = mutableSetOf<String>()
+                val eventTypesToKick = batch.items
+                    .filterNot { it.alreadySent }
+                    .map { it.eventType }
+                    .distinct()
 
-                for (eventType in workerEventTypes) {
-                    when (val workerResult = notificationEventRepository.triggerNotificationWorker(eventType.name)) {
+                for (eventType in eventTypesToKick) {
+                    when (val workerResult = notificationEventRepository.triggerNotificationWorker(eventType)) {
                         is NotificationWorkerResult.Success -> {
-                            totalWorkerClaimed += workerResult.claimedCount
-                            totalWorkerSuccess += workerResult.successCount
-                            totalWorkerFailed += workerResult.failedCount
-                            if (workerResult.failedCount == 0 && workerResult.successCount > 0) {
-                                workerConfirmedIds.addAll(dispatchedIdsByType[eventType].orEmpty())
-                            }
+                            workerClaimed += workerResult.claimedCount
+                            workerSuccess += workerResult.successCount
+                            workerFailed += workerResult.failedCount
                         }
-                        is NotificationWorkerResult.NoEligibleEvents -> noEligibleEventsTypes++
-                        is NotificationWorkerResult.Error -> workerErrors.add(workerResult.message)
-                        is NotificationWorkerResult.Skipped -> skippedWorkerTypes++
+                        is NotificationWorkerResult.Error -> workerErrors += workerResult.message
+                        is NotificationWorkerResult.NoEligibleEvents -> workerErrors += workerResult.message
+                        is NotificationWorkerResult.Skipped -> workerErrors += workerResult.reason
                     }
                 }
 
-                if (workerConfirmedIds.isNotEmpty()) {
-                    _alreadySentSourceIds.update { it + workerConfirmedIds }
+                // Worker counters are not delivery receipts. Confirm each exact event ID.
+                val deliveryItems = batch.items.map {
+                    ManualNotificationDeliveryStatusQueryItem(it.eventType, it.eventId)
+                }
+                val delivery = pollNotificationDeviceDelivery(deliveryItems)
+                val deliveredCount = delivery?.deliveredCount ?: 0
+                val readCount = delivery?.readCount ?: 0
+                val serverSentCount = delivery?.serverSentCount ?: 0
+                val deliveryFailedCount = (delivery?.failedCount ?: 0) + (delivery?.missingCount ?: 0)
+                val pendingCount = delivery?.pendingCount
+                    ?: (batch.totalCount - deliveredCount - deliveryFailedCount - serverSentCount)
+
+                val deliveredEventIds = delivery?.items
+                    ?.filter { it.status == "DEVICE_DELIVERED" || it.status == "READ" }
+                    ?.map { it.eventId }
+                    ?.toSet()
+                    .orEmpty()
+                if (deliveredEventIds.isNotEmpty()) {
+                    val deliveredSources = batch.items
+                        .filter { it.eventId in deliveredEventIds }
+                        .map { it.sourceId }
+                        .toSet()
+                    _alreadySentSourceIds.update { it + deliveredSources }
                 }
 
-                val finalStatus: NotificationDeliveryStatus
-                val finalMessage: String
-                when {
-                    workerErrors.isNotEmpty() -> {
-                        finalStatus = NotificationDeliveryStatus.FAILED
-                        finalMessage = "تم تسجيل طلب الإرسال (${requested + idempotentCount})، لكن فشل الإرسال: ${workerErrors.distinct().joinToString("؛ ")}"
+                val allConfirmed = delivery?.allDeviceDelivered == true &&
+                    delivery.totalCount == batch.totalCount &&
+                    skipped == 0
+                val finalStatus = when {
+                    allConfirmed -> NotificationDeliveryStatus.SENT
+                    deliveryFailedCount > 0 -> NotificationDeliveryStatus.FAILED
+                    skipped > 0 && deliveredCount == batch.totalCount -> NotificationDeliveryStatus.FAILED
+                    else -> NotificationDeliveryStatus.QUEUED
+                }
+                val finalMessage = when {
+                    allConfirmed -> "تم تأكيد وصول كل الإشعارات إلى أجهزة أولياء الأمور: $deliveredCount من $deliveredCount ✅"
+                    delivery == null -> buildString {
+                        append("تم تسجيل الدفعة ذريًا: ${batch.totalCount} من ${batch.inputCount} إشعار. لم يصل بعد تأكيد الجهاز لكل رسالة، لذلك لم نعرض نجاحًا.")
+                        workerErrors.distinct().takeIf { it.isNotEmpty() }?.let { append(" المعالج: ${it.joinToString("؛ ")}") }
                     }
-                    totalWorkerSuccess > 0 -> {
-                        finalStatus = NotificationDeliveryStatus.SENT
-                        finalMessage = buildString {
-                            append("تم إرسال الرسالة بنجاح ($totalWorkerSuccess) ✅")
-                            if (alreadySent > 0) append(" ($alreadySent مرسل مسبقاً)")
-                            if (skipped > 0) append(" ($skipped متخطى)")
-                            if (failed > 0) append(" ($failed فشل تسجيله)")
-                        }
-                    }
-                    noEligibleEventsTypes > 0 -> {
-                        finalStatus = NotificationDeliveryStatus.NO_ELIGIBLE_EVENT
-                        finalMessage = "تم تسجيل طلب الإرسال، لكن لم يعثر العامل على حدث مؤهل للمعالجة"
-                    }
-                    skippedWorkerTypes > 0 -> {
-                        finalStatus = NotificationDeliveryStatus.QUEUED
-                        finalMessage = "تم تسجيل طلب الإرسال (${requested + idempotentCount})، وتم تخطي المعالج الفوري في هذه البيئة"
-                    }
-                    else -> {
-                        finalStatus = NotificationDeliveryStatus.FAILED
-                        finalMessage = "فشل الإرسال: لم تكتمل معالجة أي رسالة واتساب"
+                    else -> buildString {
+                        append("تأكيد وصول الأجهزة: $deliveredCount من ${batch.totalCount}.")
+                        if (serverSentCount > 0) append(" أرسل خادم واتساب $serverSentCount، لكن لم يصل تأكيد الجهاز لها بعد.")
+                        if (pendingCount > 0) append(" قيد المعالجة/بدون تأكيد: $pendingCount.")
+                        if (deliveryFailedCount > 0) append(" فشل أو مفقود: $deliveryFailedCount.")
+                        if (skipped > 0) append(" تم تخطي $skipped من المختارين لعدم صلاحية الهاتف/المعرف أو لتكرار نفس الحدث.")
                     }
                 }
 
                 val summary = NotificationBatchSummary(
-                    totalCount = recipients.size, createdCount = requested, alreadyExistsCount = existingOrAlreadySent,
-                    failedCount = failed, skippedCount = skipped, message = finalMessage, deliveryStatus = finalStatus,
-                    workerClaimedCount = totalWorkerClaimed, workerSuccessCount = totalWorkerSuccess, workerFailedCount = totalWorkerFailed
+                    totalCount = recipients.size,
+                    createdCount = batch.requestedCount,
+                    alreadyExistsCount = batch.idempotentCount + batch.alreadySentCount,
+                    failedCount = deliveryFailedCount,
+                    skippedCount = skipped,
+                    message = finalMessage,
+                    deliveryStatus = finalStatus,
+                    workerClaimedCount = workerClaimed,
+                    workerSuccessCount = workerSuccess,
+                    workerFailedCount = workerFailed,
+                    deviceDeliveredCount = deliveredCount,
+                    deviceReadCount = readCount,
+                    serverSentCount = serverSentCount,
+                    pendingDeliveryCount = pendingCount,
+                    missingDeliveryCount = delivery?.missingCount ?: 0
                 )
                 _lastBatchSummary.value = summary
                 _notificationStatus.value = finalStatus
@@ -732,10 +753,11 @@ class ReportsViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val msg = "فشل الإرسال: ${e.message ?: "خطأ غير معروف"}"
+                val msg = "فشل الإرسال الآمن: ${e.message ?: "خطأ غير معروف"}"
                 val summary = NotificationBatchSummary(
                     totalCount = recipients.size, createdCount = 0, alreadyExistsCount = 0,
-                    failedCount = recipients.size, skippedCount = 0, message = msg, deliveryStatus = NotificationDeliveryStatus.FAILED
+                    failedCount = recipients.size, skippedCount = 0, message = msg,
+                    deliveryStatus = NotificationDeliveryStatus.FAILED
                 )
                 _lastBatchSummary.value = summary
                 _notificationStatus.value = NotificationDeliveryStatus.FAILED
