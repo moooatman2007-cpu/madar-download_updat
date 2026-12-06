@@ -30,6 +30,15 @@ export function extractWahaChatIdFromCheckExists(checkData: any): string | null 
  * For the connected WhatsApp account, WEBJS requires an @lid JID.
  * A canonical @c.us value is accepted only for non-self recipients.
  */
+export function extractWahaChatIdFromMessageId(messageId: string | null | undefined): string | null {
+  if (typeof messageId !== "string" || !messageId.startsWith("true_")) return null;
+  const firstSeparator = messageId.indexOf("_");
+  const secondSeparator = messageId.indexOf("_", firstSeparator + 1);
+  if (firstSeparator < 0 || secondSeparator <= firstSeparator + 1) return null;
+  const chatId = messageId.slice(firstSeparator + 1, secondSeparator).trim();
+  return /^(?:\d+@c\.us|\d+@lid|\d+-\d+@g\.us)$/i.test(chatId) ? chatId : null;
+}
+
 export function chooseWahaRecipientChatId(candidate: any, isOwnPhone = false): string | null {
   let value = "";
   if (typeof candidate === "string") {
