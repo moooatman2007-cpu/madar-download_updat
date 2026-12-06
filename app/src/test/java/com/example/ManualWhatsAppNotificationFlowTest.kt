@@ -416,6 +416,40 @@ class ManualWhatsAppNotificationFlowTest {
                 } else {
                     Result.success(ManualNotificationRequestResult.Requested("evt-${call.sourceId}", "PENDING"))
                 }
+            },
+            deliveryStatusHandler = { refs ->
+                val items = refs.map { ref ->
+                    if (ref.sourceId == "att-fail") {
+                        ManualNotificationDeliveryItemDto(
+                            eventType = ref.eventType,
+                            sourceId = ref.sourceId,
+                            deliveryState = "NOT_FOUND",
+                            manualAuthorized = false
+                        )
+                    } else {
+                        ManualNotificationDeliveryItemDto(
+                            eventType = ref.eventType,
+                            sourceId = ref.sourceId,
+                            eventId = "evt-${ref.sourceId}",
+                            eventStatus = "SENT",
+                            providerStatus = "SENT",
+                            reconciliationStatus = "CONFIRMED_SENT",
+                            providerAck = 2,
+                            providerAckName = "DEVICE",
+                            deliveryState = "DELIVERED",
+                            manualAuthorized = true
+                        )
+                    }
+                }
+                Result.success(
+                    ManualNotificationDeliveryStatusDto(
+                        totalCount = refs.size,
+                        deliveredCount = items.count { it.deliveryState == "DELIVERED" },
+                        pendingCount = 0,
+                        failedCount = items.count { it.deliveryState != "DELIVERED" },
+                        items = items
+                    )
+                )
             }
         )
         val vm = buildViewModel(repo)
@@ -566,19 +600,25 @@ class ManualWhatsAppNotificationFlowTest {
         assertTrue(req.url.toString().endsWith("/functions/v1/studentmanager-notification-worker"))
     }
 
-    private fun buildTestSupabaseRepo(responseBody: String, statusCode: Int = 200): SupabaseNotificationEventRepository {
+    private fun buildTestSupabaseRepo(
+        responseBody: String,
+        statusCode: Int = 200,
+        rpcResponses: Map<String, String> = emptyMap()
+    ): SupabaseNotificationEventRepository {
         val client = createSupabaseClient(
             supabaseUrl = "https://oknpfsvmopdsgsfbbdcs.supabase.co",
             supabaseKey = "sb_publishable_test_key"
         ) {
             httpEngine = OkHttp.create {
                 addInterceptor { chain ->
+                    val rpcName = chain.request().url.encodedPath.substringAfterLast("/")
+                    val body = rpcResponses[rpcName] ?: responseBody
                     Response.Builder()
                         .request(chain.request())
                         .protocol(Protocol.HTTP_1_1)
                         .code(statusCode)
                         .message("OK")
-                        .body(responseBody.toResponseBody("application/json; charset=utf-8".toMediaType()))
+                        .body(body.toResponseBody("application/json; charset=utf-8".toMediaType()))
                         .build()
                 }
             }
@@ -753,7 +793,69 @@ class ManualWhatsAppNotificationFlowTest {
               "already_sent": false
             }
         """.trimIndent()
-        val realRepo = buildTestSupabaseRepo(exactServerJson)
+        val exactBatchJson = """
+            {
+              "ok": true,
+              "input_count": 1,
+              "total_count": 1,
+              "requested_count": 1,
+              "idempotent_count": 0,
+              "already_sent_count": 0,
+              "duplicate_count": 0,
+              "failed_count": 0,
+              "items": [{
+                "event_type": "ABSENCE",
+                "source_id": "att-pending-check",
+                "event_id": "abbfabc4-826d-42c6-9bf2-3f864bdf39ce",
+                "status": "PENDING",
+                "already_sent": false,
+                "idempotent": false
+              }]
+            }
+        """.trimIndent()
+        val pendingStatusJson = """
+            {
+              "total_count": 1,
+              "delivered_count": 0,
+              "pending_count": 1,
+              "failed_count": 0,
+              "items": [{
+                "event_type": "ABSENCE",
+                "source_id": "att-pending-check",
+                "event_id": "abbfabc4-826d-42c6-9bf2-3f864bdf39ce",
+                "event_status": "PENDING",
+                "delivery_state": "PENDING",
+                "manual_authorized": true
+              }]
+            }
+        """.trimIndent()
+        val alreadySentBatchJson = """
+            {
+              "ok": true,
+              "input_count": 1,
+              "total_count": 1,
+              "requested_count": 0,
+              "idempotent_count": 0,
+              "already_sent_count": 1,
+              "duplicate_count": 0,
+              "failed_count": 0,
+              "items": [{
+                "event_type": "ABSENCE",
+                "source_id": "att-pending-check",
+                "event_id": "evt-already-sent-2",
+                "status": "SENT",
+                "already_sent": true,
+                "idempotent": false
+              }]
+            }
+        """.trimIndent()
+        val realRepo = buildTestSupabaseRepo(
+            responseBody = "{}",
+            rpcResponses = mapOf(
+                "request_manual_whatsapp_notification_batch_v1" to exactBatchJson,
+                "get_manual_whatsapp_delivery_status" to pendingStatusJson
+            )
+        )
 
         // Wrap real RPC decoding with a controlled worker that reports NoEligibleEvents
         // to prove PENDING RPC success alone does NOT mark the message as SENT.
@@ -812,15 +914,30 @@ class ManualWhatsAppNotificationFlowTest {
 
         // Verify already_sent = true via real RPC decode NEVER calls worker
         val alreadySentRepo = buildTestSupabaseRepo(
-            """
-            {
-              "ok": true,
-              "status": "SENT",
-              "event_id": "evt-already-sent-2",
-              "idempotent": true,
-              "already_sent": true
-            }
-            """.trimIndent()
+            responseBody = "{}",
+            rpcResponses = mapOf(
+                "request_manual_whatsapp_notification_batch_v1" to alreadySentBatchJson,
+                "get_manual_whatsapp_delivery_status" to """
+                    {
+                      "total_count": 1,
+                      "delivered_count": 1,
+                      "pending_count": 0,
+                      "failed_count": 0,
+                      "items": [{
+                        "event_type": "ABSENCE",
+                        "source_id": "att-pending-check",
+                        "event_id": "evt-already-sent-2",
+                        "event_status": "SENT",
+                        "provider_status": "SENT",
+                        "reconciliation_status": "CONFIRMED_SENT",
+                        "provider_ack": 2,
+                        "provider_ack_name": "DEVICE",
+                        "delivery_state": "DELIVERED",
+                        "manual_authorized": true
+                      }]
+                    }
+                """.trimIndent()
+            )
         )
         val alreadySentWrapper = object : NotificationEventRepository by alreadySentRepo {
             var workerCalledCount = 0
