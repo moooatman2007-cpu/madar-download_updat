@@ -38,6 +38,32 @@ function makeReq(bodyObj = {}, authHeader = "Bearer teacher-a-jwt", method = "PO
 function createDeps(overrides = {}) {
   const logs = [];
   const dbWrites = [];
+  const webhookUrl = `${SUPABASE_URL}/functions/v1/waha-webhook`;
+  const configuredWebhook = {
+    url: webhookUrl,
+    events: ["message", "message.ack", "session.status"],
+    retries: { policy: "constant", delaySeconds: 2, attempts: 15 },
+    hmac: { key: WAHA_WEBHOOK_SECRET },
+  };
+  const rawFetch = overrides.fetchImpl || (async () => jsonRes({ status: "STOPPED" }, 200));
+  const fetchImpl = async (url, options) => {
+    const response = await rawFetch(url, options);
+    const isSessionGet =
+      typeof url === "string" &&
+      url.includes("/api/sessions/") &&
+      !url.endsWith("/api/sessions") &&
+      (!options?.method || options.method === "GET");
+    if (!isSessionGet || response.status === 404 || !response.ok) return response;
+
+    // Most tests exercise session state rather than webhook migration. Their
+    // default session fixture should represent an already-updated WAHA config.
+    const body = await response.clone().json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body) || body.config) return response;
+    return new Response(JSON.stringify({ ...body, config: { webhooks: [configuredWebhook] } }), {
+      status: response.status,
+      headers: response.headers,
+    });
+  };
   return {
     logs,
     dbWrites,
@@ -54,7 +80,7 @@ function createDeps(overrides = {}) {
         return { error: null };
       },
       getDbConnectedPhone: async () => null,
-      fetchImpl: async () => jsonRes({ status: "STOPPED" }, 200),
+      fetchImpl,
       logInfo: (...args) => logs.push(args.join(" ")),
       logWarn: (...args) => logs.push(args.join(" ")),
       logError: (...args) => logs.push(args.join(" ")),
@@ -63,6 +89,7 @@ function createDeps(overrides = {}) {
       pairingPollBudgetMs: 30,
       pairingPollIntervalMs: 5,
       ...overrides,
+      fetchImpl,
     },
   };
 }
@@ -166,7 +193,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
       fetchImpl: async (url) => {
         if (url.includes("/logout")) logoutUrls.push(url);
         if (url.endsWith(`/api/sessions/teacher_${teacherA.id}`)) {
-          return jsonRes({ status: "STOPPED", config: { webhooks: [{ url: `${SUPABASE_URL}/functions/v1/waha-webhook`, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }] } });
+          return jsonRes({ status: "STOPPED", config: { webhooks: [{ url: `${SUPABASE_URL}/functions/v1/waha-webhook`, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }] } });
         }
         return jsonRes({ ok: true });
       },
@@ -285,7 +312,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             me: { id: "201275422069@c.us" },
             config: {
               webhooks: [
-                { url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+                { url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
               ],
             },
           });
@@ -314,7 +341,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             me: { id: "201275422069@c.us" },
             config: {
               webhooks: [
-                { url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+                { url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
               ],
             },
           });
@@ -403,7 +430,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             status: "SCAN_QR_CODE",
             config: {
               webhooks: [
-                { url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+                { url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
               ],
             },
           });
@@ -438,7 +465,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             me: { id: "201099999999@c.us" },
             config: {
               webhooks: [
-                { url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+                { url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
               ],
             },
           });
@@ -475,7 +502,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             me: { id: "201099999999@c.us" },
             config: {
               webhooks: [
-                { url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+                { url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
               ],
             },
           });
@@ -511,7 +538,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             status: started ? "SCAN_QR_CODE" : "STOPPED",
             config: {
               webhooks: [
-                { url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+                { url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
               ],
             },
           });
@@ -556,7 +583,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             status: "SCAN_QR_CODE",
             config: {
               webhooks: [
-                { url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+                { url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
               ],
             },
           });
@@ -591,7 +618,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
               ? {
                   metadata: { teacher_tag: "preserve-me" },
                   webhooks: [
-                    { url: correctWebhookUrl, events: ["message", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+                    { url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
                   ],
                 }
               : { metadata: { teacher_tag: "preserve-me" } },
@@ -626,7 +653,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
           return jsonRes({
             status: "WORKING",
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
             me: { id: "201012345678@c.us" },
           });
@@ -686,7 +713,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
           return jsonRes({
             status: "WORKING",
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
             me: { id: "201012345678@c.us" },
           });
@@ -721,7 +748,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             status: "STARTING",
             engine: { engine: "NOWEB", state: "STARTING" },
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -798,7 +825,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             status: restarted ? "WORKING" : "FAILED",
             me: restarted ? { id: "201055566677@c.us" } : null,
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -839,7 +866,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             return jsonRes({
               status: "FAILED",
               config: {
-                webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+                webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
               },
             });
           }
@@ -879,7 +906,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
           return jsonRes({
             status: url.includes("?") ? "STARTING" : "FAILED",
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -898,7 +925,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
         return jsonRes({
           status: restarted ? "STARTING" : "FAILED",
           config: {
-            webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+            webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
           },
         });
       }
@@ -933,7 +960,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             status: "FAILED",
             payload: { status: "FAILED", data: { reason: "logged out on phone" } },
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -974,7 +1001,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
           return jsonRes({
             status: startErrored ? "FAILED" : "STOPPED",
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -1043,7 +1070,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             status: sequence.includes("START") ? "SCAN_QR_CODE" : "FAILED",
             config: {
               metadata: { custom_setting: "keep" },
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -1089,7 +1116,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
           return jsonRes({
             status: restarted ? "SCAN_QR_CODE" : "FAILED",
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -1132,7 +1159,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
           return jsonRes({
             status: "FAILED",
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -1175,7 +1202,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
               name: `teacher_${teacherA.id}`,
               status: passkeyState,
               config: {
-                webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+                webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
               },
             });
           }
@@ -1264,7 +1291,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             status: futureStatus,
             me: { id: "201012345678@c.us" },
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -1359,7 +1386,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             name: `teacher_${teacherA.id}`,
             status: teacherARestarts > 0 ? "SCAN_QR_CODE" : "FAILED",
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
@@ -1372,7 +1399,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             name: `teacher_${teacherB.id}`,
             status: "STOPPED",
             config: {
-              webhooks: [{ url: correctWebhookUrl, events: ["message"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
+              webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
         }
