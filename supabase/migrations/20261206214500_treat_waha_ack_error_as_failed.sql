@@ -154,8 +154,7 @@ begin
     'items', v_items
   );
 end;
-$function$
-
+$function$;
 revoke all on function public.get_manual_whatsapp_delivery_status(jsonb) from public, anon;
 grant execute on function public.get_manual_whatsapp_delivery_status(jsonb) to authenticated, service_role;
 commit;
