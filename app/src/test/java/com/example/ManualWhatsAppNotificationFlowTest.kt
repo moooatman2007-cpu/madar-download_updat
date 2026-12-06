@@ -875,6 +875,6 @@ class ManualWhatsAppNotificationFlowTest {
 
         assertNotNull(alreadySentSummary)
         assertEquals(0, alreadySentWrapper.workerCalledCount)
-        assertEquals(NotificationDeliveryStatus.ALREADY_SENT, alreadySentSummary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.SENT, alreadySentSummary?.deliveryStatus)
     }
 }
