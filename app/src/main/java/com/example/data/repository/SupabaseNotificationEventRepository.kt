@@ -18,6 +18,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -146,6 +148,92 @@ internal fun mapManualNotificationDto(dto: ManualNotificationResultDto): ManualN
         eventId = validEventId,
         status = status,
         manualRetry = dto.manualRetry
+    )
+}
+
+internal fun parseManualNotificationBatchRequestResponse(rawJson: String): ManualNotificationBatchRequestResult {
+    val json = JSONObject(rawJson)
+    if (!json.optBoolean("ok", false)) {
+        throw IllegalStateException(json.optString("error", "فشل تسجيل دفعة الإشعارات"))
+    }
+    val array = json.optJSONArray("items") ?: throw IllegalStateException("قائمة الإشعارات غير موجودة في استجابة الخادم")
+    val items = buildList {
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: throw IllegalStateException("عنصر غير صالح في دفعة الإشعارات")
+            val eventId = item.optString("event_id", "").trim()
+            val sourceId = item.optString("source_id", "").trim()
+            val eventType = item.optString("event_type", "").trim().uppercase()
+            if (eventId.isBlank() || sourceId.isBlank() || eventType.isBlank()) {
+                throw IllegalStateException("استجابة دفعة الإشعارات ناقصة المعرفات")
+            }
+            add(
+                ManualNotificationBatchItemResult(
+                    eventType = eventType,
+                    sourceId = sourceId,
+                    eventId = eventId,
+                    status = item.optString("status").takeIf { it.isNotBlank() && it != "null" },
+                    alreadySent = item.optBoolean("already_sent", false),
+                    idempotent = item.optBoolean("idempotent", false)
+                )
+            )
+        }
+    }
+    val total = json.optInt("total_count", items.size)
+    if (total != items.size) throw IllegalStateException("عدد عناصر دفعة الإشعارات لا يطابق رد الخادم")
+    return ManualNotificationBatchRequestResult(
+        inputCount = json.optInt("input_count", items.size),
+        totalCount = total,
+        requestedCount = json.optInt("requested_count", 0),
+        idempotentCount = json.optInt("idempotent_count", 0),
+        alreadySentCount = json.optInt("already_sent_count", 0),
+        duplicateCount = json.optInt("duplicate_count", 0),
+        items = items
+    )
+}
+
+internal fun parseManualNotificationDeliveryStatus(rawJson: String): ManualNotificationDeliveryStatus {
+    val json = JSONObject(rawJson)
+    if (!json.optBoolean("ok", false)) {
+        throw IllegalStateException(json.optString("error", "فشل قراءة حالة تسليم الإشعارات"))
+    }
+    val array = json.optJSONArray("items") ?: throw IllegalStateException("قائمة حالات التسليم غير موجودة")
+    val items = buildList {
+        for (index in 0 until array.length()) {
+            val item = array.optJSONObject(index) ?: throw IllegalStateException("عنصر حالة تسليم غير صالح")
+            val eventId = item.optString("event_id", "").trim()
+            val eventType = item.optString("event_type", "").trim().uppercase()
+            val status = item.optString("status", "MISSING").trim().uppercase()
+            if (eventId.isBlank() || eventType.isBlank()) throw IllegalStateException("حالة تسليم بدون معرف حدث")
+            add(
+                ManualNotificationDeliveryStatusItem(
+                    eventType = eventType,
+                    eventId = eventId,
+                    status = status,
+                    eventStatus = item.optString("event_status").takeIf { it.isNotBlank() && it != "null" },
+                    providerStatus = item.optString("provider_status").takeIf { it.isNotBlank() && it != "null" },
+                    providerAck = if (item.isNull("provider_ack")) null else item.optInt("provider_ack"),
+                    providerAckName = item.optString("provider_ack_name").takeIf { it.isNotBlank() && it != "null" },
+                    providerMessageId = item.optString("provider_message_id").takeIf { it.isNotBlank() && it != "null" },
+                    deviceDeliveredAt = item.optString("device_delivered_at").takeIf { it.isNotBlank() && it != "null" },
+                    recipientReadAt = item.optString("recipient_read_at").takeIf { it.isNotBlank() && it != "null" },
+                    lastError = item.optString("last_error").takeIf { it.isNotBlank() && it != "null" }
+                )
+            )
+        }
+    }
+    val total = json.optInt("total_count", items.size)
+    if (total != items.size) throw IllegalStateException("عدد حالات التسليم لا يطابق عدد الأحداث المطلوبة")
+    return ManualNotificationDeliveryStatus(
+        inputCount = json.optInt("input_count", items.size),
+        totalCount = total,
+        deliveredCount = json.optInt("delivered_count", 0),
+        readCount = json.optInt("read_count", 0),
+        serverSentCount = json.optInt("server_sent_count", 0),
+        failedCount = json.optInt("failed_count", 0),
+        pendingCount = json.optInt("pending_count", 0),
+        missingCount = json.optInt("missing_count", 0),
+        allDeviceDelivered = json.optBoolean("all_device_delivered", false),
+        items = items
     )
 }
 
@@ -387,6 +475,92 @@ class SupabaseNotificationEventRepository(
         }
     }
 
+
+    override suspend fun requestManualNotificationBatch(
+        items: List<ManualNotificationBatchRequest>
+    ): Result<ManualNotificationBatchRequestResult> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        if (items.isEmpty() || items.size > 500) {
+            return@withContext Result.failure(IllegalArgumentException("دفعة الإشعارات يجب أن تحتوي من 1 إلى 500 طالب"))
+        }
+        val invalid = items.firstOrNull {
+            it.eventType.trim().uppercase() !in ALLOWED_MANUAL_NOTIFICATION_EVENT_TYPES ||
+                it.sourceId.isBlank()
+        }
+        if (invalid != null) {
+            return@withContext Result.failure(IllegalArgumentException("نوع الإشعار أو معرف السجل غير صالح"))
+        }
+
+        try {
+            val unique = items.distinctBy { it.eventType.trim().uppercase() to it.sourceId.trim() }
+            val params = buildJsonObject {
+                put("p_items", buildJsonArray {
+                    unique.forEach { item ->
+                        add(buildJsonObject {
+                            put("event_type", item.eventType.trim().uppercase())
+                            put("source_id", item.sourceId.trim())
+                        })
+                    }
+                })
+            }
+            val rpcResult = client.postgrest.rpc(
+                "request_manual_whatsapp_notification_batch_v1",
+                parameters = params
+            )
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تسجيل دفعة الإشعارات."))
+            }
+            Result.success(parseManualNotificationBatchRequestResponse(rpcResult.data))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseNotifRepo", "requestManualNotificationBatch failed: ${e.message}", e)
+            Result.failure(Exception("فشل تسجيل دفعة الإشعارات: ${e.message ?: "خطأ غير معروف"}", e))
+        }
+    }
+
+    override suspend fun getManualNotificationDeliveryStatus(
+        items: List<ManualNotificationDeliveryStatusQueryItem>
+    ): Result<ManualNotificationDeliveryStatus> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        if (items.isEmpty() || items.size > 500) {
+            return@withContext Result.failure(IllegalArgumentException("قائمة فحص التسليم غير صالحة"))
+        }
+        val invalid = items.firstOrNull {
+            it.eventType.trim().uppercase() !in ALLOWED_MANUAL_NOTIFICATION_EVENT_TYPES ||
+                it.eventId.isBlank()
+        }
+        if (invalid != null) {
+            return@withContext Result.failure(IllegalArgumentException("بيانات فحص التسليم غير صالحة"))
+        }
+        try {
+            val params = buildJsonObject {
+                put("p_items", buildJsonArray {
+                    items.distinctBy { it.eventType.trim().uppercase() to it.eventId.trim() }.forEach { item ->
+                        add(buildJsonObject {
+                            put("event_type", item.eventType.trim().uppercase())
+                            put("event_id", item.eventId.trim())
+                        })
+                    }
+                })
+            }
+            val rpcResult = client.postgrest.rpc(
+                "get_manual_notification_delivery_status_v1",
+                parameters = params
+            )
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء قراءة حالة تسليم الإشعارات."))
+            }
+            Result.success(parseManualNotificationDeliveryStatus(rpcResult.data))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseNotifRepo", "getManualNotificationDeliveryStatus failed: ${e.message}", e)
+            Result.failure(Exception("فشل قراءة حالات تسليم الإشعارات: ${e.message ?: "خطأ غير معروف"}", e))
+        }
+    }
 
     override suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
