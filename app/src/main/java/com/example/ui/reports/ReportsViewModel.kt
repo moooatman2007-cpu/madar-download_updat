@@ -92,6 +92,7 @@ class ReportsViewModel(
     private val _notificationMessage = MutableStateFlow<String?>(null)
     private val _notificationStatus = MutableStateFlow(NotificationDeliveryStatus.IDLE)
     private val _lastBatchSummary = MutableStateFlow<NotificationBatchSummary?>(null)
+    private var lastBatchDeliveryItems: List<ManualNotificationDeliveryStatusQueryItem> = emptyList()
     private val _alreadySentSourceIds = MutableStateFlow<Set<String>>(emptySet())
     private val _isLoading = MutableStateFlow(false)
     private val _loadError = MutableStateFlow<Pair<String?, Boolean>>(null to false)
@@ -694,6 +695,7 @@ class ReportsViewModel(
                 val deliveryItems = batch.items.map {
                     ManualNotificationDeliveryStatusQueryItem(it.eventType, it.eventId)
                 }
+                lastBatchDeliveryItems = deliveryItems
                 val delivery = pollNotificationDeviceDelivery(deliveryItems)
                 val deliveredCount = delivery?.deliveredCount ?: 0
                 val readCount = delivery?.readCount ?: 0
@@ -849,8 +851,81 @@ class ReportsViewModel(
         _notificationMessage.value = null
     }
 
+    fun refreshLastBatchDeliveryStatus() {
+        val queryItems = lastBatchDeliveryItems
+        if (queryItems.isEmpty() || _isSendingNotification.value) return
+        viewModelScope.launch {
+            _isSendingNotification.value = true
+            try {
+                val result = notificationEventRepository.getManualNotificationDeliveryStatus(queryItems)
+                val delivery = result.getOrElse { error ->
+                    _notificationMessage.value = "تعذر تحديث حالة وصول الإشعارات: ${error.message ?: "خطأ غير معروف"}"
+                    return@launch
+                }
+                if (delivery.totalCount != queryItems.size || delivery.items.size != queryItems.size) {
+                    _notificationMessage.value = "رد حالة التسليم غير مكتمل؛ لم نغيّر نتيجة الدفعة."
+                    return@launch
+                }
+                val allConfirmed = delivery.allDeviceDelivered &&
+                    delivery.deliveredCount == queryItems.size &&
+                    delivery.missingCount == 0
+                val finalStatus = when {
+                    allConfirmed -> NotificationDeliveryStatus.SENT
+                    delivery.pendingCount == 0 && delivery.serverSentCount == 0 &&
+                        (delivery.failedCount > 0 || delivery.missingCount > 0) -> NotificationDeliveryStatus.FAILED
+                    else -> NotificationDeliveryStatus.QUEUED
+                }
+                val current = _lastBatchSummary.value
+                if (current != null) {
+                    val nextMessage = when {
+                        allConfirmed -> "تم تأكيد وصول كل الإشعارات إلى أجهزة أولياء الأمور: ${delivery.deliveredCount} من ${queryItems.size} ✅"
+                        finalStatus == NotificationDeliveryStatus.FAILED ->
+                            "انتهى فحص الدفعة: وصل للجهاز ${delivery.deliveredCount} من ${queryItems.size}، فشل ${delivery.failedCount}، غير موجود ${delivery.missingCount}."
+                        else ->
+                            "حالة الدفعة الآن: وصل للجهاز ${delivery.deliveredCount} من ${queryItems.size}، أرسل للخادم ${delivery.serverSentCount}، قيد التأكيد ${delivery.pendingCount}."
+                    }
+                    _lastBatchSummary.value = current.copy(
+                        message = nextMessage,
+                        deliveryStatus = finalStatus,
+                        deviceDeliveredCount = delivery.deliveredCount,
+                        deviceReadCount = delivery.readCount,
+                        serverSentCount = delivery.serverSentCount,
+                        failedCount = delivery.failedCount,
+                        pendingDeliveryCount = delivery.pendingCount,
+                        missingDeliveryCount = delivery.missingCount
+                    )
+                    _notificationStatus.value = finalStatus
+                    _notificationMessage.value = nextMessage
+                }
+                val newlyDeliveredIds = delivery.items
+                    .filter { it.status == "DEVICE_DELIVERED" || it.status == "READ" }
+                    .map { it.eventId }
+                    .toSet()
+                if (newlyDeliveredIds.isNotEmpty()) {
+                    // Source IDs are recovered by matching the latest batch query
+                    // to the returned event IDs. Query order is preserved by RPC.
+                    val newlyDeliveredSources = lastBatchDeliveryItems
+                        .zip(delivery.items)
+                        .filter { it.second.eventId in newlyDeliveredIds }
+                        .map { it.first.eventId }
+                        .toSet()
+                    if (newlyDeliveredSources.isNotEmpty()) {
+                        _alreadySentSourceIds.update { it + newlyDeliveredSources }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _notificationMessage.value = "تعذر تحديث حالات التسليم: ${e.message ?: "خطأ غير معروف"}"
+            } finally {
+                _isSendingNotification.value = false
+            }
+        }
+    }
+
     fun clearBatchSummary() {
         _lastBatchSummary.value = null
+        lastBatchDeliveryItems = emptyList()
     }
 
     internal fun calculateTopStudents(
