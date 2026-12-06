@@ -123,7 +123,8 @@ fun ReportsScreen(
                                 summary = uiState.dashboardSummary,
                                 lastBatchSummary = uiState.lastBatchSummary,
                                 onPickDateClick = { showDatePicker = true },
-                                onDismissBatchSummary = viewModel::clearBatchSummary
+                                onDismissBatchSummary = viewModel::clearBatchSummary,
+                                onRefreshBatchStatus = viewModel::refreshLastBatchDeliveryStatus
                             )
                         }
 
