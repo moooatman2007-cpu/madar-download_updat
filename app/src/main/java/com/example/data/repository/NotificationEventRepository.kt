@@ -168,44 +168,11 @@ interface NotificationEventRepository {
      */
     suspend fun requestManualNotificationBatch(
         items: List<ManualNotificationBatchRequest>
-    ): Result<ManualNotificationBatchRequestResult> {
-        if (items.isEmpty()) return Result.failure(IllegalArgumentException("لا توجد إشعارات صالحة"))
-        val results = mutableListOf<ManualNotificationBatchItemResult>()
-        var requested = 0
-        var idempotent = 0
-        var alreadySent = 0
-        val unique = items.distinctBy { it.eventType.uppercase() to it.sourceId }
-        for (item in unique) {
-            val result = requestManualNotification(item.eventType, item.sourceId, item.requestKey)
-                .getOrElse { return Result.failure(it) }
-            when (result) {
-                is ManualNotificationRequestResult.Requested -> {
-                    requested++
-                    results += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, false, false)
-                }
-                is ManualNotificationRequestResult.Idempotent -> {
-                    idempotent++
-                    results += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, false, true)
-                }
-                is ManualNotificationRequestResult.AlreadySent -> {
-                    alreadySent++
-                    results += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, true, false)
-                }
-                is ManualNotificationRequestResult.Failed -> return Result.failure(result.error)
-            }
-        }
-        return Result.success(
-            ManualNotificationBatchRequestResult(
-                inputCount = items.size,
-                totalCount = results.size,
-                requestedCount = requested,
-                idempotentCount = idempotent,
-                alreadySentCount = alreadySent,
-                duplicateCount = items.size - unique.size,
-                items = results
-            )
+    ): Result<ManualNotificationBatchRequestResult> = Result.failure(
+        UnsupportedOperationException(
+            "Atomic notification batch registration is not implemented by this repository"
         )
-    }
+    )
 
     /**
      * Reads the per-recipient status from the authoritative database ledger.
