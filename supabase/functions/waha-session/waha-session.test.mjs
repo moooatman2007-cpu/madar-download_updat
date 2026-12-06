@@ -355,18 +355,29 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
     assert.equal(bodyStr.includes(SUPABASE_ANON_KEY), false);
   });
 
-  test("16. TEST_WAHA_CONNECTION checks /api/sessions/{sessionName} and /api/version with X-Api-Key", async () => {
+  test("16. TEST_WAHA_CONNECTION upgrades an active session with delivery acknowledgement webhook and verifies it", async () => {
     const calledUrls = [];
     let capturedHeaders = null;
+    let currentConfig = null;
     const { deps } = createDeps({
       fetchImpl: async (url, options) => {
         calledUrls.push(url);
         if (url.includes(`/api/sessions/teacher_${teacherA.id}`)) {
           capturedHeaders = options.headers;
+          if (options.method === "PUT") {
+            currentConfig = JSON.parse(options.body).config;
+            return jsonRes({
+              status: "WORKING",
+              engine: { engine: "NOWEB" },
+              me: { id: "201012345678@c.us" },
+              config: currentConfig,
+            });
+          }
           return jsonRes({
             status: "WORKING",
             engine: { engine: "NOWEB" },
             me: { id: "201012345678@c.us" },
+            config: currentConfig,
           });
         }
         if (url.endsWith("/api/version")) {
@@ -390,6 +401,10 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
     assert.equal(json.raw_session_status, "WORKING");
     assert.equal(json.waha_version, "2026.2.1");
     assert.equal(json.waha_engine, "NOWEB");
+    assert.equal(json.webhook_configured, true);
+    const webhook = currentConfig.webhooks.find(item => item.url === `${SUPABASE_URL}/functions/v1/waha-webhook`);
+    assert.deepEqual(webhook.events, ["message", "message.ack", "session.status"]);
+    assert.equal(webhook.retries.policy, "exponential");
   });
 
   test("17. REQUEST_PAIRING_CODE success scenario on SCAN_QR_CODE", async () => {
