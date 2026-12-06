@@ -2,6 +2,8 @@ package com.example
 
 import com.example.core.model.EducationalStages
 import com.example.core.model.ManualNotificationResultDto
+import com.example.core.model.ManualNotificationDeliveryItemDto
+import com.example.core.model.ManualNotificationDeliveryStatusDto
 import com.example.core.model.MonthlyReport
 import com.example.core.model.NotificationDeliveryStatus
 import com.example.core.model.NotificationEvent
@@ -12,6 +14,7 @@ import com.example.core.model.Student
 import com.example.core.model.Teacher
 import com.example.data.repository.ApproveRecitationResult
 import com.example.data.repository.ManualNotificationRequestResult
+import com.example.data.repository.ManualNotificationSourceRef
 import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockExamRepository
 import com.example.data.repository.MockGradeRepository
@@ -104,6 +107,29 @@ class ManualWhatsAppNotificationFlowTest {
                 successCount = 1,
                 failedCount = 0
             )
+        },
+        var deliveryStatusHandler: suspend (List<ManualNotificationSourceRef>) -> Result<ManualNotificationDeliveryStatusDto> = { refs ->
+            Result.success(
+                ManualNotificationDeliveryStatusDto(
+                    totalCount = refs.size,
+                    deliveredCount = refs.size,
+                    pendingCount = 0,
+                    failedCount = 0,
+                    items = refs.map { ref ->
+                        ManualNotificationDeliveryItemDto(
+                            eventType = ref.eventType,
+                            sourceId = ref.sourceId,
+                            eventId = "evt-${ref.sourceId}",
+                            eventStatus = "SENT",
+                            providerStatus = "SENT",
+                            reconciliationStatus = "CONFIRMED_SENT",
+                            providerAck = 2,
+                            providerAckName = "DEVICE",
+                            deliveryState = "DELIVERED"
+                        )
+                    }
+                )
+            )
         }
     ) : NotificationEventRepository {
         val createdPendingEvents = mutableListOf<NotificationEvent>()
@@ -129,6 +155,10 @@ class ManualWhatsAppNotificationFlowTest {
             workerTriggers += eventType
             return workerHandler(eventType)
         }
+
+        override suspend fun getManualNotificationDeliveryStatus(
+            items: List<ManualNotificationSourceRef>
+        ): Result<ManualNotificationDeliveryStatusDto> = deliveryStatusHandler(items)
 
         override suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>> =
             Result.success(emptyList())
@@ -306,8 +336,9 @@ class ManualWhatsAppNotificationFlowTest {
 
         assertEquals(1, repo.manualRpcCalls.size)
         assertTrue("Worker MUST NOT be triggered when already_sent=true", repo.workerTriggers.isEmpty())
-        assertEquals(NotificationDeliveryStatus.ALREADY_SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.SENT, summary?.deliveryStatus)
         assertEquals(1, summary?.alreadyExistsCount)
+        assertEquals(1, summary?.deliveredCount)
     }
 
     @Test
@@ -404,7 +435,8 @@ class ManualWhatsAppNotificationFlowTest {
         assertEquals(listOf("ABSENCE"), repo.workerTriggers)
         assertEquals(2, summary?.createdCount)
         assertEquals(1, summary?.failedCount)
-        assertEquals(NotificationDeliveryStatus.SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.FAILED, summary?.deliveryStatus)
+        assertEquals(1, summary?.failedCount)
     }
 
     @Test
@@ -427,7 +459,26 @@ class ManualWhatsAppNotificationFlowTest {
         assertTrue(parsed is NotificationWorkerResult.NoEligibleEvents)
 
         val repo = FakeManualNotificationRepository(
-            workerHandler = { parseNotificationWorkerResponse(zeroClaimJson) }
+            workerHandler = { parseNotificationWorkerResponse(zeroClaimJson) },
+            deliveryStatusHandler = { refs ->
+                Result.success(
+                    ManualNotificationDeliveryStatusDto(
+                        totalCount = refs.size,
+                        deliveredCount = 0,
+                        pendingCount = refs.size,
+                        failedCount = 0,
+                        items = refs.map { ref ->
+                            ManualNotificationDeliveryItemDto(
+                                eventType = ref.eventType,
+                                sourceId = ref.sourceId,
+                                eventId = "evt-${ref.sourceId}",
+                                eventStatus = "PENDING",
+                                deliveryState = "PENDING"
+                            )
+                        }
+                    )
+                )
+            }
         )
         val vm = buildViewModel(repo)
         testDispatcher.scheduler.advanceUntilIdle()
@@ -441,10 +492,12 @@ class ManualWhatsAppNotificationFlowTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertNotNull(summary)
-        assertEquals(NotificationDeliveryStatus.NO_ELIGIBLE_EVENT, summary?.deliveryStatus)
-        assertEquals(NotificationDeliveryStatus.NO_ELIGIBLE_EVENT, vm.uiState.value.notificationStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, vm.uiState.value.notificationStatus)
+        assertEquals(0, summary?.deliveredCount)
+        assertEquals(1, summary?.pendingDeliveryCount)
         assertFalse(summary!!.message.contains("تم إرسال الرسالة بنجاح"))
-        assertTrue(summary!!.message.contains("لم يعثر العامل على حدث مؤهل"))
+        assertTrue(summary!!.message.contains("0 من 1"))
 
         // Also verify worker failure outcome inside processed is reported as Error
         val failedWorkerJson = """
@@ -710,6 +763,24 @@ class ManualWhatsAppNotificationFlowTest {
                 workerCalledCount++
                 return NotificationWorkerResult.NoEligibleEvents()
             }
+            override suspend fun getManualNotificationDeliveryStatus(
+                items: List<ManualNotificationSourceRef>
+            ): Result<ManualNotificationDeliveryStatusDto> = Result.success(
+                ManualNotificationDeliveryStatusDto(
+                    totalCount = items.size,
+                    deliveredCount = 0,
+                    pendingCount = items.size,
+                    failedCount = 0,
+                    items = items.map { ref ->
+                        ManualNotificationDeliveryItemDto(
+                            eventType = ref.eventType,
+                            sourceId = ref.sourceId,
+                            eventStatus = "PENDING",
+                            deliveryState = "PENDING"
+                        )
+                    }
+                )
+            )
         }
 
         val vm = buildViewModel(wrapperRepo)
@@ -737,7 +808,7 @@ class ManualWhatsAppNotificationFlowTest {
         assertNotNull("Expected batch summary callback after real RPC decode", summary)
         assertEquals(1, wrapperRepo.workerCalledCount)
         assertEquals(1, summary?.createdCount)
-        assertEquals(NotificationDeliveryStatus.NO_ELIGIBLE_EVENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
 
         // Verify already_sent = true via real RPC decode NEVER calls worker
         val alreadySentRepo = buildTestSupabaseRepo(
@@ -757,6 +828,28 @@ class ManualWhatsAppNotificationFlowTest {
                 workerCalledCount++
                 return NotificationWorkerResult.Success("unexpected")
             }
+            override suspend fun getManualNotificationDeliveryStatus(
+                items: List<ManualNotificationSourceRef>
+            ): Result<ManualNotificationDeliveryStatusDto> = Result.success(
+                ManualNotificationDeliveryStatusDto(
+                    totalCount = items.size,
+                    deliveredCount = items.size,
+                    pendingCount = 0,
+                    failedCount = 0,
+                    items = items.map { ref ->
+                        ManualNotificationDeliveryItemDto(
+                            eventType = ref.eventType,
+                            sourceId = ref.sourceId,
+                            eventStatus = "SENT",
+                            providerStatus = "SENT",
+                            reconciliationStatus = "CONFIRMED_SENT",
+                            providerAck = 2,
+                            providerAckName = "DEVICE",
+                            deliveryState = "DELIVERED"
+                        )
+                    }
+                )
+            )
         }
         val vm2 = buildViewModel(alreadySentWrapper)
         testDispatcher.scheduler.advanceUntilIdle()
