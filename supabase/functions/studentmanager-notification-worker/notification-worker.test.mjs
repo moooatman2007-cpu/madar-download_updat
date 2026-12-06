@@ -1,6 +1,6 @@
 import { test, describe } from "node:test";
 import assert from "node:assert/strict";
-import { constructNotificationMessage, extractWahaChatIdFromCheckExists } from "./notifications.ts";
+import { constructNotificationMessage, extractWahaChatIdFromCheckExists, chooseWahaRecipientChatId } from "./notifications.ts";
 
 describe("WAHA check-exists recipient JID parsing", () => {
   test("uses the documented chatId field when WAHA returns an LID", () => {
@@ -38,6 +38,23 @@ describe("WAHA check-exists recipient JID parsing", () => {
     assert.equal(extractWahaChatIdFromCheckExists({ numberExists: false, chatId: "123@lid" }), null);
     assert.equal(extractWahaChatIdFromCheckExists({ numberExists: true, chatId: "123" }), null);
     assert.equal(extractWahaChatIdFromCheckExists(null), null);
+  });
+});
+
+describe("WAHA self-recipient LID safety", () => {
+  test("requires an @lid for the connected account and rejects its @c.us JID", () => {
+    assert.equal(chooseWahaRecipientChatId("201069184625@c.us", true), null);
+    assert.equal(chooseWahaRecipientChatId("12345678901234@lid", true), "12345678901234@lid");
+  });
+
+  test("accepts WAHA's canonical @c.us JID for a different recipient", () => {
+    assert.equal(chooseWahaRecipientChatId("201012345678@c.us", false), "201012345678@c.us");
+  });
+
+  test("rejects malformed or empty recipient identifiers", () => {
+    assert.equal(chooseWahaRecipientChatId("201012345678", false), null);
+    assert.equal(chooseWahaRecipientChatId(null, false), null);
+    assert.equal(chooseWahaRecipientChatId("", true), null);
   });
 });
 
