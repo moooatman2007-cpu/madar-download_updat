@@ -1146,94 +1146,58 @@ async function finalizeConfirmedSentReconciliations(
   supabase: any,
   scopedTeacherId?: string,
 ): Promise<{ finalized: number; errors: string[] }> {
-  let query = supabase
-    .from("notification_delivery_attempts")
-    .select(
-      "attempt_id, claim_token, event_type, event_id, teacher_id, student_id, provider_message_id",
-    )
-    .eq("provider_status", "SENT")
-    .eq("reconciliation_status", "CONFIRMED_SENT");
+  const { data: candidates, error: candidatesError } = await supabase.rpc(
+    "list_notification_sent_reconciliation_candidates_v1",
+    {
+      p_teacher_id: scopedTeacherId || null,
+      p_limit: 50,
+    },
+  );
 
-  if (scopedTeacherId) {
-    query = query.eq("teacher_id", scopedTeacherId);
+  if (candidatesError) {
+    return { finalized: 0, errors: [candidatesError.message] };
   }
-
-  const { data: attempts, error: attemptsError } = await query.limit(50);
-
-  if (attemptsError) {
-    return { finalized: 0, errors: [attemptsError.message] };
-  }
-
-  const eventTableByType = EVENT_TABLE_BY_TYPE;
-  const sourceColumnByType = SOURCE_COLUMN_BY_TYPE;
 
   let finalized = 0;
   const errors: string[] = [];
 
-  for (const attempt of attempts || []) {
-    if (scopedTeacherId && attempt.teacher_id !== scopedTeacherId) {
-      continue;
-    }
-
-    const eventType = attempt.event_type as keyof typeof eventTableByType;
-    const tableName = eventTableByType[eventType];
-    const sourceColumn = sourceColumnByType[eventType];
-
-    if (!tableName || !sourceColumn || !attempt.provider_message_id) {
-      continue;
-    }
-
-    let eventQuery = supabase
-      .from(tableName)
-      .select(`id, teacher_id, student_id, claim_token, status, manual_send_requested_at, manual_send_requested_by, manual_send_request_key, ${sourceColumn}`)
-      .eq("id", attempt.event_id)
-      .eq("status", "FAILED")
-      .not("manual_send_requested_at", "is", null)
-      .not("manual_send_requested_by", "is", null)
-      .not("manual_send_request_key", "is", null);
-
-    if (scopedTeacherId) {
-      eventQuery = eventQuery.eq("teacher_id", scopedTeacherId);
-    }
-
-    const { data: event, error: eventError } = await eventQuery.maybeSingle();
-
-    if (eventError) {
-      errors.push(`${attempt.attempt_id}: ${eventError.message}`);
-      continue;
-    }
-
-    if (!event || event.claim_token !== attempt.claim_token) {
-      continue;
-    }
-
-    const sourceId = event[sourceColumn];
+  for (const candidate of candidates || []) {
+    const eventType = candidate.event_type as keyof typeof EVENT_TABLE_BY_TYPE;
     if (
-      event.teacher_id !== attempt.teacher_id ||
-      (scopedTeacherId && event.teacher_id !== scopedTeacherId) ||
-      event.student_id !== attempt.student_id ||
-      !sourceId
+      !EVENT_TABLE_BY_TYPE[eventType] ||
+      !candidate.attempt_id ||
+      !candidate.claim_token ||
+      !candidate.event_id ||
+      !candidate.teacher_id ||
+      !candidate.student_id ||
+      !candidate.source_id ||
+      !candidate.provider_message_id
     ) {
-      errors.push(`${attempt.attempt_id}: event identity mismatch`);
+      errors.push(`Invalid confirmed-send reconciliation candidate: ${candidate.attempt_id || "UNKNOWN"}`);
+      continue;
+    }
+
+    if (scopedTeacherId && candidate.teacher_id !== scopedTeacherId) {
+      errors.push(`${candidate.attempt_id}: tenant boundary mismatch`);
       continue;
     }
 
     const result = await finalizeNotificationSentV2(supabase, {
-      attemptId: attempt.attempt_id,
-      claimToken: attempt.claim_token,
-      eventId: event.id,
+      attemptId: candidate.attempt_id,
+      claimToken: candidate.claim_token,
+      eventId: candidate.event_id,
       eventType,
-      teacherId: event.teacher_id,
-      studentId: event.student_id,
-      sourceId,
+      teacherId: candidate.teacher_id,
+      studentId: candidate.student_id,
+      sourceId: candidate.source_id,
       channel: "WHATSAPP",
-      wahaMessageId: attempt.provider_message_id,
+      wahaMessageId: candidate.provider_message_id,
     });
 
     if (result.success) {
       finalized += 1;
     } else if (result.error) {
-      errors.push(`${attempt.attempt_id}: ${result.error}`);
+      errors.push(`${candidate.attempt_id}: ${result.error}`);
     }
   }
 
@@ -1374,6 +1338,7 @@ export interface WorkerCycleOptions {
   eventId?: string | null;
   eventType?: "ABSENCE" | "HOMEWORK" | "RECITATION" | "EXAM" | "MONTHLY_REPORT" | null;
   dryRun?: boolean;
+  includeQueueCounts?: boolean;
 }
 
 export async function runWorkerCycle(
@@ -1388,6 +1353,10 @@ export async function runWorkerCycle(
   const isDryRun = options?.dryRun === true;
   const targetEventId = options?.eventId?.trim() || null;
   const targetEventType = options?.eventType || null;
+  // The scheduled global worker does not need dashboard queue counts.
+  // Keep counts for targeted or teacher-scoped invocations only.
+  const includeQueueCounts = options?.includeQueueCounts ??
+    Boolean(targetEventId || targetEventType || scopedTeacherId);
 
   const allEventTypes = ["ABSENCE", "HOMEWORK", "RECITATION", "EXAM", "MONTHLY_REPORT"] as const;
   const eventTypesToProcess = targetEventType ? [targetEventType] : allEventTypes;
@@ -1736,10 +1705,6 @@ export async function runWorkerCycle(
           error = wrapperRes.error;
         }
 
-        console.log(
-          `Diagnostic: Type=${type}, HasData=${data != null}, HasError=${error != null}`
-        );
-
         if (error) {
           results[type].error = `Claim error: ${error.message}`;
           break;
@@ -1847,23 +1812,25 @@ export async function runWorkerCycle(
       }
     }
 
-    try {
-      let pendingCountQuery = supabase
-        .from(EVENT_TABLE_BY_TYPE[type])
-        .select("id", { count: "exact", head: true })
-        .eq("status", "PENDING")
-        .not("manual_send_requested_at", "is", null)
-        .not("manual_send_requested_by", "is", null)
-        .not("manual_send_request_key", "is", null)
-        .lt("attempts", 3);
-      if (scopedTeacherId) {
-        pendingCountQuery = pendingCountQuery.eq("teacher_id", scopedTeacherId);
+    if (includeQueueCounts) {
+      try {
+        let pendingCountQuery = supabase
+          .from(EVENT_TABLE_BY_TYPE[type])
+          .select("id", { count: "exact", head: true })
+          .eq("status", "PENDING")
+          .not("manual_send_requested_at", "is", null)
+          .not("manual_send_requested_by", "is", null)
+          .not("manual_send_request_key", "is", null)
+          .lt("attempts", 3);
+        if (scopedTeacherId) {
+          pendingCountQuery = pendingCountQuery.eq("teacher_id", scopedTeacherId);
+        }
+        const { count } = await pendingCountQuery;
+        results[type].remainingPendingCount = count ?? 0;
+        results[type].hasMorePending = (count ?? 0) > 0;
+        results[type].completed = (count ?? 0) === 0 && results[type].failedCount === 0;
+      } catch (_err) {
       }
-      const { count } = await pendingCountQuery;
-      results[type].remainingPendingCount = count ?? 0;
-      results[type].hasMorePending = (count ?? 0) > 0;
-      results[type].completed = (count ?? 0) === 0 && results[type].failedCount === 0;
-    } catch (_err) {
     }
   }
 
@@ -1889,7 +1856,10 @@ export async function runWorkerCycle(
     totalFailed,
     totalRemaining,
     capacityLimitReached: anyCapacityLimit,
-    allCompleted: totalRemaining === 0 && totalFailed === 0,
+    queueCountsIncluded: includeQueueCounts,
+    allCompleted: includeQueueCounts
+      ? totalRemaining === 0 && totalFailed === 0
+      : null,
   };
 
   return results;
