@@ -93,6 +93,7 @@ class ReportsViewModel(
     private val _notificationStatus = MutableStateFlow(NotificationDeliveryStatus.IDLE)
     private val _lastBatchSummary = MutableStateFlow<NotificationBatchSummary?>(null)
     private var lastBatchDeliveryItems: List<ManualNotificationDeliveryStatusQueryItem> = emptyList()
+    private var lastBatchDeliverySources: Map<String, String> = emptyMap()
     private val _alreadySentSourceIds = MutableStateFlow<Set<String>>(emptySet())
     private val _isLoading = MutableStateFlow(false)
     private val _loadError = MutableStateFlow<Pair<String?, Boolean>>(null to false)
@@ -696,6 +697,7 @@ class ReportsViewModel(
                     ManualNotificationDeliveryStatusQueryItem(it.eventType, it.eventId)
                 }
                 lastBatchDeliveryItems = deliveryItems
+                lastBatchDeliverySources = batch.items.associate { it.eventId to it.sourceId }
                 val delivery = pollNotificationDeviceDelivery(deliveryItems)
                 val deliveredCount = delivery?.deliveredCount ?: 0
                 val readCount = delivery?.readCount ?: 0
@@ -902,12 +904,9 @@ class ReportsViewModel(
                     .map { it.eventId }
                     .toSet()
                 if (newlyDeliveredIds.isNotEmpty()) {
-                    // Source IDs are recovered by matching the latest batch query
-                    // to the returned event IDs. Query order is preserved by RPC.
-                    val newlyDeliveredSources = lastBatchDeliveryItems
-                        .zip(delivery.items)
-                        .filter { it.second.eventId in newlyDeliveredIds }
-                        .map { it.first.eventId }
+                    val newlyDeliveredSources = lastBatchDeliverySources
+                        .filterKeys { it in newlyDeliveredIds }
+                        .values
                         .toSet()
                     if (newlyDeliveredSources.isNotEmpty()) {
                         _alreadySentSourceIds.update { it + newlyDeliveredSources }
@@ -926,6 +925,7 @@ class ReportsViewModel(
     fun clearBatchSummary() {
         _lastBatchSummary.value = null
         lastBatchDeliveryItems = emptyList()
+        lastBatchDeliverySources = emptyMap()
     }
 
     internal fun calculateTopStudents(
