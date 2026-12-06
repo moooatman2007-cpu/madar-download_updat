@@ -4,6 +4,7 @@ import android.util.Log
 import com.example.core.model.ApproveRecitationResultDto
 import com.example.core.model.ManualNotificationResultDto
 import com.example.core.model.ManualNotificationDeliveryStatusDto
+import com.example.core.model.ManualNotificationBatchRequestDto
 import com.example.core.model.NotificationEvent
 import com.example.core.model.PendingRecitationNotificationDto
 import com.example.data.SupabaseClientProvider
@@ -388,6 +389,59 @@ class SupabaseNotificationEventRepository(
         }
     }
 
+
+    override suspend fun requestManualNotificationBatch(
+        items: List<ManualNotificationSourceRef>,
+        requestKeyPrefix: String
+    ): Result<ManualNotificationBatchRequestDto> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+
+        val uniqueItems = items
+            .filter { it.eventType.trim().isNotBlank() && it.sourceId.trim().isNotBlank() }
+            .distinctBy { "${it.eventType.trim().uppercase()}:${it.sourceId.trim()}" }
+        if (uniqueItems.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("لا توجد مستلمين صالحين لتسجيل الدفعة."))
+        }
+        if (uniqueItems.size > 500) {
+            return@withContext Result.failure(IllegalArgumentException("لا يمكن تسجيل أكثر من 500 إشعار في الدفعة الواحدة."))
+        }
+
+        try {
+            val params = buildJsonObject {
+                put("p_items", JsonArray(uniqueItems.map { item ->
+                    buildJsonObject {
+                        put("event_type", item.eventType.trim().uppercase())
+                        put("source_id", item.sourceId.trim())
+                    }
+                }))
+            }
+            val response = client.postgrest.rpc(
+                "request_manual_whatsapp_notification_batch_v1",
+                parameters = params
+            ).decodeSingle<ManualNotificationBatchRequestDto>()
+
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تسجيل دفعة إشعارات واتساب."))
+            }
+            if (response.totalCount != uniqueItems.size || response.items.size != uniqueItems.size) {
+                return@withContext Result.failure(
+                    IllegalStateException("استجابة تسجيل الدفعة غير مكتملة: تم تسجيل ${response.totalCount} من ${uniqueItems.size} مستلم.")
+                )
+            }
+            if (response.failedCount > 0) {
+                return@withContext Result.failure(
+                    IllegalStateException("تعذر تسجيل الدفعة بالكامل؛ عدد الحالات الفاشلة: ${response.failedCount}")
+                )
+            }
+            Result.success(response)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseNotifRepo", "requestManualNotificationBatch failed: ${e.message}", e)
+            Result.failure(Exception("فشل تسجيل دفعة إشعارات واتساب بالكامل: ${e.message ?: "خطأ غير معروف"}", e))
+        }
+    }
 
     override suspend fun getManualNotificationDeliveryStatus(
         items: List<ManualNotificationSourceRef>
