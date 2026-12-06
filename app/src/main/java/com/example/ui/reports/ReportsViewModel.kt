@@ -92,6 +92,7 @@ class ReportsViewModel(
     private val _notificationMessage = MutableStateFlow<String?>(null)
     private val _notificationStatus = MutableStateFlow(NotificationDeliveryStatus.IDLE)
     private val _lastBatchSummary = MutableStateFlow<NotificationBatchSummary?>(null)
+    private val _lastBatchRefs = MutableStateFlow<List<ManualNotificationSourceRef>>(emptyList())
     private val _alreadySentSourceIds = MutableStateFlow<Set<String>>(emptySet())
     private val _isLoading = MutableStateFlow(false)
     private val _loadError = MutableStateFlow<Pair<String?, Boolean>>(null to false)
@@ -630,6 +631,7 @@ class ReportsViewModel(
                 val uniqueRefs = deliveryRefs.distinctBy {
                     "${it.eventType.uppercase()}:${it.sourceId}"
                 }
+                _lastBatchRefs.value = uniqueRefs
 
                 // A worker call is only a processing trigger. Its aggregate success count
                 // must never be used to mark every member of a batch as sent.
@@ -853,8 +855,76 @@ class ReportsViewModel(
         _notificationMessage.value = null
     }
 
+    fun refreshLastBatchDeliveryStatus() {
+        if (_isSendingNotification.value) return
+        val refs = _lastBatchRefs.value
+        val previous = _lastBatchSummary.value
+        if (refs.isEmpty() || previous == null) return
+
+        viewModelScope.launch {
+            _isSendingNotification.value = true
+            _notificationStatus.value = NotificationDeliveryStatus.SENDING
+            try {
+                notificationEventRepository.getManualNotificationDeliveryStatus(refs)
+                    .onSuccess { status ->
+                        val delivered = status.deliveredCount.coerceIn(0, refs.size)
+                        val pending = status.pendingCount.coerceAtLeast(0)
+                        val failed = status.failedCount.coerceAtLeast(0)
+                        val hasExactCount = status.totalCount == refs.size && status.items.size == refs.size
+                        val confirmedIds = status.items
+                            .filter { it.deliveryState == "DELIVERED" }
+                            .map { it.sourceId }
+                            .toSet()
+                        _alreadySentSourceIds.update { it + confirmedIds }
+
+                        val deliveryStatus = when {
+                            hasExactCount && delivered == refs.size && pending == 0 && failed == 0 ->
+                                NotificationDeliveryStatus.SENT
+                            hasExactCount && pending == 0 && failed > 0 ->
+                                NotificationDeliveryStatus.FAILED
+                            else -> NotificationDeliveryStatus.QUEUED
+                        }
+                        val message = when (deliveryStatus) {
+                            NotificationDeliveryStatus.SENT ->
+                                "تم تأكيد وصول كل الإشعارات إلى أجهزة أولياء الأمور: $delivered من ${refs.size} ✅"
+                            NotificationDeliveryStatus.FAILED ->
+                                "تأكيد وصول الأجهزة: $delivered من ${refs.size}، وفشل مؤكد: $failed. راجع حالات الفشل قبل أي إعادة إرسال."
+                            else ->
+                                "تأكيد وصول الأجهزة: $delivered من ${refs.size}. قيد الإرسال أو انتظار تأكيد واتساب: $pending. لم نحتسب أي رسالة غير مؤكدة على أنها وصلت."
+                        }
+                        val updated = previous.copy(
+                            deliveredCount = delivered,
+                            pendingDeliveryCount = pending,
+                            providerFailedCount = failed,
+                            failedCount = failed,
+                            message = if (hasExactCount) message else "تعذر مطابقة عدد حالات التسليم مع عدد المستلمين؛ لا يمكن إعلان اكتمال الدفعة."
+                                ,
+                            deliveryStatus = if (hasExactCount) deliveryStatus else NotificationDeliveryStatus.QUEUED
+                        )
+                        _lastBatchSummary.value = updated
+                        _notificationStatus.value = updated.deliveryStatus
+                        _notificationMessage.value = updated.message
+                    }
+                    .onFailure { error ->
+                        _notificationStatus.value = previous.deliveryStatus
+                        _notificationMessage.value =
+                            "تعذر تحديث حالة وصول الإشعارات: ${error.message ?: "خطأ غير معروف"}. لم يتم تغيير حالة أي مستلم."
+                    }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _notificationStatus.value = previous.deliveryStatus
+                _notificationMessage.value =
+                    "تعذر تحديث حالة وصول الإشعارات: ${error.message ?: "خطأ غير معروف"}."
+            } finally {
+                _isSendingNotification.value = false
+            }
+        }
+    }
+
     fun clearBatchSummary() {
         _lastBatchSummary.value = null
+        _lastBatchRefs.value = emptyList()
     }
 
     internal fun calculateTopStudents(
