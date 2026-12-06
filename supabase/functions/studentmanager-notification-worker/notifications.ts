@@ -36,7 +36,7 @@ export function extractWahaChatIdFromMessageId(messageId: string | null | undefi
   const secondSeparator = messageId.indexOf("_", firstSeparator + 1);
   if (firstSeparator < 0 || secondSeparator <= firstSeparator + 1) return null;
   const chatId = messageId.slice(firstSeparator + 1, secondSeparator).trim();
-  return /^(?:\d+@c\.us|\d+@lid|\d+-\d+@g\.us)$/i.test(chatId) ? chatId : null;
+  return /^(?:\d+@c\.us|\d+@lid|\d+(?:-\d+)?@g\.us)$/i.test(chatId) ? chatId : null;
 }
 
 export function chooseWahaRecipientChatId(candidate: any, isOwnPhone = false): string | null {
