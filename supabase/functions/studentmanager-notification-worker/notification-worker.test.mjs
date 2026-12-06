@@ -257,6 +257,10 @@ describe("Notification Worker Production-Grade Idempotency & Reconciliation (12 
           return { data: [], error: null };
         }
 
+        if (funcName === "requeue_confirmed_waha_ack_errors_v1") {
+          return { data: { ok: true, requeued_count: 0 }, error: null };
+        }
+
         if (funcName.startsWith("claim_")) {
           let eventType = "ABSENCE";
           if (funcName.includes("homework")) eventType = "HOMEWORK";
