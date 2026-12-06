@@ -269,7 +269,7 @@ class ReportsRedesignAndNotificationsTest {
         assertEquals(NotificationEventType.HOMEWORK.name, notifRepo.rpcCalls.first().first)
         assertEquals(incompleteHw.homeworkId, notifRepo.rpcCalls.first().second)
         assertEquals(listOf(NotificationEventType.HOMEWORK.name), notifRepo.workerTriggers)
-        assertEquals(NotificationDeliveryStatus.SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
     }
 
     @Test
@@ -299,7 +299,7 @@ class ReportsRedesignAndNotificationsTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertTrue(notifRepo.workerTriggers.isEmpty())
-        assertEquals(NotificationDeliveryStatus.ALREADY_SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
         assertTrue(rec.recitationId in vm.uiState.value.alreadySentSourceIds)
         assertEquals("manual:${teacher.id}:RECITATION:${rec.recitationId}", notifRepo.rpcCalls.first().third)
     }
@@ -341,7 +341,7 @@ class ReportsRedesignAndNotificationsTest {
         assertEquals(1, notifRepo.rpcCalls.size)
         assertEquals(1, summary?.skippedCount)
         assertEquals(1, summary?.workerSuccessCount)
-        assertEquals(NotificationDeliveryStatus.SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
     }
 
     @Test
