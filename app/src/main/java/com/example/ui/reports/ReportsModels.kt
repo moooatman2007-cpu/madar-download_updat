@@ -96,7 +96,12 @@ data class NotificationBatchSummary(
     val deliveryStatus: NotificationDeliveryStatus = NotificationDeliveryStatus.IDLE,
     val workerClaimedCount: Int = 0,
     val workerSuccessCount: Int = 0,
-    val workerFailedCount: Int = 0
+    val workerFailedCount: Int = 0,
+    val deviceDeliveredCount: Int = 0,
+    val deviceReadCount: Int = 0,
+    val serverSentCount: Int = 0,
+    val pendingDeliveryCount: Int = 0,
+    val missingDeliveryCount: Int = 0
 )
 
 enum class GroupReportMode(val labelAr: String) {
