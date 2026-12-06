@@ -39,6 +39,15 @@ export function formatParentPhone(phone: string): string {
   return clean;
 }
 
+export function extractWahaChatIdFromMessageId(messageId: string | null | undefined): string | null {
+  if (typeof messageId !== "string" || !messageId.startsWith("true_")) return null;
+  const firstSeparator = messageId.indexOf("_");
+  const secondSeparator = messageId.indexOf("_", firstSeparator + 1);
+  if (firstSeparator < 0 || secondSeparator <= firstSeparator + 1) return null;
+  const chatId = messageId.slice(firstSeparator + 1, secondSeparator).trim();
+  return /^(?:\d+@c\.us|\d+@lid|\d+-\d+@g\.us)$/i.test(chatId) ? chatId : null;
+}
+
 export function extractWahaMessageId(resData: any): string | null {
   if (!resData) return null;
   if (typeof resData.id === "string" && resData.id.trim().length > 0) {
@@ -1341,6 +1350,107 @@ export interface WorkerCycleOptions {
   includeQueueCounts?: boolean;
 }
 
+async function reconcileLatestWahaMessageAcks(
+  supabase: any,
+  config: WorkerConfig,
+  scopedTeacherId?: string
+): Promise<{ claimed: number; checked: number; updated: number; errors: number; skipped: number }> {
+  if (!config.wahaBaseUrl || !config.wahaApiKey) {
+    return { claimed: 0, checked: 0, updated: 0, errors: 0, skipped: 0 };
+  }
+
+  const { data: candidates, error: claimError } = await supabase.rpc(
+    "claim_notification_ack_reconciliation_candidates_v1",
+    {
+      p_teacher_id: scopedTeacherId || null,
+      p_limit: 10,
+    }
+  );
+
+  if (claimError) {
+    console.error("[notification-worker] WAHA ack reconciliation claim failed:", claimError.message);
+    return { claimed: 0, checked: 0, updated: 0, errors: 1, skipped: 0 };
+  }
+
+  const rows = Array.isArray(candidates) ? candidates : [];
+  const outcomes = await Promise.all(rows.map(async (candidate: any) => {
+    const sessionName = typeof candidate?.session_name === "string" ? candidate.session_name : "";
+    const messageId = typeof candidate?.provider_message_id === "string"
+      ? candidate.provider_message_id
+      : "";
+    const chatId = extractWahaChatIdFromMessageId(messageId);
+
+    if (!sessionName || !messageId || !chatId) {
+      return { checked: 0, updated: 0, errors: 0, skipped: 1 };
+    }
+
+    const url =
+      `${config.wahaBaseUrl}/api/${encodeURIComponent(sessionName)}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}?downloadMedia=false`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+
+    try {
+      const response = await fetch(url, {
+        method: "GET",
+        headers: {
+          "X-Api-Key": config.wahaApiKey,
+          Accept: "application/json",
+        },
+        signal: controller.signal,
+      });
+
+      if (!response.ok) {
+        return { checked: 1, updated: 0, errors: 0, skipped: 0 };
+      }
+
+      const message = await response.json();
+      const ack = Number(message?.ack);
+      if (!Number.isInteger(ack) || ack < -1 || ack > 4) {
+        return { checked: 1, updated: 0, errors: 0, skipped: 0 };
+      }
+
+      const { error: persistError } = await supabase.rpc("record_waha_message_ack_v1", {
+        p_session_name: sessionName,
+        p_provider_message_id: messageId,
+        p_ack: ack,
+        p_ack_name: typeof message?.ackName === "string" ? message.ackName : null,
+      });
+
+      if (persistError) {
+        console.error("[notification-worker] WAHA ack persistence failed:", persistError.message);
+        return { checked: 1, updated: 0, errors: 1, skipped: 0 };
+      }
+
+      return { checked: 1, updated: 1, errors: 0, skipped: 0 };
+    } catch (error) {
+      // A lookup failure is not evidence that WhatsApp failed to deliver the message.
+      // Keep the attempt non-retriable and let the throttled reconciler check it later.
+      return { checked: 1, updated: 0, errors: 1, skipped: 0 };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }));
+
+  const summary = outcomes.reduce(
+    (acc, item) => ({
+      checked: acc.checked + item.checked,
+      updated: acc.updated + item.updated,
+      errors: acc.errors + item.errors,
+      skipped: acc.skipped + item.skipped,
+    }),
+    { checked: 0, updated: 0, errors: 0, skipped: 0 }
+  );
+
+  if (summary.updated > 0 || summary.errors > 0) {
+    console.log("[notification-worker] WAHA ack reconciliation:", {
+      claimed: rows.length,
+      ...summary,
+    });
+  }
+
+  return { claimed: rows.length, ...summary };
+}
+
 export async function runWorkerCycle(
   config: WorkerConfig,
   scopedTeacherId?: string,
@@ -1579,6 +1689,12 @@ export async function runWorkerCycle(
     const confirmedReconciliations = await finalizeConfirmedSentReconciliations(supabase, scopedTeacherId);
     results.confirmedReconciliations = confirmedReconciliations;
   }
+
+  results.ackReconciliation = await reconcileLatestWahaMessageAcks(
+    supabase,
+    config,
+    scopedTeacherId
+  );
 
   // Automatic recovery is intentionally disabled. A failed send must be
   // re-requested from Reports through the manual RPC; this prevents Cron from
