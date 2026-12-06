@@ -387,7 +387,7 @@ class ReportsRedesignAndNotificationsTest {
         vm.sendMonthlyReportNotification(s1, saved) { ok, _ -> sentOk = ok }
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertTrue(sentOk)
+        assertFalse("Monthly report is not confirmed until WAHA acknowledges device delivery", sentOk)
         assertEquals(NotificationEventType.MONTHLY_REPORT.name, notifRepo.rpcCalls.first().first)
         assertEquals(saved.reportId, notifRepo.rpcCalls.first().second)
     }
