@@ -736,10 +736,20 @@ class ManualWhatsAppNotificationFlowTest {
         val exactServerJson = """
             {
               "ok": true,
-              "status": "PENDING",
-              "event_id": "abbfabc4-826d-42c6-9bf2-3f864bdf39ce",
-              "idempotent": false,
-              "already_sent": false
+              "input_count": 1,
+              "total_count": 1,
+              "requested_count": 1,
+              "idempotent_count": 0,
+              "already_sent_count": 0,
+              "duplicate_count": 0,
+              "items": [{
+                "event_type": "ABSENCE",
+                "source_id": "att-pending-check",
+                "event_id": "abbfabc4-826d-42c6-9bf2-3f864bdf39ce",
+                "status": "PENDING",
+                "idempotent": false,
+                "already_sent": false
+              }]
             }
         """.trimIndent()
         val realRepo = buildTestSupabaseRepo(exactServerJson)
@@ -786,10 +796,20 @@ class ManualWhatsAppNotificationFlowTest {
             """
             {
               "ok": true,
-              "status": "SENT",
-              "event_id": "evt-already-sent-2",
-              "idempotent": true,
-              "already_sent": true
+              "input_count": 1,
+              "total_count": 1,
+              "requested_count": 0,
+              "idempotent_count": 0,
+              "already_sent_count": 1,
+              "duplicate_count": 0,
+              "items": [{
+                "event_type": "ABSENCE",
+                "source_id": "att-already-sent",
+                "event_id": "evt-already-sent-2",
+                "status": "SENT",
+                "idempotent": true,
+                "already_sent": true
+              }]
             }
             """.trimIndent()
         )
