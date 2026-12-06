@@ -658,6 +658,16 @@ class ReportsViewModel(
                     return@launch
                 }
 
+                // Events already accepted by WAHA must be protected from duplicate sends,
+                // even while waiting for the separately tracked DEVICE acknowledgement.
+                val previouslyAcceptedSources = batch.items
+                    .filter { it.alreadySent }
+                    .map { it.sourceId }
+                    .toSet()
+                if (previouslyAcceptedSources.isNotEmpty()) {
+                    _alreadySentSourceIds.update { it + previouslyAcceptedSources }
+                }
+
                 var workerClaimed = 0
                 var workerSuccess = 0
                 var workerFailed = 0
