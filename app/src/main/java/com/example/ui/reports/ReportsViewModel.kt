@@ -536,7 +536,7 @@ class ReportsViewModel(
                             delivered = status.deliveredCount.coerceIn(0, uniqueRefs.size)
                             pending = status.pendingCount.coerceAtLeast(0)
                             providerFailed = status.failedCount.coerceAtLeast(0)
-                            registrationFailed = status.items.count { it.deliveryState == "NOT_FOUND" }
+                            registrationFailed = maxOf(registrationFailed, status.items.count { it.deliveryState == "NOT_FOUND" })
 
                             // Only DEVICE-or-better acknowledgement is shown as delivered.
                             val confirmedIds = status.items
