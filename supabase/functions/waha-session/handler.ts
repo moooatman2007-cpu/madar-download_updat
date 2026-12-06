@@ -1201,7 +1201,7 @@ export async function handleWahaSessionRequest(
       // Ensure existing sessions subscribe to per-message delivery acknowledgements.
       // This is an explicit user-triggered connection test, so it is the safe point
       // to reconcile an older session config before showing "connected".
-      if (sessionExists && wahaWebhookSecret && !webhookConfigured) {
+      if (sessionExists && isWorkingStatus(rawStatus) && wahaWebhookSecret && !webhookConfigured) {
         const reconcileResult = await reconcileSessionConfig(sessionData?.config);
         if (!reconcileResult.ok) {
           return jsonResponse(
