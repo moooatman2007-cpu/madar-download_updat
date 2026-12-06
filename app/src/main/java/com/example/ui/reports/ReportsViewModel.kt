@@ -394,158 +394,31 @@ class ReportsViewModel(
         report: MonthlyReport,
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        if (_isSendingNotification.value) return
         if (student.parentPhone.isBlank()) {
-            val msg = "لا يوجد رقم هاتف مسجل لولي الأمر."
+            val message = "لا يوجد رقم هاتف مسجل لولي الأمر."
             _notificationStatus.value = NotificationDeliveryStatus.NO_PHONE
-            _notificationMessage.value = msg
-            onComplete(false, msg)
+            _notificationMessage.value = message
+            onComplete(false, message)
             return
         }
         if (report.reportId.isBlank() || student.studentId.isBlank()) {
-            val msg = "معرّف التقرير الشهري أو الطالب غير صالح."
+            val message = "معرّف التقرير الشهري أو الطالب غير صالح."
             _notificationStatus.value = NotificationDeliveryStatus.FAILED
-            _notificationMessage.value = msg
-            onComplete(false, msg)
+            _notificationMessage.value = message
+            onComplete(false, message)
             return
         }
 
-        viewModelScope.launch {
-            _isSendingNotification.value = true
-            try {
-                val teacherId = _teacherId.value.takeIf { it.isNotBlank() }
-                    ?: teacherRepository.fetchCurrentTeacher()?.id?.takeIf { it.isNotBlank() }
-                    ?: "teacher"
-                val requestKey = "manual:$teacherId:${NotificationEventType.MONTHLY_REPORT.name}:${report.reportId}"
-
-                val manualResult = notificationEventRepository.requestManualNotification(
-                    eventType = NotificationEventType.MONTHLY_REPORT.name,
-                    sourceId = report.reportId,
-                    requestKey = requestKey
-                ).getOrElse { err ->
-                    val msg = err.message ?: "فشل تسجيل طلب إشعار التقرير الشهري"
-                    _notificationStatus.value = NotificationDeliveryStatus.FAILED
-                    _notificationMessage.value = "فشل الإرسال: $msg"
-                    onComplete(false, msg)
-                    return@launch
-                }
-
-                when (manualResult) {
-                    is ManualNotificationRequestResult.Failed -> {
-                        _notificationStatus.value = NotificationDeliveryStatus.FAILED
-                        _notificationMessage.value = "فشل الإرسال: ${manualResult.message}"
-                        onComplete(false, manualResult.message)
-                    }
-                    is ManualNotificationRequestResult.AlreadySent -> {
-                        _alreadySentSourceIds.update { it + report.reportId }
-                        val msg = "تم إرسال إشعار التقرير الشهري مسبقاً دون إعادة إرسال ✓"
-                        _notificationStatus.value = NotificationDeliveryStatus.ALREADY_SENT
-                        _notificationMessage.value = msg
-                        onComplete(true, msg)
-                    }
-                    is ManualNotificationRequestResult.Requested,
-                    is ManualNotificationRequestResult.Idempotent -> {
-                        _notificationStatus.value = NotificationDeliveryStatus.SENDING
-                        when (val workerResult = notificationEventRepository.triggerNotificationWorker(NotificationEventType.MONTHLY_REPORT.name)) {
-                            is NotificationWorkerResult.Success -> {
-                                if (workerResult.failedCount == 0 && workerResult.successCount > 0) {
-                                    _alreadySentSourceIds.update { it + report.reportId }
-                                }
-                                val msg = "تم إرسال رسالة التقرير الشهري بنجاح ✅"
-                                _notificationStatus.value = NotificationDeliveryStatus.SENT
-                                _notificationMessage.value = msg
-                                onComplete(true, msg)
-                            }
-                            is NotificationWorkerResult.NoEligibleEvents -> {
-                                val msg = "تم تسجيل طلب الإرسال، لكن لم يعثر العامل على حدث مؤهل للمعالجة"
-                                _notificationStatus.value = NotificationDeliveryStatus.NO_ELIGIBLE_EVENT
-                                _notificationMessage.value = msg
-                                onComplete(false, msg)
-                            }
-                            is NotificationWorkerResult.Error -> {
-                                val msg = "تم تسجيل طلب الإرسال، لكن فشل الإرسال: ${workerResult.message}"
-                                _notificationStatus.value = NotificationDeliveryStatus.FAILED
-                                _notificationMessage.value = msg
-                                onComplete(false, msg)
-                            }
-                            is NotificationWorkerResult.Skipped -> {
-                                val msg = "تم تسجيل طلب الإرسال (${workerResult.reason})"
-                                _notificationStatus.value = NotificationDeliveryStatus.QUEUED
-                                _notificationMessage.value = msg
-                                onComplete(true, msg)
-                            }
-                        }
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                val msg = "فشل الإرسال: ${e.message ?: "خطأ غير معروف"}"
-                _notificationStatus.value = NotificationDeliveryStatus.FAILED
-                _notificationMessage.value = msg
-                onComplete(false, msg)
-            } finally {
-                _isSendingNotification.value = false
-            }
-        }
-    }
-
-    fun getAbsentStudentsForCurrentGroup(): List<StudentDailyAttendance> = _uiState.value.groupDailyReport?.absentStudents ?: emptyList()
-    fun getRecitationsForCurrentGroup(): List<StudentDailyRecitation> = _uiState.value.groupDailyReport?.dailyRecitations ?: emptyList()
-    fun getExamsForCurrentGroup(): List<StudentDailyExam> = _uiState.value.groupDailyReport?.dailyExams ?: emptyList()
-    fun getAbsentStudentsForCurrentGrade(): List<StudentDailyAttendance> = _uiState.value.gradeDailyReport?.absentStudents ?: emptyList()
-    fun getRecitationsForCurrentGrade(): List<StudentDailyRecitation> = _uiState.value.gradeDailyReport?.dailyRecitations ?: emptyList()
-    fun getExamsForCurrentGrade(): List<StudentDailyExam> = _uiState.value.gradeDailyReport?.dailyExams ?: emptyList()
-
-    fun getNotificationRecipients(eventType: NotificationEventType): List<NotificationRecipient> {
-        val state = _uiState.value
-        val useGrade = state.selectedTab == ReportsTab.GRADE_DAILY
-        val absentList = if (useGrade) state.gradeDailyReport?.absentStudents else state.groupDailyReport?.absentStudents
-        val recList = if (useGrade) state.gradeDailyReport?.dailyRecitations else state.groupDailyReport?.dailyRecitations
-        val examList = if (useGrade) state.gradeDailyReport?.dailyExams else state.groupDailyReport?.dailyExams
-        val reportDate = if (useGrade) state.gradeDailyReport?.date else state.groupDailyReport?.date
-
-        return when (eventType) {
-            NotificationEventType.ABSENCE -> (absentList ?: emptyList()).map {
-                NotificationRecipient(
-                    studentId = it.student.studentId,
-                    studentName = it.student.fullName,
-                    parentPhone = it.student.parentPhone.takeIf { p -> p.isNotBlank() },
-                    sourceId = it.attendance?.attendanceId ?: "",
-                    notificationType = NotificationEventType.ABSENCE,
-                    previewDetails = "غائب في تاريخ ${reportDate ?: state.selectedDate}",
-                    isSelectable = it.student.parentPhone.isNotBlank() && it.attendance != null,
-                    isSelected = it.student.parentPhone.isNotBlank() && it.attendance != null,
-                    deliveryStatus = if (it.student.parentPhone.isBlank()) NotificationDeliveryStatus.NO_PHONE else NotificationDeliveryStatus.IDLE
-                )
-            }
-            NotificationEventType.RECITATION -> (recList ?: emptyList()).map {
-                NotificationRecipient(
-                    studentId = it.student.studentId,
-                    studentName = it.student.fullName,
-                    parentPhone = it.student.parentPhone.takeIf { p -> p.isNotBlank() },
-                    sourceId = it.recitation.recitationId,
-                    notificationType = NotificationEventType.RECITATION,
-                    previewDetails = "${it.recitation.title}: ${it.recitation.score}/${it.recitation.maxScore}",
-                    isSelectable = it.student.parentPhone.isNotBlank(),
-                    isSelected = it.student.parentPhone.isNotBlank(),
-                    deliveryStatus = if (it.student.parentPhone.isBlank()) NotificationDeliveryStatus.NO_PHONE else NotificationDeliveryStatus.IDLE
-                )
-            }
-            NotificationEventType.EXAM -> (examList ?: emptyList()).map {
-                NotificationRecipient(
-                    studentId = it.student.studentId,
-                    studentName = it.student.fullName,
-                    parentPhone = it.student.parentPhone.takeIf { p -> p.isNotBlank() },
-                    sourceId = it.exam.examId,
-                    notificationType = NotificationEventType.EXAM,
-                    previewDetails = "${it.exam.examName}: ${it.exam.score}/${it.exam.maxScore}",
-                    isSelectable = it.student.parentPhone.isNotBlank(),
-                    isSelected = it.student.parentPhone.isNotBlank(),
-                    deliveryStatus = if (it.student.parentPhone.isBlank()) NotificationDeliveryStatus.NO_PHONE else NotificationDeliveryStatus.IDLE
-                )
-            }
-            else -> emptyList()
+        val recipient = NotificationRecipient(
+            studentId = student.studentId,
+            studentName = student.fullName,
+            parentPhone = student.parentPhone,
+            sourceId = report.reportId,
+            notificationType = NotificationEventType.MONTHLY_REPORT,
+            previewDetails = "التقرير الشهري"
+        )
+        sendBatchNotifications(listOf(recipient)) { summary ->
+            onComplete(summary.deliveryStatus == NotificationDeliveryStatus.SENT, summary.message)
         }
     }
 
