@@ -228,6 +228,8 @@ export async function resolveWahaRecipient(
   const headers: Record<string, string> = { Accept: "application/json" };
   if (wahaApiKey) headers["X-Api-Key"] = wahaApiKey;
 
+  // A matching connected-account phone means this is a self-recipient.
+  // WEBJS requires its @lid for self chats; never fall back to @c.us.
   let isOwnPhone = Boolean(
     connectedPhone && formatParentPhone(connectedPhone) === formattedPhone
   );
@@ -266,6 +268,7 @@ export async function resolveWahaRecipient(
     // Continue with the regular contact/LID resolution paths.
   }
 
+  // Prefer WAHA's phone-to-LID lookup before considering check-exists.
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6000);
@@ -325,6 +328,7 @@ export async function resolveWahaRecipient(
     // Continue to the session LID list.
   }
 
+  // WEBJS may expose the current account LID only in the session LID list.
   try {
     const lidsRes = await fetch(
       `${wahaBaseUrl}/api/${sessionEncoded}/lids`,
@@ -523,6 +527,29 @@ export async function finalizeNotificationSentV2(
 }
 
 
+export async function finalizeNotificationFailedV2(
+  supabase: any,
+  params: {
+    attemptId: string;
+    claimToken: string;
+    eventId: string;
+    eventType: string;
+    providerError?: string | null;
+  },
+): Promise<{ success: boolean; error?: string }> {
+  const { error } = await supabase.rpc("finalize_notification_failed_v2", {
+    p_attempt_id: params.attemptId,
+    p_claim_token: params.claimToken,
+    p_event_id: params.eventId,
+    p_event_type: params.eventType,
+    p_provider_error: params.providerError || null,
+  });
+
+  return error
+    ? { success: false, error: error.message }
+    : { success: true };
+}
+
 export function hasManualNotificationAuthorization(event: any): boolean {
   return Boolean(
     event &&
@@ -578,12 +605,28 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
   }
 
   const recordFailed = async (errorMsg: string) => {
-    await recordDeliveryAttempt(supabase, {
+    const recorded = await recordDeliveryAttempt(supabase, {
       attemptId,
       claimToken,
       providerStatus: "FAILED",
       providerError: errorMsg,
     });
+    if (recorded.error) {
+      console.error(`Failed to persist confirmed-not-sent attempt ${attemptId}: ${recorded.error}`);
+      return { success: false, error: recorded.error };
+    }
+
+    const finalized = await finalizeNotificationFailedV2(supabase, {
+      attemptId,
+      claimToken,
+      eventId: event.id,
+      eventType,
+      providerError: errorMsg,
+    });
+    if (!finalized.success) {
+      console.error(`Failed to finalize confirmed-not-sent event ${event.id}: ${finalized.error}`);
+    }
+    return finalized;
   };
 
   const finalizeConfirmedSend = async (
@@ -984,11 +1027,20 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
   }
 
   if (providerStatus === "FAILED") {
+    const finalized = await finalizeNotificationFailedV2(supabase, {
+      attemptId,
+      claimToken,
+      eventId: event.id,
+      eventType,
+      providerError: sendError || "WAHA send failed",
+    });
     return {
       success: false,
       reconciled: false,
       duplicatePrevented: false,
-      error: sendError || "WAHA send failed",
+      error: finalized.success
+        ? (sendError || "WAHA send failed")
+        : `${sendError || "WAHA send failed"}; event finalization failed: ${finalized.error}`,
     };
   }
 
