@@ -377,8 +377,7 @@ private fun BatchDeliveryStatusBanner(
     summary: NotificationBatchSummary,
     onDismiss: () -> Unit
 ) {
-    val isSuccess = summary.deliveryStatus == NotificationDeliveryStatus.SENT ||
-        summary.deliveryStatus == NotificationDeliveryStatus.ALREADY_SENT
+    val isSuccess = summary.deliveryStatus == NotificationDeliveryStatus.SENT
     val accent = when (summary.deliveryStatus) {
         NotificationDeliveryStatus.SENT -> EmeraldGreen
         NotificationDeliveryStatus.ALREADY_SENT -> PrimaryIndigo
