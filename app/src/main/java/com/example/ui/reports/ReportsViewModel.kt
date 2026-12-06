@@ -674,17 +674,17 @@ class ReportsViewModel(
                 var workerSuccess = 0
                 var workerFailed = 0
                 val workerErrors = mutableListOf<String>()
-                val eventTypesToKick = batch.items
-                    .filterNot { it.alreadySent }
-                    .map { it.eventType }
-                    .distinct()
+                val needsWorkerKick = batch.items.any { !it.alreadySent }
 
-                for (eventType in eventTypesToKick) {
-                    when (val workerResult = notificationEventRepository.triggerNotificationWorker(eventType)) {
+                // One global worker kick handles all five event tables in a single
+                // bounded cycle. Calling once per type could block the UI for several
+                // 130-second HTTP waits; cron continues draining the durable queue.
+                if (needsWorkerKick) {
+                    when (val workerResult = notificationEventRepository.triggerNotificationWorker()) {
                         is NotificationWorkerResult.Success -> {
-                            workerClaimed += workerResult.claimedCount
-                            workerSuccess += workerResult.successCount
-                            workerFailed += workerResult.failedCount
+                            workerClaimed = workerResult.claimedCount
+                            workerSuccess = workerResult.successCount
+                            workerFailed = workerResult.failedCount
                         }
                         is NotificationWorkerResult.Error -> workerErrors += workerResult.message
                         is NotificationWorkerResult.NoEligibleEvents -> workerErrors += workerResult.message
