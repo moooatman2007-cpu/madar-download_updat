@@ -4,6 +4,8 @@ import com.example.core.model.NotificationEvent
 import com.example.core.model.NotificationEventType
 import com.example.core.model.PendingRecitationNotificationDto
 import com.example.core.model.ManualNotificationDeliveryStatusDto
+import com.example.core.model.ManualNotificationBatchRequestDto
+import com.example.core.model.ManualNotificationBatchRequestItemDto
 
 data class ManualNotificationSourceRef(
     val eventType: String,
@@ -107,6 +109,70 @@ interface NotificationEventRepository {
     ): Result<ManualNotificationRequestResult> = Result.failure(
         UnsupportedOperationException("requestManualNotification is not implemented")
     )
+
+    suspend fun requestManualNotificationBatch(
+        items: List<ManualNotificationSourceRef>,
+        requestKeyPrefix: String
+    ): Result<ManualNotificationBatchRequestDto> {
+        val uniqueItems = items.distinctBy { "${it.eventType.uppercase()}:${it.sourceId}" }
+        var requested = 0
+        var idempotent = 0
+        var alreadySent = 0
+        var failed = 0
+        val results = mutableListOf<ManualNotificationBatchRequestItemDto>()
+
+        for (item in uniqueItems) {
+            val result = requestManualNotification(
+                eventType = item.eventType,
+                sourceId = item.sourceId,
+                requestKey = "$requestKeyPrefix:${item.eventType}:${item.sourceId}"
+            )
+            result.fold(
+                onSuccess = { value ->
+                    when (value) {
+                        is ManualNotificationRequestResult.Requested -> {
+                            requested++
+                            results.add(ManualNotificationBatchRequestItemDto(
+                                eventType = item.eventType, sourceId = item.sourceId,
+                                eventId = value.eventId, status = value.status
+                            ))
+                        }
+                        is ManualNotificationRequestResult.Idempotent -> {
+                            idempotent++
+                            results.add(ManualNotificationBatchRequestItemDto(
+                                eventType = item.eventType, sourceId = item.sourceId,
+                                eventId = value.eventId, status = value.status, idempotent = true
+                            ))
+                        }
+                        is ManualNotificationRequestResult.AlreadySent -> {
+                            alreadySent++
+                            results.add(ManualNotificationBatchRequestItemDto(
+                                eventType = item.eventType, sourceId = item.sourceId,
+                                eventId = value.eventId, status = value.status, alreadySent = true
+                            ))
+                        }
+                        is ManualNotificationRequestResult.Failed -> {
+                            failed++
+                        }
+                    }
+                },
+                onFailure = { failed++ }
+            )
+        }
+
+        return Result.success(
+            ManualNotificationBatchRequestDto(
+                inputCount = items.size,
+                totalCount = results.size,
+                requestedCount = requested,
+                idempotentCount = idempotent,
+                alreadySentCount = alreadySent,
+                failedCount = failed,
+                duplicateCount = items.size - uniqueItems.size,
+                items = results
+            )
+        )
+    }
 
     /**
      * Retrieves all pending recitation notification events awaiting teacher approval.
