@@ -1578,6 +1578,19 @@ export async function runWorkerCycle(
   if (!targetEventId) {
     const confirmedReconciliations = await finalizeConfirmedSentReconciliations(supabase, scopedTeacherId);
     results.confirmedReconciliations = confirmedReconciliations;
+
+    // Requeue only explicit WAHA ACK=ERROR events. The database routine enforces
+    // manual-send authorization, a bounded retry count, and no DEVICE ACK.
+    const ackRetry = await supabase.rpc("requeue_confirmed_waha_ack_errors_v1", {
+      p_teacher_id: scopedTeacherId || null,
+      p_limit: 50,
+    });
+    if (ackRetry.error) {
+      console.error("WAHA ACK error retry routine failed:", ackRetry.error.message);
+      results.wahaAckRetries = { requeued_count: 0, error: ackRetry.error.message };
+    } else {
+      results.wahaAckRetries = ackRetry.data || { requeued_count: 0 };
+    }
   }
 
   // Automatic recovery is intentionally disabled. A failed send must be
