@@ -588,15 +588,15 @@ class ReportsViewModel(
                             if (skipped > 0) append("؛ تم تخطي $skipped")
                         }
                     }
-                    pending > 0 || unresolvedCount > 0 -> {
+                    pending > 0 -> {
                         finalStatus = NotificationDeliveryStatus.QUEUED
                         finalMessage = buildString {
                             append("تأكيد وصول واتساب إلى أجهزة أولياء الأمور: $delivered من ${uniqueRefs.size}. ")
                             append("قيد الإرسال أو انتظار تأكيد الجهاز: $pending. ")
                             if (providerFailed > 0) append("فشل مؤكد: $providerFailed. ")
-                            if (registrationFailed > 0) append("فشل تسجيل الطلب: $registrationFailed. ")
+                            if (registrationFailed > 0) append("لم يتم تسجيل طلبات إرسال: $registrationFailed. ")
                             if (skipped > 0) append("تم التخطي: $skipped. ")
-                            append("الطلبات غير المكتملة تظل ظاهرة في الطابور؛ لا تعِد إرسالها يدويًا الآن حتى لا تتكرر.")
+                            append("الطلبات المعلقة تظل في الطابور؛ استخدم تحديث الحالة لمعرفة آخر تأكيد من واتساب.")
                         }
                     }
                     registrationFailed > 0 || providerFailed > 0 || uniqueRefs.isEmpty() -> {
@@ -609,6 +609,10 @@ class ReportsViewModel(
                             if (failureReasons.isNotEmpty()) append(failureReasons.distinct().take(3).joinToString("؛ "))
                             if (workerErrors.isNotEmpty()) append("؛ معالج الإشعارات: ${workerErrors.distinct().take(2).joinToString("؛ ")}")
                         }
+                    }
+                    unresolvedCount > 0 -> {
+                        finalStatus = NotificationDeliveryStatus.QUEUED
+                        finalMessage = "تم العثور على بعض السجلات لكن لم يصل تأكيد نهائي لحالتها. الوصول المؤكد: $delivered من ${uniqueRefs.size}. حدّث الحالة قبل إعادة أي إرسال."
                     }
                     else -> {
                         finalStatus = NotificationDeliveryStatus.QUEUED
