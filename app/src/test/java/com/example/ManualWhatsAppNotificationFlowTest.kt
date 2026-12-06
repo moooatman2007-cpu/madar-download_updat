@@ -203,7 +203,7 @@ class ManualWhatsAppNotificationFlowTest {
         assertEquals(1, repo.manualRpcCalls.size)
         assertEquals("ABSENCE", repo.manualRpcCalls[0].eventType)
         assertEquals("attendance-uuid-101", repo.manualRpcCalls[0].sourceId)
-        assertEquals(listOf("ABSENCE"), repo.workerTriggers)
+        assertEquals(listOf<String?>(null), repo.workerTriggers)
         assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
         assertEquals(1, summary?.workerClaimedCount)
         assertEquals(1, summary?.workerSuccessCount)
@@ -345,7 +345,7 @@ class ManualWhatsAppNotificationFlowTest {
         ) { summary = it }
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(listOf("EXAM"), repo.workerTriggers)
+        assertEquals(listOf<String?>(null), repo.workerTriggers)
         assertEquals(1, summary?.createdCount)
         assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
     }
@@ -371,7 +371,7 @@ class ManualWhatsAppNotificationFlowTest {
         assertEquals("att-1", repo.manualRpcCalls[0].sourceId)
         assertEquals("att-2", repo.manualRpcCalls[1].sourceId)
         assertEquals("rec-4", repo.manualRpcCalls[2].sourceId)
-        assertEquals(listOf("ABSENCE", "RECITATION"), repo.workerTriggers)
+        assertEquals(listOf<String?>(null), repo.workerTriggers)
         assertEquals(3, summary?.createdCount)
         assertEquals(1, summary?.skippedCount)
     }
@@ -492,7 +492,7 @@ class ManualWhatsAppNotificationFlowTest {
         assertEquals("RECITATION" to "recitation-id-3", repo.manualRpcCalls[2].eventType to repo.manualRpcCalls[2].sourceId)
         assertEquals("EXAM" to "exam-id-4", repo.manualRpcCalls[3].eventType to repo.manualRpcCalls[3].sourceId)
         assertEquals("MONTHLY_REPORT" to "monthly-report-id-5", repo.manualRpcCalls[4].eventType to repo.manualRpcCalls[4].sourceId)
-        assertEquals(listOf("ABSENCE", "HOMEWORK", "RECITATION", "EXAM", "MONTHLY_REPORT"), repo.workerTriggers)
+        assertEquals(listOf<String?>(null), repo.workerTriggers)
 
         // Verify sendMonthlyReportNotification also uses requestManualNotification
         val student = Student(studentId = "s5", studentCode = "5", fullName = "ط5", gradeId = "g1", parentPhone = "01055555555")
