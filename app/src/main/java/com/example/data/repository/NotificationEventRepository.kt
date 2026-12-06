@@ -3,6 +3,12 @@ package com.example.data.repository
 import com.example.core.model.NotificationEvent
 import com.example.core.model.NotificationEventType
 import com.example.core.model.PendingRecitationNotificationDto
+import com.example.core.model.ManualNotificationDeliveryStatusDto
+
+data class ManualNotificationSourceRef(
+    val eventType: String,
+    val sourceId: String
+)
 
 /**
  * Result abstraction for Notification Event creation operations.
@@ -105,6 +111,16 @@ interface NotificationEventRepository {
     /**
      * Retrieves all pending recitation notification events awaiting teacher approval.
      */
+    /**
+     * Reads delivery state for the exact source records in a manual-send batch.
+     * DELIVERED means WAHA reported DEVICE acknowledgement (ack >= 2).
+     */
+    suspend fun getManualNotificationDeliveryStatus(
+        items: List<ManualNotificationSourceRef>
+    ): Result<ManualNotificationDeliveryStatusDto> = Result.failure(
+        UnsupportedOperationException("getManualNotificationDeliveryStatus is not implemented")
+    )
+
     suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>>
 
     /**
