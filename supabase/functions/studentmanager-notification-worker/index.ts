@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
+import { chooseWahaRecipientChatId } from "./notifications.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -40,11 +41,9 @@ export function formatParentPhone(phone: string): string {
 
 export function extractWahaMessageId(resData: any): string | null {
   if (!resData) return null;
-  // Format 1: serialized string e.g. "true_2010...@c.us_3EB0..."
   if (typeof resData.id === "string" && resData.id.trim().length > 0) {
     return resData.id.trim();
   }
-  // Format 2: object with id or _serialized (WEBJS engine)
   if (resData.id && typeof resData.id === "object") {
     if (typeof resData.id._serialized === "string" && resData.id._serialized.trim().length > 0) {
       return resData.id._serialized.trim();
@@ -53,23 +52,157 @@ export function extractWahaMessageId(resData: any): string | null {
       return resData.id.id.trim();
     }
   }
-  // Format 3: explicit messageId property
   if (typeof resData.messageId === "string" && resData.messageId.trim().length > 0) {
     return resData.messageId.trim();
   }
-  // Format 4: Baileys raw key { key: { id: "3EB0..." } }
   if (resData.key && typeof resData.key === "object" && typeof resData.key.id === "string") {
     return resData.key.id.trim();
   }
-  // Format 5: top-level _serialized
   if (typeof resData._serialized === "string" && resData._serialized.trim().length > 0) {
     return resData._serialized.trim();
   }
   return null;
 }
 
-import { constructNotificationMessage, extractWahaChatIdFromCheckExists } from "./notifications.ts";
+export interface NotificationExtraDetails {
+  title?: string | null;
+  score?: number | string | null;
+  maxScore?: number | string | null;
+  subject?: string | null;
+  examName?: string | null;
+  date?: string | null;
+  teacherName?: string | null;
+  statusText?: string | null;
+  notes?: string | null;
+  month?: number | null;
+  year?: number | null;
+  attendanceRate?: number | null;
+  attendancePresent?: number | null;
+  attendanceTotal?: number | null;
+  recitationAverage?: number | null;
+  recitationCount?: number | null;
+  examAverage?: number | null;
+  examCount?: number | null;
+  teacherNote?: string | null;
+}
 
+export function constructNotificationMessage(
+  eventType: "ABSENCE" | "HOMEWORK" | "RECITATION" | "EXAM" | "MONTHLY_REPORT",
+  studentName: string,
+  extraDetails?: NotificationExtraDetails
+): string {
+  switch (eventType) {
+    case "ABSENCE": {
+      const detailsLines: string[] = [];
+      if (extraDetails?.subject) {
+        detailsLines.push(`📚 المادة: ${extraDetails.subject}`);
+      }
+      const teacherName = extraDetails?.teacherName?.trim() || "";
+      if (teacherName) {
+        detailsLines.push(`👨‍🏫 المعلم: ${teacherName}`);
+      } else {
+        detailsLines.push(`👨‍🏫 المعلم`);
+      }
+      const detailsBlock = detailsLines.length > 0 ? `\n${detailsLines.join("\n")}` : "";
+
+      return `إشعار غياب ⚠️\n\nالسلام عليكم ورحمة الله وبركاته 🌷\n\nنود إحاطة سيادتكم بأن الطالب/ة: *${studentName}*\nتم تسجيل غيابه عن حصة اليوم.${detailsBlock}\n\nنرجو متابعة انتظام الطالب في الحضور حرصاً على مستواه التعليمي.\n\nشكرًا لحسن تعاونكم ❤️`;
+    }
+    case "HOMEWORK": {
+      const detailsLines: string[] = [];
+      if (extraDetails?.title) {
+        detailsLines.push(`📚 عنوان الواجب: ${extraDetails.title}`);
+      }
+      if (extraDetails?.statusText) {
+        detailsLines.push(`📌 الحالة: *${extraDetails.statusText}*`);
+      }
+      if (extraDetails?.notes) {
+        detailsLines.push(`📝 ملاحظة: ${extraDetails.notes}`);
+      }
+      const teacherName = extraDetails?.teacherName?.trim() || "";
+      if (teacherName) {
+        detailsLines.push(`👨‍🏫 المعلم: ${teacherName}`);
+      } else {
+        detailsLines.push(`👨‍🏫 المعلم`);
+      }
+      const detailsBlock = detailsLines.length > 0 ? `\n${detailsLines.join("\n")}\n` : "\nتم تسجيل ومتابعة حالة الواجب في حصة اليوم.\n";
+
+      return `مدار | متابعة الواجب ✍️\n\nالسلام عليكم ورحمة الله وبركاته 🌷\n\nنود إعلامكم بخصوص الواجب المدرسي للطالب/ة: *${studentName}*${detailsBlock}\nمع تمنياتنا بالتفوق المستمر 🌟\nمدار — منصة إدارة ومتابعة الطلاب`;
+    }
+    case "RECITATION": {
+      let recitationInfo = "";
+      if (extraDetails?.title && extraDetails?.score != null) {
+        recitationInfo = `\n📖 التسميع: *${extraDetails.title}*\n🎯 الدرجة: *${extraDetails.score}* من *${extraDetails.maxScore ?? 10}*\n`;
+      } else if (extraDetails?.title) {
+        recitationInfo = `\n📖 التسميع: *${extraDetails.title}*\n`;
+      } else if (extraDetails?.score != null) {
+        recitationInfo = `\n🎯 الدرجة: *${extraDetails.score}* من *${extraDetails.maxScore ?? 10}*\n`;
+      }
+      if (extraDetails?.notes) {
+        recitationInfo += `📝 ملاحظة المعلم: ${extraDetails.notes}\n`;
+      }
+      const teacherName = extraDetails?.teacherName?.trim() || "";
+      const teacherLine = teacherName ? `👨‍🏫 المعلم: ${teacherName}\n` : "👨‍🏫 المعلم\n";
+
+      return `مدار | تقييم التسميع 📖\n\nالسلام عليكم ورحمة الله وبركاته 🌷\n\nنود إعلامكم بنتيجة تسميع القرآن الكريم للطالب/ة: *${studentName}*${recitationInfo ? `\n${recitationInfo}` : "\nتم رصد وتوثيق التسميع في سجل المتابعة بنجاح.\n"}${teacherLine}\nبارك الله فيه ووفقه دائماً 🌟\nمدار — منصة إدارة ومتابعة الطلاب`;
+    }
+    case "EXAM": {
+      let examInfo = "";
+      const examNameStr = extraDetails?.examName || extraDetails?.title;
+      if (examNameStr && extraDetails?.score != null) {
+        examInfo = `\n📝 الاختبار: *${examNameStr}*${extraDetails.subject ? ` (${extraDetails.subject})` : ""}\n🎯 النتيجة: *${extraDetails.score}* من *${extraDetails.maxScore ?? 100}*\n`;
+      } else if (examNameStr) {
+        examInfo = `\n📝 الاختبار: *${examNameStr}*${extraDetails.subject ? ` (${extraDetails.subject})` : ""}\n`;
+      } else if (extraDetails?.score != null) {
+        examInfo = `\n🎯 النتيجة: *${extraDetails.score}* من *${extraDetails.maxScore ?? 100}*\n`;
+      }
+      if (extraDetails?.notes) {
+        examInfo += `📝 الملاحظات: ${extraDetails.notes}\n`;
+      }
+      const teacherName = extraDetails?.teacherName?.trim() || "";
+      const teacherLine = teacherName ? `👨‍🏫 المعلم: ${teacherName}\n` : "👨‍🏫 المعلم\n";
+
+      return `مدار | نتيجة الاختبار 📝\n\nالسلام عليكم ورحمة الله وبركاته 🌷\n\nنود إعلامكم بنتيجة الاختبار للطالب/ة: *${studentName}*${examInfo ? `\n${examInfo}` : "\nتم رصد نتيجة الاختبار في سجل أداء الطالب.\n"}${teacherLine}\nمع تمنياتنا بمزيد من النجاح والتميز 🎯\nمدار — منصة إدارة ومتابعة الطلاب`;
+    }
+    case "MONTHLY_REPORT": {
+      const month = extraDetails?.month;
+      const year = extraDetails?.year;
+      const monthYearLine = (month != null && year != null) ? `🗓 عن شهر: *${month} / ${year}*\n` : "";
+
+      let attendanceLine = "";
+      if (extraDetails?.attendanceTotal != null && extraDetails.attendanceTotal > 0) {
+        const rate = (extraDetails.attendanceRate ?? 0).toFixed(1);
+        attendanceLine = `🟢 نسبة الحضور: *${rate}%* (${extraDetails.attendancePresent ?? 0} من ${extraDetails.attendanceTotal} يوم)\n`;
+      } else if (extraDetails?.attendanceTotal === 0) {
+        attendanceLine = `🟢 نسبة الحضور: *0.0%* (لم تُسجل أيام حضور هذا الشهر)\n`;
+      } else if (extraDetails?.attendanceRate != null) {
+        attendanceLine = `🟢 نسبة الحضور: *${extraDetails.attendanceRate.toFixed(1)}%*\n`;
+      }
+
+      let recitationLine = "";
+      if (extraDetails?.recitationCount != null && extraDetails.recitationCount > 0) {
+        const recRate = (extraDetails.recitationAverage ?? 0).toFixed(1);
+        recitationLine = `📖 معدل التسميع: *${recRate}%* (${extraDetails.recitationCount} تسميع)\n`;
+      } else if (extraDetails?.recitationCount === 0) {
+        recitationLine = `📖 معدل التسميع: لا يوجد تسميع مسجل هذا الشهر\n`;
+      }
+
+      let examLine = "";
+      if (extraDetails?.examCount != null && extraDetails.examCount > 0) {
+        const examRate = (extraDetails.examAverage ?? 0).toFixed(1);
+        examLine = `📝 متوسط الامتحانات: *${examRate}%* (${extraDetails.examCount} اختبار)\n`;
+      } else if (extraDetails?.examCount === 0) {
+        examLine = `📝 متوسط الامتحانات: لا توجد اختبارات مسجلة هذا الشهر\n`;
+      }
+
+      const noteText = extraDetails?.teacherNote?.trim();
+      const noteSection = noteText ? `\n💬 تقييم وملاحظات المعلم:\n${noteText}\n` : "";
+      const teacherName = extraDetails?.teacherName?.trim() || "";
+      const teacherLine = teacherName ? `👨‍🏫 المعلم: ${teacherName}\n` : "👨‍🏫 المعلم\n";
+
+      return `مدار | التقرير الشهري 📊\n\nالسلام عليكم ورحمة الله وبركاته 🌷\n\nإليكم ملخص الأداء الشهري للطالب/ة: *${studentName}*\n${monthYearLine}${attendanceLine}${recitationLine}${examLine}${noteSection}${teacherLine}\nشاكرين حسن تعاونكم الدائم معنا ❤️\nمدار — منصة إدارة ومتابعة الطلاب`;
+    }
+  }
+}
 
 export interface ResolveRecipientResult {
   chatId: string | null;
@@ -82,7 +215,8 @@ export async function resolveWahaRecipient(
   wahaBaseUrl: string,
   wahaApiKey: string,
   sessionName: string,
-  rawPhone: string
+  rawPhone: string,
+  connectedPhone?: string | null,
 ): Promise<ResolveRecipientResult> {
   const formattedPhone = formatParentPhone(rawPhone);
   if (!formattedPhone || formattedPhone.length < 8) {
@@ -91,80 +225,150 @@ export async function resolveWahaRecipient(
 
   const sessionEncoded = encodeURIComponent(sessionName);
   const phoneEncoded = encodeURIComponent(formattedPhone);
-  const headers: Record<string, string> = {
-    Accept: "application/json",
-  };
-  if (wahaApiKey) {
-    headers["X-Api-Key"] = wahaApiKey;
-  }
+  const headers: Record<string, string> = { Accept: "application/json" };
+  if (wahaApiKey) headers["X-Api-Key"] = wahaApiKey;
 
-  // 1. Primary Check: Official WAHA LID lookup endpoint GET /api/{session}/lids/pn/{phone}
+  let isOwnPhone = Boolean(
+    connectedPhone && formatParentPhone(connectedPhone) === formattedPhone
+  );
+
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const lidRes = await fetch(
-      `${wahaBaseUrl}/api/${sessionEncoded}/lids/pn/${phoneEncoded}`,
-      {
-        method: "GET",
-        headers,
-        signal: controller.signal,
-      }
+    const meRes = await fetch(
+      `${wahaBaseUrl}/api/sessions/${sessionEncoded}/me`,
+      { method: "GET", headers },
     );
-    clearTimeout(timer);
-
-    if (lidRes.ok) {
-      const lidData = await lidRes.json();
-      if (lidData && typeof lidData.lid === "string" && lidData.lid.trim().length > 0) {
-        return {
-          chatId: lidData.lid.trim(),
-          lid: lidData.lid.trim(),
-          pn: lidData.pn || `${formattedPhone}@c.us`,
-        };
-      }
-    }
-  } catch (_err) {
-    // Continue to check-exists fallback
-  }
-
-  // 2. Secondary Check: WAHA check-exists endpoint GET /api/contacts/check-exists?phone={phone}&session={session}
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 6000);
-    const checkRes = await fetch(
-      `${wahaBaseUrl}/api/contacts/check-exists?phone=${phoneEncoded}&session=${sessionEncoded}`,
-      {
-        method: "GET",
-        headers,
-        signal: controller.signal,
-      }
-    );
-    clearTimeout(timer);
-
-    if (checkRes.ok) {
-      const checkData = await checkRes.json();
-      if (checkData && checkData.numberExists) {
-        const extractedId = extractWahaChatIdFromCheckExists(checkData);
-        if (extractedId) {
+    if (meRes.ok) {
+      const me = await meRes.json();
+      const serializedId = typeof me?.id === "string"
+        ? me.id.trim()
+        : typeof me?.id?._serialized === "string"
+          ? me.id._serialized.trim()
+          : typeof me?.wid?._serialized === "string"
+            ? me.wid._serialized.trim()
+            : "";
+      const ownIdentity = String(me?.pn || me?.phone || serializedId || "");
+      if (formatParentPhone(ownIdentity) === formattedPhone) {
+        isOwnPhone = true;
+        const ownLid = chooseWahaRecipientChatId(
+          me?.lid || me?.wid?.lid || serializedId,
+          true,
+        );
+        if (ownLid) {
           return {
-            chatId: extractedId,
-            lid: extractedId.endsWith("@lid") ? extractedId : null,
-            pn: typeof checkData.pn === "string" && checkData.pn.trim()
-              ? checkData.pn.trim()
-              : `${formattedPhone}@c.us`,
+            chatId: ownLid,
+            lid: ownLid,
+            pn: `${formattedPhone}@c.us`,
           };
         }
       }
     }
   } catch (_err) {
-    // Ignore error
+    // Continue with the regular contact/LID resolution paths.
   }
 
-  // 3. Explicit Failure Handling when LID cannot be resolved for WEBJS:
-  // Do NOT blindly send @c.us if LID resolution returned null/failed for WEBJS,
-  // as sending directly to @c.us without a LID causes WAHA 500 "No LID for user".
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const lidRes = await fetch(
+        `${wahaBaseUrl}/api/${sessionEncoded}/lids/pn/${phoneEncoded}`,
+        { method: "GET", headers, signal: controller.signal },
+      );
+      if (lidRes.ok) {
+        const lidData = await lidRes.json();
+        const lid = chooseWahaRecipientChatId(lidData?.lid, true);
+        if (lid) {
+          return {
+            chatId: lid,
+            lid,
+            pn: typeof lidData.pn === "string" && lidData.pn.trim()
+              ? lidData.pn.trim()
+              : `${formattedPhone}@c.us`,
+          };
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (_err) {
+    // Continue with check-exists and session LID list.
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    try {
+      const checkRes = await fetch(
+        `${wahaBaseUrl}/api/contacts/check-exists?phone=${phoneEncoded}&session=${sessionEncoded}`,
+        { method: "GET", headers, signal: controller.signal },
+      );
+      if (checkRes.ok) {
+        const checkData = await checkRes.json();
+        const candidates = [checkData?.chatId, checkData?.id, checkData?.lid];
+        for (const candidate of candidates) {
+          const chatId = chooseWahaRecipientChatId(candidate, isOwnPhone);
+          if (checkData?.numberExists === true && chatId) {
+            return {
+              chatId,
+              lid: chatId.endsWith("@lid") ? chatId : null,
+              pn: typeof checkData.pn === "string" && checkData.pn.trim()
+                ? checkData.pn.trim()
+                : `${formattedPhone}@c.us`,
+            };
+          }
+        }
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (_err) {
+    // Continue to the session LID list.
+  }
+
+  try {
+    const lidsRes = await fetch(
+      `${wahaBaseUrl}/api/${sessionEncoded}/lids`,
+      { method: "GET", headers },
+    );
+    if (lidsRes.ok) {
+      const lidsData = await lidsRes.json();
+      const candidates = Array.isArray(lidsData)
+        ? lidsData
+        : Array.isArray(lidsData?.lids)
+          ? lidsData.lids
+          : Array.isArray(lidsData?.data)
+            ? lidsData.data
+            : [];
+      for (const candidate of candidates) {
+        const candidatePn = String(
+          candidate?.pn || candidate?.phone || candidate?.number || "",
+        );
+        const candidateLid = chooseWahaRecipientChatId(
+          candidate?.lid || candidate?.id,
+          true,
+        );
+        if (
+          candidateLid &&
+          formatParentPhone(candidatePn) === formattedPhone
+        ) {
+          return {
+            chatId: candidateLid,
+            lid: candidateLid,
+            pn: `${formattedPhone}@c.us`,
+          };
+        }
+      }
+    }
+  } catch (_err) {
+    // Continue to a safe, explicit failure.
+  }
+
+  const reason = isOwnPhone
+    ? "WAHA matched this phone to the connected account but did not expose its @lid; refusing an unsafe @c.us fallback."
+    : "WAHA did not return a valid recipient chatId.";
   return {
     chatId: null,
-    error: `WAHA recipient resolution failed: No LID found for phone number ${formattedPhone} in session ${sessionName} (WEBJS).`,
+    error: `WAHA recipient resolution failed for ${formattedPhone} in session ${sessionName}: ${reason} No message was sent.`,
   };
 }
 
@@ -262,11 +466,8 @@ export async function checkWahaRecentMessageSent(
     const normalizedTarget = exactMessageText.trim();
 
     for (const msg of messages) {
-      // 1. Must be sent by the teacher's session
       if (msg.fromMe !== true) continue;
 
-      // 2. A valid timestamp is required; without it an old identical message
-      //      must never be associated with the current attempt.
       if (typeof msg.timestamp !== "number" || !Number.isFinite(msg.timestamp)) {
         continue;
       }
@@ -274,7 +475,6 @@ export async function checkWahaRecentMessageSent(
         continue;
       }
 
-      // 3. Exact deterministic fingerprint match with generated message
       const body = typeof msg.body === "string" ? msg.body.trim() : "";
       if (body === normalizedTarget) {
         const id = extractWahaMessageId(msg);
@@ -322,6 +522,17 @@ export async function finalizeNotificationSentV2(
     : { success: true };
 }
 
+
+export function hasManualNotificationAuthorization(event: any): boolean {
+  return Boolean(
+    event &&
+    event.status !== "FAILED" &&
+    event.manual_send_requested_at &&
+    event.manual_send_requested_by &&
+    event.manual_send_request_key
+  );
+}
+
 export async function processNotificationEvent(ctx: ProcessEventContext): Promise<{
   success: boolean;
   reconciled: boolean;
@@ -341,6 +552,10 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
   } = ctx;
   const teacherId = event.teacher_id;
   const studentId = event.student_id;
+
+  if (!hasManualNotificationAuthorization(event)) {
+    return { success: false, reconciled: false, duplicatePrevented: false, error: "Event is not an authorized manual Reports request" };
+  }
 
   let sourceId = "";
 
@@ -398,6 +613,33 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
     };
   }
 
+  // 0b. Eligibility Verification: teacher must be active with a currently valid subscription.
+  // Checked BEFORE any further lookup or WAHA call — a non-eligible teacher gets no message.
+  const { data: eligibility, error: eligibilityErr } = await supabase
+    .from("teachers")
+    .select("account_status, subscription_end_date")
+    .eq("id", teacherId)
+    .maybeSingle();
+
+  const isEligible =
+    !eligibilityErr &&
+    !!eligibility &&
+    eligibility.account_status === "active" &&
+    eligibility.subscription_end_date != null &&
+    new Date(eligibility.subscription_end_date).getTime() >= Date.now();
+
+  if (!isEligible) {
+    await recordFailed(
+      `Teacher not eligible for notifications (account_status=${eligibility?.account_status ?? "unknown"}, subscription_end_date=${eligibility?.subscription_end_date ?? "null"})`,
+    );
+    return {
+      success: false,
+      reconciled: false,
+      duplicatePrevented: false,
+      error: "Teacher not eligible: account inactive or subscription expired/missing",
+    };
+  }
+
   // 1. Strict Tenant Isolation Check: verify student belongs to teacher
   const { data: student, error: studentErr } = await supabase
     .from("students")
@@ -438,8 +680,6 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
     return { success: false, reconciled: false, duplicatePrevented: false, error: "Invalid phone number" };
   }
 
-  // Resolve recipient chatId:
-  // 1. Primary lookup: Check public.teacher_whatsapp_contacts
   let chatId: string | null = null;
   try {
     const { data: contactData, error: contactError } = await supabase
@@ -467,13 +707,13 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
     );
   }
 
-  // 2. Fallback: Resolve recipient chatId (LID or @c.us) via WAHA APIs if not found in contacts
   if (!chatId) {
     const recipientResolution = await resolveWahaRecipient(
       wahaBaseUrl,
       wahaApiKey,
       sessionName,
-      student.parent_phone
+      student.parent_phone,
+      sessionData?.connected_phone,
     );
 
     if (!recipientResolution.chatId) {
@@ -492,24 +732,32 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
     chatId = recipientResolution.chatId;
   }
 
-  // 3. Construct deterministic exact message text BEFORE reconciliation and sendText
-  let extraDetails: {
-    title?: string | null;
-    score?: number | string | null;
-    maxScore?: number | string | null;
-    subject?: string | null;
-    examName?: string | null;
-    month?: number | null;
-    year?: number | null;
-    attendanceRate?: number | null;
-    attendancePresent?: number | null;
-    attendanceTotal?: number | null;
-    recitationAverage?: number | null;
-    recitationCount?: number | null;
-    examAverage?: number | null;
-    examCount?: number | null;
-    teacherNote?: string | null;
-  } | undefined = undefined;
+  let teacherName: string | null = null;
+  let absenceSubject: string | undefined = undefined;
+  try {
+    const { data: teacherRow } = await supabase
+      .from("teachers")
+      .select("full_name, subject, educational_stage")
+      .eq("id", teacherId)
+      .maybeSingle();
+    if (teacherRow && typeof teacherRow.full_name === "string" && teacherRow.full_name.trim().length > 0) {
+      teacherName = teacherRow.full_name.trim();
+    }
+    const teacherStage = typeof teacherRow?.educational_stage === "string" ? teacherRow.educational_stage.trim() : "";
+    const teacherSubject = typeof teacherRow?.subject === "string" ? teacherRow.subject.trim() : "";
+    const isPrimary = teacherStage.includes("ابتدائي");
+    const isPrepOrSec = teacherStage.includes("إعدادي") || teacherStage.includes("اعدادي") || teacherStage.includes("ثانوي");
+
+    if (!isPrimary && isPrepOrSec && teacherSubject.length > 0) {
+      absenceSubject = teacherSubject;
+    }
+  } catch (_tErr) {
+  }
+
+  let extraDetails: NotificationExtraDetails | undefined = {
+    teacherName,
+    subject: eventType === "ABSENCE" ? absenceSubject : undefined,
+  };
 
   if (eventType === "RECITATION" && sourceId) {
     try {
@@ -521,42 +769,13 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
         .maybeSingle();
       if (recData) {
         extraDetails = {
+          teacherName,
           title: recData.title,
           score: recData.score,
           maxScore: recData.max_score,
         };
       }
     } catch (_err) {
-      // Graceful fallback to default recitation template
-    }
-  } else if (eventType === "ABSENCE" && sourceId) {
-    try {
-      // Fetch Attendance to get Group
-      const { data: attData } = await supabase
-        .from("attendance")
-        .select("group_id")
-        .eq("id", sourceId)
-        .maybeSingle();
-
-      // Fetch Teacher info (Name, Stage & Subject)
-      const { data: teacherData } = await supabase
-        .from("teachers")
-        .select("full_name, educational_stage, subject")
-        .eq("id", teacherId)
-        .maybeSingle();
-
-      extraDetails = {
-        title: teacherData?.full_name ?? "المدرس",
-        subject: teacherData?.subject ?? "غير محدد",
-        stage: teacherData?.educational_stage ?? ""
-      };
-    } catch (_err) {
-      // Graceful fallback
-      extraDetails = {
-          title: "المدرس",
-          subject: "غير محدد",
-          stage: ""
-      };
     }
   } else if (eventType === "EXAM" && sourceId) {
     try {
@@ -568,6 +787,7 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
         .maybeSingle();
       if (exData) {
         extraDetails = {
+          teacherName,
           title: exData.exam_name,
           examName: exData.exam_name,
           subject: exData.subject,
@@ -576,7 +796,6 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
         };
       }
     } catch (_err) {
-      // Graceful fallback to default exam template
     }
   } else if (eventType === "MONTHLY_REPORT") {
     if (!sourceId) {
@@ -663,6 +882,7 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
         : null;
 
       extraDetails = {
+        teacherName,
         month: repMonth,
         year: repYear,
         attendanceRate,
@@ -683,7 +903,6 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
 
   const messageText = constructNotificationMessage(eventType, student.full_name, extraDetails);
 
-  // 4. Record the durable attempt before the external provider request.
   const sending = await recordDeliveryAttempt(supabase, {
     attemptId,
     claimToken,
@@ -704,7 +923,6 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
     };
   }
 
-  // 5. External Call to WAHA /api/sendText
   const wahaUrl = `${wahaBaseUrl}/api/sendText`;
   let sendError = "";
   let extractedWahaId: string | null = null;
@@ -717,6 +935,7 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
       headers: {
         "X-Api-Key": wahaApiKey,
         "Content-Type": "application/json",
+        "Accept": "application/json",
       },
       body: JSON.stringify({
         session: sessionName,
@@ -737,8 +956,6 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
     } else {
       const errText = await wahaRes.text();
       sendError = `WAHA send failed (${wahaRes.status}): ${errText}`;
-      // A non-2xx response does not prove that WAHA did not accept or send
-      // the request. Keep it UNKNOWN to prevent a blind resend.
       providerStatus = "UNKNOWN";
     }
   } catch (err: any) {
@@ -775,8 +992,6 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
     };
   }
 
-  // A successful provider response without a durable provider message ID is
-  // uncertain. Probe history only for reconciliation; never resend here.
   if (providerStatus === "UNKNOWN") {
     const nowSec = Math.floor(Date.now() / 1000);
     const recon = await checkWahaRecentMessageSent(
@@ -828,7 +1043,6 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
     }
   }
 
-  // 6. Explicitly reconcile SENT before fenced finalization.
   const reconciled = await reconcileDeliveryAttempt(supabase, {
     attemptId,
     claimToken,
@@ -876,10 +1090,6 @@ export const SOURCE_COLUMN_BY_TYPE = {
   MONTHLY_REPORT: "monthly_report_id",
 } as const;
 
-// ----------------------------------------------------------------------------
-// Worker Handler
-// ----------------------------------------------------------------------------
-
 async function finalizeConfirmedSentReconciliations(
   supabase: any,
   scopedTeacherId?: string,
@@ -923,9 +1133,12 @@ async function finalizeConfirmedSentReconciliations(
 
     let eventQuery = supabase
       .from(tableName)
-      .select(`id, teacher_id, student_id, claim_token, ${sourceColumn}`)
+      .select(`id, teacher_id, student_id, claim_token, status, manual_send_requested_at, manual_send_requested_by, manual_send_request_key, ${sourceColumn}`)
       .eq("id", attempt.event_id)
-      .eq("status", "FAILED");
+      .eq("status", "FAILED")
+      .not("manual_send_requested_at", "is", null)
+      .not("manual_send_requested_by", "is", null)
+      .not("manual_send_request_key", "is", null);
 
     if (scopedTeacherId) {
       eventQuery = eventQuery.eq("teacher_id", scopedTeacherId);
@@ -1019,10 +1232,6 @@ export async function evaluateRequestAuth(
     ? authHeader.slice(7).trim()
     : "";
 
-  // 1. Backend / Cron / Scheduled Worker Path (Global Queue Access)
-  // MUST have a dedicated, strong secret configured (CRON_SECRET or WORKER_SECRET)
-  // Constant-time comparison protects against timing attacks.
-  // NEVER accept SUPABASE_SERVICE_ROLE_KEY as a client-supplied shared secret!
   const configuredSecrets = [env.cronSecret, env.workerSecret].filter(
     (s) => s.trim().length > 0,
   );
@@ -1047,8 +1256,6 @@ export async function evaluateRequestAuth(
     }
   }
 
-  // 2. Authenticated User (Teacher) Path from Client / Android App
-  // Must provide a valid Supabase Auth User JWT
   if (bearerToken.length > 0) {
     try {
       const userClient = createClient(env.supabaseUrl, env.supabaseAnonKey || env.serviceRoleKey, {
@@ -1067,9 +1274,6 @@ export async function evaluateRequestAuth(
         };
       }
 
-      // CRITICAL SECURITY ENFORCEMENT:
-      // Verify that user.id is a genuine, authorized teacher in public.teachers!
-      // This MUST be checked directly against the database, NEVER from client-supplied payload.
       const { data: teacher, error: teacherError } = await adminSupabase
         .from("teachers")
         .select("id")
@@ -1086,7 +1290,6 @@ export async function evaluateRequestAuth(
       }
 
       if (!teacher || !teacher.id) {
-        // Authenticated user exists in Auth, but is NOT a registered teacher!
         return {
           isAuthorized: false,
           statusCode: 403,
@@ -1094,7 +1297,6 @@ export async function evaluateRequestAuth(
         };
       }
 
-      // Teacher is verified. Processing MUST BE SCOPED ONLY to this teacher!
       return {
         isAuthorized: true,
         mode: "SCOPED_TEACHER",
@@ -1109,7 +1311,6 @@ export async function evaluateRequestAuth(
     }
   }
 
-  // 3. Unauthenticated request
   return {
     isAuthorized: false,
     statusCode: 401,
@@ -1141,9 +1342,6 @@ export async function runWorkerCycle(
 
   const results: Record<string, any> = {};
 
-  // --------------------------------------------------------------------------
-  // Mode 1: Dry-Run (Pure Simulation - ZERO database mutations & ZERO WAHA calls)
-  // --------------------------------------------------------------------------
   if (isDryRun) {
     if (targetEventId) {
       const inspectType = targetEventType || "ABSENCE";
@@ -1237,7 +1435,31 @@ export async function runWorkerCycle(
         };
       }
 
-      let extraDetails: any = undefined;
+      let teacherName: string | null = null;
+      let absenceSubject: string | undefined = undefined;
+      try {
+        const { data: teacherRow } = await supabase
+          .from("teachers")
+          .select("full_name, subject, educational_stage")
+          .eq("id", event.teacher_id)
+          .maybeSingle();
+        if (teacherRow && typeof teacherRow.full_name === "string" && teacherRow.full_name.trim().length > 0) {
+          teacherName = teacherRow.full_name.trim();
+        }
+        const teacherStage = typeof teacherRow?.educational_stage === "string" ? teacherRow.educational_stage.trim() : "";
+        const teacherSubject = typeof teacherRow?.subject === "string" ? teacherRow.subject.trim() : "";
+        const isPrimary = teacherStage.includes("ابتدائي");
+        const isPrepOrSec = teacherStage.includes("إعدادي") || teacherStage.includes("اعدادي") || teacherStage.includes("ثانوي");
+
+        if (!isPrimary && isPrepOrSec && teacherSubject.length > 0) {
+          absenceSubject = teacherSubject;
+        }
+      } catch (_tErr) {}
+
+      let extraDetails: NotificationExtraDetails | undefined = {
+        teacherName,
+        subject: inspectType === "ABSENCE" ? absenceSubject : undefined,
+      };
       let sourceId = "";
       if (inspectType === "RECITATION") sourceId = event.recitation_id;
       if (inspectType === "EXAM") sourceId = event.exam_id;
@@ -1250,7 +1472,7 @@ export async function runWorkerCycle(
             .eq("teacher_id", event.teacher_id)
             .maybeSingle();
           if (recData) {
-            extraDetails = { title: recData.title, score: recData.score, maxScore: recData.max_score };
+            extraDetails = { teacherName, title: recData.title, score: recData.score, maxScore: recData.max_score };
           }
         } catch (_err) {}
       } else if (inspectType === "EXAM" && sourceId) {
@@ -1262,7 +1484,7 @@ export async function runWorkerCycle(
             .eq("teacher_id", event.teacher_id)
             .maybeSingle();
           if (exData) {
-            extraDetails = { title: exData.exam_name, examName: exData.exam_name, subject: exData.subject, score: exData.score, maxScore: exData.max_score };
+            extraDetails = { teacherName, title: exData.exam_name, examName: exData.exam_name, subject: exData.subject, score: exData.score, maxScore: exData.max_score };
           }
         } catch (_err) {}
       }
@@ -1303,7 +1525,6 @@ export async function runWorkerCycle(
         waha_called: false,
       };
     } else {
-      // General dry-run without specific event_id
       const dryRunSummary: Record<string, any> = {};
       for (const type of eventTypesToProcess) {
         const tableName = EVENT_TABLE_BY_TYPE[type];
@@ -1333,54 +1554,21 @@ export async function runWorkerCycle(
     }
   }
 
-  // --------------------------------------------------------------------------
-  // Mode 2: Live Processing (Normal or Targeted)
-  // --------------------------------------------------------------------------
-
-  // Finalize already-confirmed provider sends without calling WAHA.
   if (!targetEventId) {
     const confirmedReconciliations = await finalizeConfirmedSentReconciliations(supabase, scopedTeacherId);
     results.confirmedReconciliations = confirmedReconciliations;
   }
 
-  // 1. Recover stale processing events
-  results.recovery = {};
-  if (!targetEventId) {
-    for (const type of eventTypesToProcess) {
-      if (scopedTeacherId) {
-        // Production database currently defines recover_notification_event_v2_core(p_event_type text, p_timeout_minutes integer).
-        // Scoped recovery with p_teacher_id is not yet defined on database.
-        // We explicitly skip executing un-scoped recovery during scoped teacher invocations to preserve tenant isolation,
-        // avoiding sending an unexpected p_teacher_id parameter to PostgREST.
-        results.recovery[type] = {
-          skipped: true,
-          reason: "Scoped recovery requires database migration with p_teacher_id; un-scoped recovery skipped for tenant isolation",
-        };
-        continue;
-      }
+  // Automatic recovery is intentionally disabled. A failed send must be
+  // re-requested from Reports through the manual RPC; this prevents Cron from
+  // turning FAILED/PROCESSING rows into a new send without teacher action.
+  results.recovery = {
+    skipped: true,
+    reason: "Automatic recovery disabled; manual Reports retry is required",
+  };
 
-      try {
-        const rpcParams: Record<string, any> = {
-          p_event_type: type,
-          p_timeout_minutes: 5,
-        };
-        let { data, error } = await supabase.rpc("recover_notification_event_v2_core", rpcParams);
-        if (error) {
-          results.recovery[type] = { success: false, error: error.message };
-        } else {
-          results.recovery[type] = { success: true, recoveredCount: data ?? 0 };
-        }
-      } catch (err: any) {
-        results.recovery[type] = { success: false, error: err?.message || String(err) };
-      }
-    }
-  }
-
-  // 2. Claim and process event types
   const MAX_ITEMS_PER_TYPE_PER_CYCLE = targetEventId ? 1 : 25;
 
-  // Configurable cycle budget (default 120,000 ms = 2 minutes).
-  // Capped at 140,000 ms to guarantee completion comfortably before Supabase's 150s platform ceiling.
   const rawMaxDuration = parseInt(
     Deno.env.get("WORKER_MAX_CYCLE_DURATION_MS") || Deno.env.get("MAX_CYCLE_DURATION_MS") || "120000",
     10
@@ -1411,12 +1599,11 @@ export async function runWorkerCycle(
       completed: false,
     };
 
-    // When targeting a specific event, verify it BEFORE claiming
     if (targetEventId) {
       const tableName = EVENT_TABLE_BY_TYPE[type];
       const { data: targetEvent, error: targetErr } = await supabase
         .from(tableName)
-        .select("id, status, attempts, created_at, teacher_id")
+        .select("id, status, attempts, created_at, teacher_id, manual_send_requested_at, manual_send_requested_by, manual_send_request_key")
         .eq("id", targetEventId)
         .maybeSingle();
 
@@ -1440,9 +1627,11 @@ export async function runWorkerCycle(
         break;
       }
 
-      // CRITICAL PRE-CLAIM SAFETY GUARD:
-      // Verify that targetEventId is the oldest pending event for this teacher that claim RPC will select.
-      // If an older pending event exists, general claim RPC would claim the older event first!
+      if (!hasManualNotificationAuthorization(targetEvent)) {
+        results[type].error = "Target event has no complete manual Reports authorization";
+        break;
+      }
+
       let oldestQuery = supabase
         .from(tableName)
         .select("id")
@@ -1490,7 +1679,6 @@ export async function runWorkerCycle(
         let { data, error } = await supabase.rpc(rpcName, rpcParams);
 
         if (error && scopedTeacherId && error.message.includes("p_teacher_id")) {
-          // Fallback: try wrapper with p_teacher_id
           const wrapperRes = await supabase.rpc(claimRpcByType[type], { p_teacher_id: scopedTeacherId });
           data = wrapperRes.data;
           error = wrapperRes.error;
@@ -1510,6 +1698,10 @@ export async function runWorkerCycle(
         }
 
         const claimedEvent = data.event;
+        if (!hasManualNotificationAuthorization(claimedEvent)) {
+          results[type].error = "Claim RPC returned an event without complete manual Reports authorization";
+          break;
+        }
         if (
           !claimedEvent ||
           !data.attempt_id ||
@@ -1521,7 +1713,6 @@ export async function runWorkerCycle(
           break;
         }
 
-        // CRITICAL DEFENSE-IN-DEPTH TENANT ISOLATION CHECK:
         if (scopedTeacherId && claimedEvent.teacher_id !== scopedTeacherId) {
           console.error(
             `SECURITY ALERT: Claimed event ${claimedEvent.id} belonging to teacher ${claimedEvent.teacher_id} while scoped to teacher ${scopedTeacherId}. Rejecting processing!`
@@ -1530,7 +1721,6 @@ export async function runWorkerCycle(
           break;
         }
 
-        // TARGET EVENT VERIFICATION:
         if (targetEventId && claimedEvent.id !== targetEventId) {
           console.error(`SECURITY ALERT: Claimed event ${claimedEvent.id} does not match target ${targetEventId}!`);
           results[type].error = "Claimed event does not match requested targetEventId";
@@ -1560,11 +1750,9 @@ export async function runWorkerCycle(
         itemsProcessedForType += 1;
 
         if (targetEventId) {
-          // Single target completed, exit immediately
           break;
         }
 
-        // WHATSAPP_SEND_DELAY_MS configuration with environment support and validation (default 10000 ms)
         const rawDelay = parseInt(Deno.env.get("WHATSAPP_SEND_DELAY_MS") || "10000", 10);
         const whatsappSendDelayMs = !isNaN(rawDelay) && rawDelay >= 0 ? rawDelay : 10000;
 
@@ -1574,6 +1762,9 @@ export async function runWorkerCycle(
             .from(EVENT_TABLE_BY_TYPE[type])
             .select("id", { count: "exact", head: true })
             .eq("status", "PENDING")
+            .not("manual_send_requested_at", "is", null)
+            .not("manual_send_requested_by", "is", null)
+            .not("manual_send_request_key", "is", null)
             .lt("attempts", 3);
           if (scopedTeacherId) {
             pendingCheckQuery = pendingCheckQuery.eq("teacher_id", scopedTeacherId);
@@ -1589,7 +1780,6 @@ export async function runWorkerCycle(
         if (hasMorePending && whatsappSendDelayMs > 0) {
           const elapsed = Date.now() - cycleStartTime;
           const remainingBudget = MAX_CYCLE_DURATION_MS - elapsed;
-          // If remaining budget cannot accommodate the delay, yield safely without waiting in vain
           if (remainingBudget <= whatsappSendDelayMs) {
             console.warn(
               `Insufficient time budget remaining (${remainingBudget}ms) for inter-message delay (${whatsappSendDelayMs}ms); yielding cycle safely.`
@@ -1605,12 +1795,14 @@ export async function runWorkerCycle(
       }
     }
 
-    // Query remaining pending count after processing for queue transparency
     try {
       let pendingCountQuery = supabase
         .from(EVENT_TABLE_BY_TYPE[type])
         .select("id", { count: "exact", head: true })
         .eq("status", "PENDING")
+        .not("manual_send_requested_at", "is", null)
+        .not("manual_send_requested_by", "is", null)
+        .not("manual_send_request_key", "is", null)
         .lt("attempts", 3);
       if (scopedTeacherId) {
         pendingCountQuery = pendingCountQuery.eq("teacher_id", scopedTeacherId);
@@ -1620,7 +1812,6 @@ export async function runWorkerCycle(
       results[type].hasMorePending = (count ?? 0) > 0;
       results[type].completed = (count ?? 0) === 0 && results[type].failedCount === 0;
     } catch (_err) {
-      // Ignore count query error in summary
     }
   }
 
@@ -1710,7 +1901,6 @@ Deno.serve(async (req: Request) => {
       if (rawText && rawText.trim().length > 0) {
         const body = JSON.parse(rawText);
         if (body && typeof body === "object") {
-          // 1. dry_run validation
           if (body.dry_run !== undefined) {
             if (typeof body.dry_run !== "boolean") {
               return new Response(
@@ -1721,7 +1911,6 @@ Deno.serve(async (req: Request) => {
             requestOptions.dryRun = body.dry_run;
           }
 
-          // 2. event_type validation
           if (body.event_type !== undefined && body.event_type !== null) {
             const validTypes = ["ABSENCE", "HOMEWORK", "RECITATION", "EXAM", "MONTHLY_REPORT"];
             if (typeof body.event_type !== "string" || !validTypes.includes(body.event_type)) {
@@ -1736,7 +1925,6 @@ Deno.serve(async (req: Request) => {
             requestOptions.eventType = body.event_type as any;
           }
 
-          // 3. event_id validation
           if (body.event_id !== undefined && body.event_id !== null) {
             const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
             if (typeof body.event_id !== "string" || !uuidRegex.test(body.event_id.trim())) {
@@ -1771,7 +1959,7 @@ Deno.serve(async (req: Request) => {
     supabaseUrl,
     serviceRoleKey,
     workerSecret: workerSecret || cronSecret,
-    wahaBaseUrl: Deno.env.get("WAHA_BASE_URL") || "",
+    wahaBaseUrl: (Deno.env.get("WAHA_BASE_URL") || "").replace(/\/+$/, ""),
     wahaApiKey: Deno.env.get("WAHA_API_KEY") || "",
   };
 
@@ -1800,3 +1988,5 @@ Deno.serve(async (req: Request) => {
     );
   }
 });
+
+
