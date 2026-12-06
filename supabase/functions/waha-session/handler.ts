@@ -1096,7 +1096,7 @@ export async function handleWahaSessionRequest(
     }
 
     // =========================================================================
-    // ACTION: TEST_WAHA_CONNECTION (Read-Only Diagnostic Probe)
+    // ACTION: TEST_WAHA_CONNECTION (Connection Probe + Delivery Webhook Reconciliation)
     // =========================================================================
     if (action === "TEST_WAHA_CONNECTION") {
       const startTime = Date.now();
@@ -1197,6 +1197,30 @@ export async function handleWahaSessionRequest(
           }
         })(),
       ]);
+
+      // Ensure existing sessions subscribe to per-message delivery acknowledgements.
+      // This is an explicit user-triggered connection test, so it is the safe point
+      // to reconcile an older session config before showing "connected".
+      if (sessionExists && wahaWebhookSecret && !webhookConfigured) {
+        const reconcileResult = await reconcileSessionConfig(sessionData?.config);
+        if (!reconcileResult.ok) {
+          return jsonResponse(
+            {
+              success: false,
+              reachable: serverReachable,
+              session_exists: true,
+              status: "FAILED",
+              session_status: sessionStatus,
+              raw_session_status: rawStatus,
+              waha_http_status: reconcileResult.status,
+              webhook_configured: false,
+              message: `WhatsApp connection exists, but delivery acknowledgement webhooks could not be configured (status ${reconcileResult.status})${reconcileResult.error ? `: ${reconcileResult.error}` : ""}`,
+            },
+            502
+          );
+        }
+        webhookConfigured = true;
+      }
 
       const diagExtracted = extractSessionDiagnostics(sessionData, errorData, serverInfo, knownSecrets);
       const effectiveRawStatus = sessionExists ? diagExtracted.raw_session_status : rawStatus;
