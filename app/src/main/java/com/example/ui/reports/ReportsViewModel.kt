@@ -586,61 +586,45 @@ class ReportsViewModel(
                     ?: teacherRepository.fetchCurrentTeacher()?.id?.takeIf { it.isNotBlank() }
                     ?: "teacher"
 
-                for (recipient in uniqueRecipients) {
-                    if (recipient.parentPhone.isNullOrBlank() ||
-                        recipient.sourceId.isBlank() ||
-                        recipient.studentId.isBlank()
-                    ) {
-                        skipped++
-                        continue
-                    }
+                val eligibleRecipients = uniqueRecipients.filter { recipient ->
+                    val valid = !recipient.parentPhone.isNullOrBlank() &&
+                        recipient.sourceId.isNotBlank() &&
+                        recipient.studentId.isNotBlank()
+                    if (!valid) skipped++
+                    valid
+                }
+                val eligibleRefs = eligibleRecipients.map { recipient ->
+                    ManualNotificationSourceRef(recipient.notificationType.name, recipient.sourceId)
+                }
+                deliveryRefs.addAll(eligibleRefs)
 
-                    val requestKey = "manual:$currentTeacherId:${recipient.notificationType.name}:${recipient.sourceId}"
-                    try {
-                        notificationEventRepository.requestManualNotification(
-                            eventType = recipient.notificationType.name,
-                            sourceId = recipient.sourceId,
-                            requestKey = requestKey
-                        ).fold(
-                            onSuccess = { result ->
-                                when (result) {
-                                    is ManualNotificationRequestResult.Requested -> {
-                                        requested++
-                                        workerEventTypes.add(recipient.notificationType)
-                                        deliveryRefs.add(
-                                            ManualNotificationSourceRef(recipient.notificationType.name, recipient.sourceId)
-                                        )
-                                    }
-                                    is ManualNotificationRequestResult.Idempotent -> {
-                                        idempotentCount++
-                                        workerEventTypes.add(recipient.notificationType)
-                                        deliveryRefs.add(
-                                            ManualNotificationSourceRef(recipient.notificationType.name, recipient.sourceId)
-                                        )
-                                    }
-                                    is ManualNotificationRequestResult.AlreadySent -> {
-                                        alreadySent++
-                                        deliveryRefs.add(
-                                            ManualNotificationSourceRef(recipient.notificationType.name, recipient.sourceId)
-                                        )
-                                    }
-                                    is ManualNotificationRequestResult.Failed -> {
-                                        registrationFailed++
-                                        if (result.message.isNotBlank()) failureReasons.add(result.message)
-                                    }
+                if (eligibleRefs.isNotEmpty()) {
+                    notificationEventRepository.requestManualNotificationBatch(
+                        items = eligibleRefs,
+                        requestKeyPrefix = "manual:$currentTeacherId"
+                    ).fold(
+                        onSuccess = { batch ->
+                            requested = batch.requestedCount
+                            idempotentCount = batch.idempotentCount
+                            alreadySent = batch.alreadySentCount
+                            registrationFailed = batch.failedCount +
+                                (eligibleRefs.size - batch.totalCount).coerceAtLeast(0)
+                            batch.items
+                                .filterNot { it.alreadySent }
+                                .mapNotNull { item ->
+                                    runCatching { NotificationEventType.valueOf(item.eventType) }.getOrNull()
                                 }
-                            },
-                            onFailure = { error ->
-                                registrationFailed++
-                                error.message?.takeIf { it.isNotBlank() }?.let(failureReasons::add)
-                            }
-                        )
-                    } catch (cancelled: CancellationException) {
-                        throw cancelled
-                    } catch (error: Exception) {
-                        registrationFailed++
-                        error.message?.takeIf { it.isNotBlank() }?.let(failureReasons::add)
-                    }
+                                .forEach(workerEventTypes::add)
+                            if (batch.duplicateCount > 0) skipped += batch.duplicateCount
+                        },
+                        onFailure = { error ->
+                            // The single database transaction may have committed even if the
+                            // HTTP response was lost. Query every intended source below before
+                            // classifying the batch; retrying uses the same deterministic keys.
+                            registrationFailed = eligibleRefs.size
+                            error.message?.takeIf { it.isNotBlank() }?.let(failureReasons::add)
+                        }
+                    )
                 }
 
                 val uniqueRefs = deliveryRefs.distinctBy {
@@ -677,6 +661,7 @@ class ReportsViewModel(
                             delivered = status.deliveredCount.coerceIn(0, uniqueRefs.size)
                             pending = status.pendingCount.coerceAtLeast(0)
                             providerFailed = status.failedCount.coerceAtLeast(0)
+                            registrationFailed = status.items.count { it.deliveryState == "NOT_FOUND" }
 
                             // Only DEVICE-or-better acknowledgement is shown as delivered.
                             val confirmedIds = status.items
