@@ -608,6 +608,45 @@ private fun MonthlyQuickActionSheetContent(
             }
         }
 
+        uiState.lastBatchSummary?.let { summary ->
+            Card(
+                modifier = Modifier.fillMaxWidth().testTag("notification_delivery_summary"),
+                shape = RoundedCornerShape(Dimens.Radius12),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "متابعة وصول التقرير الشهري",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "تم تأكيد الوصول إلى جهاز ولي الأمر: ${summary.deliveredCount} / ${summary.totalCount}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "قيد الإرسال أو انتظار التأكيد: ${summary.pendingDeliveryCount} • فشل مؤكد: ${summary.providerFailedCount}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(summary.message, style = MaterialTheme.typography.bodySmall)
+                    if (summary.deliveryStatus != NotificationDeliveryStatus.SENT) {
+                        OutlinedButton(
+                            onClick = { viewModel.refreshLastBatchDeliveryStatus() },
+                            enabled = !uiState.isSendingNotification,
+                            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Text("تحديث حالة وصول التقرير")
+                        }
+                    }
+                }
+            }
+        }
+
         OutlinedButton(
             onClick = onOpenDetailedMonthlyTab,
             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
