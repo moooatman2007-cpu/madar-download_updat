@@ -74,5 +74,19 @@ Deno.serve(async (req: Request) => {
         .eq("phone_e164", phoneE164);
       return { error };
     },
+    recordMessageAck: async (
+      sessionName: string,
+      providerMessageId: string,
+      ack: number,
+      ackName: string | null
+    ) => {
+      const { data, error } = await supabase.rpc("record_waha_message_ack_v1", {
+        p_session_name: sessionName,
+        p_provider_message_id: providerMessageId,
+        p_ack: ack,
+        p_ack_name: ackName,
+      });
+      return { data: data as Record<string, unknown> | null, error };
+    },
   });
 });
