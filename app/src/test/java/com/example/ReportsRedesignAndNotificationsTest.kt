@@ -84,6 +84,30 @@ class ReportsRedesignAndNotificationsTest {
             return workerHandler(eventType)
         }
 
+        override suspend fun getManualNotificationDeliveryStatus(
+            items: List<ManualNotificationSourceRef>
+        ): Result<ManualNotificationDeliveryStatusDto> = Result.success(
+            ManualNotificationDeliveryStatusDto(
+                totalCount = items.size,
+                deliveredCount = items.size,
+                pendingCount = 0,
+                failedCount = 0,
+                items = items.map { ref ->
+                    ManualNotificationDeliveryItemDto(
+                        eventType = ref.eventType,
+                        sourceId = ref.sourceId,
+                        eventId = "evt-${ref.sourceId}",
+                        eventStatus = "SENT",
+                        providerStatus = "SENT",
+                        reconciliationStatus = "CONFIRMED_SENT",
+                        providerAck = 2,
+                        providerAckName = "DEVICE",
+                        deliveryState = "DELIVERED"
+                    )
+                }
+            )
+        )
+
         override suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>> =
             Result.success(emptyList())
 
@@ -299,7 +323,7 @@ class ReportsRedesignAndNotificationsTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertTrue(notifRepo.workerTriggers.isEmpty())
-        assertEquals(NotificationDeliveryStatus.ALREADY_SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.SENT, summary?.deliveryStatus)
         assertTrue(rec.recitationId in vm.uiState.value.alreadySentSourceIds)
         assertEquals("manual:${teacher.id}:RECITATION:${rec.recitationId}", notifRepo.rpcCalls.first().third)
     }
@@ -341,7 +365,9 @@ class ReportsRedesignAndNotificationsTest {
         assertEquals(1, notifRepo.rpcCalls.size)
         assertEquals(1, summary?.skippedCount)
         assertEquals(1, summary?.workerSuccessCount)
-        assertEquals(NotificationDeliveryStatus.SENT, summary?.deliveryStatus)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
+        assertEquals(1, summary?.deliveredCount)
+        assertEquals(0, summary?.pendingDeliveryCount)
     }
 
     @Test
