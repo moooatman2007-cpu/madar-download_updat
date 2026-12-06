@@ -52,6 +52,7 @@ fun ReportsQuickActionSheet(
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var showConfirmDialog by remember { mutableStateOf(false) }
+    LaunchedEffect(actionType) { viewModel.clearBatchSummary() }
 
     ModalBottomSheet(
         onDismissRequest = { if (!uiState.isSendingNotification) onDismiss() },
@@ -338,6 +339,54 @@ fun ReportsQuickActionSheet(
                             Text(btnText, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
                         }
                     }
+
+                    uiState.lastBatchSummary?.let { summary ->
+                        Card(
+                            modifier = Modifier.fillMaxWidth().testTag("notification_delivery_summary"),
+                            shape = RoundedCornerShape(Dimens.Radius12),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            )
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "متابعة وصول الإشعارات",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "تم تأكيد الوصول إلى الأجهزة: ${summary.deliveredCount} / ${summary.totalCount}",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (summary.deliveredCount == summary.totalCount && summary.deliveryStatus == NotificationDeliveryStatus.SENT)
+                                        EmeraldGreen else MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "قيد الإرسال أو انتظار التأكيد: ${summary.pendingDeliveryCount} • فشل مؤكد: ${summary.providerFailedCount}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = summary.message,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                if (summary.deliveryStatus != NotificationDeliveryStatus.SENT) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.refreshLastBatchDeliveryStatus() },
+                                        enabled = !uiState.isSendingNotification,
+                                        modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp)
+                                    ) {
+                                        if (uiState.isSendingNotification) {
+                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                        }
+                                        Text("تحديث حالة وصول كل مستلم")
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(Dimens.Spacing8))
             }
@@ -383,36 +432,36 @@ fun ReportsQuickActionSheet(
                                         val targets = uiState.quickActionsData.absentCases.filter {
                                             it.attendance?.attendanceId in idsToSend
                                         }
-                                        viewModel.sendAbsenceNotifications(targets) {
+                                        viewModel.sendAbsenceNotifications(targets) { summary ->
                                             showConfirmDialog = false
-                                            onDismiss()
+                                            if (summary.deliveryStatus == NotificationDeliveryStatus.SENT) onDismiss()
                                         }
                                     }
                                     QuickActionType.RECITATION -> {
                                         val targets = uiState.quickActionsData.recitationCases.filter {
                                             it.recitation.recitationId in idsToSend
                                         }
-                                        viewModel.sendRecitationNotifications(targets) {
+                                        viewModel.sendRecitationNotifications(targets) { summary ->
                                             showConfirmDialog = false
-                                            onDismiss()
+                                            if (summary.deliveryStatus == NotificationDeliveryStatus.SENT) onDismiss()
                                         }
                                     }
                                     QuickActionType.EXAM -> {
                                         val targets = uiState.quickActionsData.examCases.filter {
                                             it.exam.examId in idsToSend
                                         }
-                                        viewModel.sendExamNotifications(targets) {
+                                        viewModel.sendExamNotifications(targets) { summary ->
                                             showConfirmDialog = false
-                                            onDismiss()
+                                            if (summary.deliveryStatus == NotificationDeliveryStatus.SENT) onDismiss()
                                         }
                                     }
                                     QuickActionType.INCOMPLETE_HOMEWORK -> {
                                         val targets = uiState.quickActionsData.incompleteHomeworkCases.filter {
                                             it.homework.homeworkId in idsToSend
                                         }
-                                        viewModel.sendIncompleteHomeworkNotifications(targets) {
+                                        viewModel.sendIncompleteHomeworkNotifications(targets) { summary ->
                                             showConfirmDialog = false
-                                            onDismiss()
+                                            if (summary.deliveryStatus == NotificationDeliveryStatus.SENT) onDismiss()
                                         }
                                     }
                                     QuickActionType.MONTHLY_REPORTS -> Unit
