@@ -22,6 +22,17 @@ describe("WAHA provider message ID parsing for ack reconciliation", () => {
     );
   });
 
+  test("extracts WAHA group chat IDs", () => {
+    assert.equal(
+      extractWahaChatIdFromMessageId("true_123123123@g.us_ABCDEF_9999@lid"),
+      "123123123@g.us",
+    );
+    assert.equal(
+      extractWahaChatIdFromMessageId("true_123123123-456@g.us_ABCDEF"),
+      "123123123-456@g.us",
+    );
+  });
+
   test("rejects incoming, malformed, and non-chat IDs without guessing", () => {
     assert.equal(extractWahaChatIdFromMessageId("false_201012345678@c.us_3EB0ABCDEF"), null);
     assert.equal(extractWahaChatIdFromMessageId("true__3EB0ABCDEF"), null);
