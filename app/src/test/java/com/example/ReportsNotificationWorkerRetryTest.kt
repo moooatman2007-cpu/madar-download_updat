@@ -266,7 +266,7 @@ class ReportsNotificationWorkerRetryTest {
                         ManualNotificationDeliveryItemDto(
                             eventType = ref.eventType,
                             sourceId = ref.sourceId,
-                            eventId = "ev_undefined",
+                            eventId = "ev_\${ref.sourceId}",
                             eventStatus = "SENT",
                             providerStatus = "SENT",
                             reconciliationStatus = "CONFIRMED_SENT",
@@ -278,7 +278,7 @@ class ReportsNotificationWorkerRetryTest {
                         ManualNotificationDeliveryItemDto(
                             eventType = ref.eventType,
                             sourceId = ref.sourceId,
-                            eventId = "ev_undefined",
+                            eventId = "ev_\${ref.sourceId}",
                             eventStatus = "PENDING",
                             providerStatus = null,
                             deliveryState = "PENDING"
