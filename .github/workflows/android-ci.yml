@@ -37,10 +37,20 @@ jobs:
 
       # Unit tests and lint must still execute when repository secrets are not set.
       # verifySupabaseConfig is a separate conditional gate to avoid masking test results.
-      - name: Android unit tests and lint
-        run: |
-          chmod +x ./gradlew
-          ./gradlew testDebugUnitTest lintDebug --stacktrace
+      - name: Prepare Gradle wrapper
+        run: chmod +x ./gradlew
+
+      - name: Compile Android debug Kotlin
+        if: always()
+        run: ./gradlew compileDebugKotlin --stacktrace
+
+      - name: Android unit tests
+        if: always()
+        run: ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Android lint
+        if: always()
+        run: ./gradlew lintDebug --stacktrace
 
       - name: Validate Supabase production configuration
         if: env.SUPABASE_URL != '' && env.SUPABASE_PUBLISHABLE_KEY != '' && env.SUPABASE_EDGE_FUNCTION_URL != ''
