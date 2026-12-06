@@ -34,9 +34,11 @@ function makeWebhookReq(bodyObj, opts = {}) {
 function createDeps(initialSession = null, overrides = {}) {
   const upserts = [];
   const logs = [];
+  const ackRecords = [];
   return {
     upserts,
     logs,
+    ackRecords,
     deps: {
       wahaBaseUrl: WAHA_BASE_URL,
       wahaApiKey: WAHA_API_KEY,
@@ -55,6 +57,10 @@ function createDeps(initialSession = null, overrides = {}) {
       updateContact: async () => ({ error: null }),
       insertContact: async () => ({ data: { id: "contact-1" }, error: null }),
       updateContactByTeacherAndPhone: async () => ({ error: null }),
+      recordMessageAck: async (payload) => {
+        ackRecords.push(payload);
+        return { data: { matched_attempts: 1, buffered: false }, error: null };
+      },
       logInfo: (...args) => logs.push(args.join(" ")),
       logWarn: (...args) => logs.push(args.join(" ")),
       logError: (...args) => logs.push(args.join(" ")),
@@ -219,4 +225,67 @@ describe("waha-webhook Handler Audit Tests (DB CHECK Constraints, States & Redac
     assert.equal(json.reason, "Session ownership mismatch");
     assert.equal(upserts.length, 0);
   });
+
+  test("message.ack records outbound DEVICE and READ acknowledgements by provider message id", async () => {
+    const { deps, ackRecords } = createDeps({
+      teacher_id: teacherAId,
+      session_name: `teacher_${teacherAId}`,
+      status: "CONNECTED",
+    });
+    const res = await handleWahaWebhookRequest(
+      makeWebhookReq({
+        event: "message.ack",
+        session: `teacher_${teacherAId}`,
+        payload: {
+          id: "true_201000000000@c.us_ABC123",
+          fromMe: true,
+          ack: 2,
+          ackName: "DEVICE",
+        },
+      }),
+      deps
+    );
+    const json = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(json.processed, true);
+    assert.equal(json.ack_name, "DEVICE");
+    assert.equal(ackRecords.length, 1);
+    assert.equal(ackRecords[0].provider_message_id, "true_201000000000@c.us_ABC123");
+    assert.equal(ackRecords[0].ack, 2);
+    assert.equal(ackRecords[0].ack_name, "DEVICE");
+  });
+
+  test("message.ack ignores inbound messages and rejects persistence failures for WAHA retry", async () => {
+    const { deps, ackRecords } = createDeps({
+      teacher_id: teacherAId,
+      session_name: `teacher_${teacherAId}`,
+      status: "CONNECTED",
+    });
+    const inbound = await handleWahaWebhookRequest(
+      makeWebhookReq({
+        event: "message.ack",
+        session: `teacher_${teacherAId}`,
+        payload: { id: "false_201000000000@c.us_ABC123", fromMe: false, ack: 2 },
+      }),
+      deps
+    );
+    assert.equal(inbound.status, 200);
+    assert.equal((await inbound.json()).ignored, true);
+    assert.equal(ackRecords.length, 0);
+
+    const failedDeps = {
+      ...deps,
+      recordMessageAck: async () => ({ error: { message: "temporary database error" } }),
+    };
+    const failed = await handleWahaWebhookRequest(
+      makeWebhookReq({
+        event: "message.ack",
+        session: `teacher_${teacherAId}`,
+        payload: { id: "true_201000000000@c.us_DEF456", fromMe: true, ack: -1 },
+      }),
+      failedDeps
+    );
+    assert.equal(failed.status, 503);
+  });
+
 });
