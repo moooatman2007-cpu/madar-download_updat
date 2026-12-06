@@ -82,6 +82,66 @@ sealed interface NotificationWorkerResult {
 }
 
 /**
+ * One student notification in an atomic teacher-initiated batch.
+ */
+data class ManualNotificationBatchRequest(
+    val eventType: String,
+    val sourceId: String,
+    val requestKey: String
+)
+
+data class ManualNotificationBatchItemResult(
+    val eventType: String,
+    val sourceId: String,
+    val eventId: String,
+    val status: String?,
+    val alreadySent: Boolean,
+    val idempotent: Boolean
+)
+
+data class ManualNotificationBatchRequestResult(
+    val inputCount: Int,
+    val totalCount: Int,
+    val requestedCount: Int,
+    val idempotentCount: Int,
+    val alreadySentCount: Int,
+    val duplicateCount: Int,
+    val items: List<ManualNotificationBatchItemResult>
+)
+
+data class ManualNotificationDeliveryStatusQueryItem(
+    val eventType: String,
+    val eventId: String
+)
+
+data class ManualNotificationDeliveryStatusItem(
+    val eventType: String,
+    val eventId: String,
+    val status: String,
+    val eventStatus: String? = null,
+    val providerStatus: String? = null,
+    val providerAck: Int? = null,
+    val providerAckName: String? = null,
+    val providerMessageId: String? = null,
+    val deviceDeliveredAt: String? = null,
+    val recipientReadAt: String? = null,
+    val lastError: String? = null
+)
+
+data class ManualNotificationDeliveryStatus(
+    val inputCount: Int,
+    val totalCount: Int,
+    val deliveredCount: Int,
+    val readCount: Int,
+    val serverSentCount: Int,
+    val failedCount: Int,
+    val pendingCount: Int,
+    val missingCount: Int,
+    val allDeviceDelivered: Boolean,
+    val items: List<ManualNotificationDeliveryStatusItem>
+)
+
+/**
  * Contract for inserting notification events, requesting manual WhatsApp delivery via RPC,
  * and triggering processing.
  */
@@ -100,6 +160,61 @@ interface NotificationEventRepository {
         requestKey: String
     ): Result<ManualNotificationRequestResult> = Result.failure(
         UnsupportedOperationException("requestManualNotification is not implemented")
+    )
+
+    /**
+     * Registers a teacher-selected notification batch in one database transaction.
+     * Production implementations must use request_manual_whatsapp_notification_batch_v1.
+     */
+    suspend fun requestManualNotificationBatch(
+        items: List<ManualNotificationBatchRequest>
+    ): Result<ManualNotificationBatchRequestResult> {
+        if (items.isEmpty()) return Result.failure(IllegalArgumentException("لا توجد إشعارات صالحة"))
+        val results = mutableListOf<ManualNotificationBatchItemResult>()
+        var requested = 0
+        var idempotent = 0
+        var alreadySent = 0
+        val unique = items.distinctBy { it.eventType.uppercase() to it.sourceId }
+        for (item in unique) {
+            val result = requestManualNotification(item.eventType, item.sourceId, item.requestKey)
+                .getOrElse { return Result.failure(it) }
+            when (result) {
+                is ManualNotificationRequestResult.Requested -> {
+                    requested++
+                    results += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, false, false)
+                }
+                is ManualNotificationRequestResult.Idempotent -> {
+                    idempotent++
+                    results += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, false, true)
+                }
+                is ManualNotificationRequestResult.AlreadySent -> {
+                    alreadySent++
+                    results += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, true, false)
+                }
+                is ManualNotificationRequestResult.Failed -> return Result.failure(result.error)
+            }
+        }
+        return Result.success(
+            ManualNotificationBatchRequestResult(
+                inputCount = items.size,
+                totalCount = results.size,
+                requestedCount = requested,
+                idempotentCount = idempotent,
+                alreadySentCount = alreadySent,
+                duplicateCount = items.size - unique.size,
+                items = results
+            )
+        )
+    }
+
+    /**
+     * Reads the per-recipient status from the authoritative database ledger.
+     * SENT by WAHA is not treated as device delivery; allDeviceDelivered requires ACK >= DEVICE.
+     */
+    suspend fun getManualNotificationDeliveryStatus(
+        items: List<ManualNotificationDeliveryStatusQueryItem>
+    ): Result<ManualNotificationDeliveryStatus> = Result.failure(
+        UnsupportedOperationException("Manual delivery status is not implemented")
     )
 
     /**
