@@ -1,5 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.8";
-import { chooseWahaRecipientChatId } from "./notifications.ts";
+import { chooseWahaRecipientChatId, extractWahaChatIdFromMessageId } from "./notifications.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -37,15 +37,6 @@ export function formatParentPhone(phone: string): string {
     clean = clean.substring(2);
   }
   return clean;
-}
-
-export function extractWahaChatIdFromMessageId(messageId: string | null | undefined): string | null {
-  if (typeof messageId !== "string" || !messageId.startsWith("true_")) return null;
-  const firstSeparator = messageId.indexOf("_");
-  const secondSeparator = messageId.indexOf("_", firstSeparator + 1);
-  if (firstSeparator < 0 || secondSeparator <= firstSeparator + 1) return null;
-  const chatId = messageId.slice(firstSeparator + 1, secondSeparator).trim();
-  return /^(?:\d+@c\.us|\d+@lid|\d+-\d+@g\.us)$/i.test(chatId) ? chatId : null;
 }
 
 export function extractWahaMessageId(resData: any): string | null {
