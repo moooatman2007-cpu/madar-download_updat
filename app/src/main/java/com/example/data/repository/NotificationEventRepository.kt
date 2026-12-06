@@ -153,17 +153,27 @@ interface NotificationEventRepository {
                         }
                         is ManualNotificationRequestResult.Failed -> {
                             failed++
+                            results.add(ManualNotificationBatchRequestItemDto(
+                                eventType = item.eventType, sourceId = item.sourceId,
+                                status = "FAILED"
+                            ))
                         }
                     }
                 },
-                onFailure = { failed++ }
+                onFailure = {
+                    failed++
+                    results.add(ManualNotificationBatchRequestItemDto(
+                        eventType = item.eventType, sourceId = item.sourceId,
+                        status = "FAILED"
+                    ))
+                }
             )
         }
 
         return Result.success(
             ManualNotificationBatchRequestDto(
                 inputCount = items.size,
-                totalCount = results.size,
+                totalCount = uniqueItems.size,
                 requestedCount = requested,
                 idempotentCount = idempotent,
                 alreadySentCount = alreadySent,
