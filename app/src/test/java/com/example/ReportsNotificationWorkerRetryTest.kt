@@ -3,6 +3,7 @@ package com.example
 import com.example.core.model.EducationalStages
 import com.example.core.model.NotificationEvent
 import com.example.core.model.NotificationEventType
+import com.example.core.model.NotificationDeliveryStatus
 import com.example.core.model.ManualNotificationDeliveryItemDto
 import com.example.core.model.ManualNotificationDeliveryStatusDto
 import com.example.core.model.NotificationRecipient
