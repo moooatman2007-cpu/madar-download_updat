@@ -702,7 +702,8 @@ export async function handleWahaSessionRequest(
         webhooks: [
           {
             url,
-            events: ["message", "session.status"],
+            events: ["message", "message.ack", "session.status"],
+            retries: { policy: "constant", delaySeconds: 2, attempts: 15 },
             hmac: {
               key: secret,
             },
@@ -726,7 +727,7 @@ export async function handleWahaSessionRequest(
         const urlMatch =
           typeof w.url === "string" && w.url.trim() === targetUrl.trim();
         const eventsMatch =
-          Array.isArray(w.events) && (w.events.includes("message") || w.events.includes("*"));
+          Array.isArray(w.events) && (w.events.includes("*") || ["message", "message.ack", "session.status"].every((event) => w.events.includes(event)));
         const hmacKey =
           w.hmac && typeof w.hmac.key === "string" ? w.hmac.key.trim() : "";
         const hmacMatch = hmacKey === secret.trim();
