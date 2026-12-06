@@ -108,6 +108,7 @@ class ManualWhatsAppNotificationFlowTest {
     ) : NotificationEventRepository {
         val createdPendingEvents = mutableListOf<NotificationEvent>()
         val manualRpcCalls = mutableListOf<ManualRpcCall>()
+        val batchCalls = mutableListOf<List<ManualNotificationBatchRequest>>()
         val workerTriggers = mutableListOf<String?>()
 
         override suspend fun createNotificationEvent(event: NotificationEvent): NotificationEventCreationResult {
@@ -123,6 +124,60 @@ class ManualWhatsAppNotificationFlowTest {
             val call = ManualRpcCall(eventType, sourceId, requestKey)
             manualRpcCalls += call
             return rpcHandler(call)
+        }
+
+        override suspend fun requestManualNotificationBatch(
+            items: List<ManualNotificationBatchRequest>
+        ): Result<ManualNotificationBatchRequestResult> {
+            batchCalls += items.toList()
+            if (items.isEmpty() || items.size > 500) {
+                return Result.failure(IllegalArgumentException("Invalid atomic batch size"))
+            }
+            val unique = items.distinctBy { it.eventType.uppercase() to it.sourceId }
+            if (unique.size != items.size) {
+                return Result.failure(IllegalArgumentException("Duplicate event in atomic batch"))
+            }
+
+            val stagedCalls = mutableListOf<ManualRpcCall>()
+            val stagedItems = mutableListOf<ManualNotificationBatchItemResult>()
+            var requested = 0
+            var idempotent = 0
+            var alreadySent = 0
+
+            for (item in unique) {
+                val call = ManualRpcCall(item.eventType, item.sourceId, item.requestKey)
+                val result = rpcHandler(call).getOrElse { return Result.failure(it) }
+                when (result) {
+                    is ManualNotificationRequestResult.Requested -> {
+                        requested++
+                        stagedItems += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, false, false)
+                    }
+                    is ManualNotificationRequestResult.Idempotent -> {
+                        idempotent++
+                        stagedItems += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, false, true)
+                    }
+                    is ManualNotificationRequestResult.AlreadySent -> {
+                        alreadySent++
+                        stagedItems += ManualNotificationBatchItemResult(item.eventType, item.sourceId, result.eventId, result.status, true, false)
+                    }
+                    is ManualNotificationRequestResult.Failed -> return Result.failure(result.error)
+                }
+                stagedCalls += call
+            }
+
+            // Commit fake writes only after every item passes, mirroring the database transaction.
+            manualRpcCalls += stagedCalls
+            return Result.success(
+                ManualNotificationBatchRequestResult(
+                    inputCount = items.size,
+                    totalCount = stagedItems.size,
+                    requestedCount = requested,
+                    idempotentCount = idempotent,
+                    alreadySentCount = alreadySent,
+                    duplicateCount = items.size - stagedItems.size,
+                    items = stagedItems
+                )
+            )
         }
 
         override suspend fun triggerNotificationWorker(eventType: String?): NotificationWorkerResult {
@@ -351,7 +406,7 @@ class ManualWhatsAppNotificationFlowTest {
     }
 
     @Test
-    fun `6_batch_notifications_process_each_student_independently_and_trigger_worker_once_per_type`() = runTest {
+    fun `6_missing_phone_prevents_the_whole_batch_from_being_registered`() = runTest {
         val repo = FakeManualNotificationRepository()
         val vm = buildViewModel(repo)
         testDispatcher.scheduler.advanceUntilIdle()
@@ -367,13 +422,13 @@ class ManualWhatsAppNotificationFlowTest {
         ) { summary = it }
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(3, repo.manualRpcCalls.size)
-        assertEquals("att-1", repo.manualRpcCalls[0].sourceId)
-        assertEquals("att-2", repo.manualRpcCalls[1].sourceId)
-        assertEquals("rec-4", repo.manualRpcCalls[2].sourceId)
-        assertEquals(listOf<String?>(null), repo.workerTriggers)
-        assertEquals(3, summary?.createdCount)
+        assertTrue("One missing phone must stop the complete 4-recipient batch", repo.manualRpcCalls.isEmpty())
+        assertEquals(1, repo.batchCalls.size)
+        assertTrue(repo.workerTriggers.isEmpty())
+        assertEquals(0, summary?.createdCount)
+        assertEquals(0, summary?.failedCount)
         assertEquals(1, summary?.skippedCount)
+        assertEquals(NotificationDeliveryStatus.NO_PHONE, summary?.deliveryStatus)
     }
 
     @Test
@@ -402,7 +457,8 @@ class ManualWhatsAppNotificationFlowTest {
 
         // The production batch RPC is transactional: one invalid event rolls
         // back the complete selection, and the worker is not started.
-        assertEquals(1, repo.manualRpcCalls.size)
+        assertEquals(1, repo.batchCalls.size)
+        assertTrue("A failed transaction must not commit per-item event writes", repo.manualRpcCalls.isEmpty())
         assertTrue(repo.workerTriggers.isEmpty())
         assertEquals(0, summary?.createdCount)
         assertEquals(3, summary?.failedCount)
