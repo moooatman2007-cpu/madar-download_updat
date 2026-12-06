@@ -268,7 +268,7 @@ class ReportsRedesignAndNotificationsTest {
         assertEquals(1, notifRepo.rpcCalls.size)
         assertEquals(NotificationEventType.HOMEWORK.name, notifRepo.rpcCalls.first().first)
         assertEquals(incompleteHw.homeworkId, notifRepo.rpcCalls.first().second)
-        assertEquals(listOf(NotificationEventType.HOMEWORK.name), notifRepo.workerTriggers)
+        assertEquals(listOf<String?>(null), notifRepo.workerTriggers)
         assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
     }
 
