@@ -1151,10 +1151,9 @@ export async function handleWahaSessionRequest(
       let sessionData: any = null;
       let errorData: unknown = null;
 
-      const [serverInfo] = await Promise.all([
-        fetchWahaServerInfo(),
-        (async () => {
-          try {
+      const serverInfo = await fetchWahaServerInfo();
+      try {
+
             const sessionRes = await fetchWithTimeout(
               fetchImpl,
               `${wahaBaseUrl}/api/sessions/${encodeURIComponent(sessionName)}`,
@@ -1261,9 +1260,34 @@ export async function handleWahaSessionRequest(
               rawStatus = "NETWORK_ERROR";
               sessionStatus = "NETWORK_ERROR";
             }
-          }
-        })(),
-      ]);
+      } catch (probeError) {
+        sessionProbeError = redactSensitiveString(
+          probeError instanceof Error ? probeError.message : String(probeError),
+          knownSecrets
+        );
+        safeLog("error", {
+          action,
+          phase: "SESSION_STATUS_PROBE_FAILED",
+          session_name: sessionName,
+          error: sessionProbeError,
+        });
+        try {
+          const pingRes = await fetchWithTimeout(
+            fetchImpl,
+            `${wahaBaseUrl}/api/sessions`,
+            { method: "GET", headers: wahaHeaders },
+            5000
+          );
+          latencyMs = Date.now() - startTime;
+          serverReachable = pingRes.ok || pingRes.status === 401;
+          wahaHttpStatus = pingRes.status;
+        } catch {
+          latencyMs = Date.now() - startTime;
+          serverReachable = false;
+          rawStatus = "NETWORK_ERROR";
+          sessionStatus = "NETWORK_ERROR";
+        }
+      }
 
       const diagExtracted = extractSessionDiagnostics(sessionData, errorData, serverInfo, knownSecrets);
       const effectiveRawStatus = sessionExists ? diagExtracted.raw_session_status : rawStatus;
