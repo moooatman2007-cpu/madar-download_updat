@@ -12,6 +12,9 @@ import com.example.core.model.Student
 import com.example.core.model.Teacher
 import com.example.data.repository.ApproveRecitationResult
 import com.example.data.repository.ManualNotificationRequestResult
+import com.example.data.repository.ManualNotificationDeliveryStatus
+import com.example.data.repository.ManualNotificationDeliveryStatusItem
+import com.example.data.repository.ManualNotificationDeliveryStatusQueryItem
 import com.example.data.repository.ManualNotificationBatchRequest
 import com.example.data.repository.ManualNotificationBatchItemResult
 import com.example.data.repository.ManualNotificationBatchRequestResult
@@ -102,11 +105,16 @@ class ManualWhatsAppNotificationFlowTest {
         },
         var workerHandler: (String?) -> NotificationWorkerResult = {
             NotificationWorkerResult.Success(
-                message = "تم إرسال الرسالة بنجاح (1)",
+                message = "تم تشغيل العامل",
                 claimedCount = 1,
                 successCount = 1,
                 failedCount = 0
             )
+        },
+        var deliveryStatusHandler: suspend (
+            List<ManualNotificationDeliveryStatusQueryItem>
+        ) -> Result<ManualNotificationDeliveryStatus> = {
+            Result.failure(UnsupportedOperationException("Delivery status not configured in this test"))
         }
     ) : NotificationEventRepository {
         val createdPendingEvents = mutableListOf<NotificationEvent>()
@@ -188,6 +196,10 @@ class ManualWhatsAppNotificationFlowTest {
             return workerHandler(eventType)
         }
 
+        override suspend fun getManualNotificationDeliveryStatus(
+            items: List<ManualNotificationDeliveryStatusQueryItem>
+        ): Result<ManualNotificationDeliveryStatus> = deliveryStatusHandler(items)
+
         override suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>> =
             Result.success(emptyList())
 
@@ -207,6 +219,68 @@ class ManualWhatsAppNotificationFlowTest {
             teacherRepository = MockTeacherRepository(teacher),
             notificationEventRepository = repo
         )
+    }
+
+    @Test
+    fun `batch of 100 never reports success when only one device ACK is confirmed`() = runTest {
+        val recipients = (1..100).map { index ->
+            NotificationRecipient(
+                studentId = "student-$index",
+                studentName = "طالب $index",
+                parentPhone = "20100000" + index.toString().padStart(4, '0'),
+                sourceId = "attendance-$index",
+                notificationType = NotificationEventType.ABSENCE,
+                previewDetails = "غياب"
+            )
+        }
+        val statusCalls = AtomicInteger(0)
+        val repo = FakeManualNotificationRepository(
+            deliveryStatusHandler = { items ->
+                assertEquals(100, items.size)
+                if (statusCalls.getAndIncrement() == 0) {
+                    Result.success(
+                        ManualNotificationDeliveryStatus(
+                            inputCount = 100,
+                            totalCount = 100,
+                            deliveredCount = 1,
+                            readCount = 0,
+                            serverSentCount = 0,
+                            failedCount = 0,
+                            pendingCount = 99,
+                            missingCount = 0,
+                            allDeviceDelivered = false,
+                            items = items.mapIndexed { index, item ->
+                                ManualNotificationDeliveryStatusItem(
+                                    eventType = item.eventType,
+                                    eventId = item.eventId,
+                                    status = if (index == 0) "DEVICE_DELIVERED" else "PENDING",
+                                    providerStatus = if (index == 0) "SENT" else "NOT_STARTED",
+                                    providerAck = if (index == 0) 2 else 0
+                                )
+                            }
+                        )
+                    )
+                } else {
+                    Result.failure(UnsupportedOperationException("Stop monitor after assertion"))
+                }
+            }
+        )
+
+        val vm = buildViewModel(repo)
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        var summary: NotificationBatchSummary? = null
+        vm.sendBatchNotifications(recipients) { summary = it }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(1, repo.batchCalls.size)
+        assertEquals(100, repo.batchCalls.single().size)
+        assertEquals(1, repo.workerTriggers.size)
+        assertEquals(100, summary?.totalCount)
+        assertEquals(1, summary?.deviceDeliveredCount)
+        assertEquals(99, summary?.pendingDeliveryCount)
+        assertEquals(NotificationDeliveryStatus.QUEUED, summary?.deliveryStatus)
+        assertTrue(summary?.deliveryStatus != NotificationDeliveryStatus.SENT)
     }
 
     @Test
