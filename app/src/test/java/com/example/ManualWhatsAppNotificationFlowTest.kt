@@ -12,6 +12,9 @@ import com.example.core.model.Student
 import com.example.core.model.Teacher
 import com.example.data.repository.ApproveRecitationResult
 import com.example.data.repository.ManualNotificationRequestResult
+import com.example.data.repository.ManualNotificationBatchRequest
+import com.example.data.repository.ManualNotificationBatchItemResult
+import com.example.data.repository.ManualNotificationBatchRequestResult
 import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockExamRepository
 import com.example.data.repository.MockGradeRepository
