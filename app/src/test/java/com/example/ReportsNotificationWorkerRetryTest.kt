@@ -7,6 +7,9 @@ import com.example.core.model.NotificationRecipient
 import com.example.core.model.Teacher
 import com.example.data.repository.ApproveRecitationResult
 import com.example.data.repository.ManualNotificationRequestResult
+import com.example.data.repository.ManualNotificationBatchRequest
+import com.example.data.repository.ManualNotificationBatchItemResult
+import com.example.data.repository.ManualNotificationBatchRequestResult
 import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockExamRepository
 import com.example.data.repository.MockGradeRepository
@@ -81,6 +84,70 @@ class ReportsNotificationWorkerRetryTest {
         ): Result<ManualNotificationRequestResult> {
             manualRequests.add(Triple(eventType, sourceId, requestKey))
             return manualRequestResultBuilder(eventType, sourceId, requestKey)
+        }
+
+        override suspend fun requestManualNotificationBatch(
+            items: List<ManualNotificationBatchRequest>
+        ): Result<ManualNotificationBatchRequestResult> {
+            if (items.isEmpty() || items.size > 500) {
+                return Result.failure(IllegalArgumentException("Invalid batch size"))
+            }
+            val staged = mutableListOf<ManualNotificationBatchItemResult>()
+            var requested = 0
+            var idempotent = 0
+            var alreadySent = 0
+            val seen = mutableSetOf<Pair<String, String>>()
+
+            for (item in items) {
+                val key = item.eventType.uppercase() to item.sourceId
+                if (!seen.add(key)) {
+                    return Result.failure(IllegalArgumentException("Duplicate batch item"))
+                }
+                val result = manualRequestResultBuilder(
+                    item.eventType,
+                    item.sourceId,
+                    item.requestKey
+                ).getOrElse { return Result.failure(it) }
+
+                when (result) {
+                    is ManualNotificationRequestResult.Requested -> {
+                        requested++
+                        staged += ManualNotificationBatchItemResult(
+                            item.eventType, item.sourceId, result.eventId, result.status,
+                            alreadySent = false, idempotent = false
+                        )
+                    }
+                    is ManualNotificationRequestResult.Idempotent -> {
+                        idempotent++
+                        staged += ManualNotificationBatchItemResult(
+                            item.eventType, item.sourceId, result.eventId, result.status,
+                            alreadySent = false, idempotent = true
+                        )
+                    }
+                    is ManualNotificationRequestResult.AlreadySent -> {
+                        alreadySent++
+                        staged += ManualNotificationBatchItemResult(
+                            item.eventType, item.sourceId, result.eventId, result.status,
+                            alreadySent = true, idempotent = false
+                        )
+                    }
+                    is ManualNotificationRequestResult.Failed ->
+                        return Result.failure(result.error)
+                }
+            }
+
+            manualRequests += items.map { Triple(it.eventType, it.sourceId, it.requestKey) }
+            return Result.success(
+                ManualNotificationBatchRequestResult(
+                    inputCount = items.size,
+                    totalCount = staged.size,
+                    requestedCount = requested,
+                    idempotentCount = idempotent,
+                    alreadySentCount = alreadySent,
+                    duplicateCount = 0,
+                    items = staged
+                )
+            )
         }
 
         override suspend fun triggerNotificationWorker(eventType: String?): NotificationWorkerResult {
