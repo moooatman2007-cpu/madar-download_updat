@@ -94,6 +94,8 @@ class ReportsViewModel(
     private val _lastBatchSummary = MutableStateFlow<NotificationBatchSummary?>(null)
     private var lastBatchDeliveryItems: List<ManualNotificationDeliveryStatusQueryItem> = emptyList()
     private var lastBatchDeliverySources: Map<String, String> = emptyMap()
+    private var batchDeliveryMonitorJob: Job? = null
+    private var batchDeliveryMonitorGeneration: Long = 0L
     private val _alreadySentSourceIds = MutableStateFlow<Set<String>>(emptySet())
     private val _isLoading = MutableStateFlow(false)
     private val _loadError = MutableStateFlow<Pair<String?, Boolean>>(null to false)
@@ -398,10 +400,22 @@ class ReportsViewModel(
         repeat(maxChecks) { index ->
             val result = notificationEventRepository.getManualNotificationDeliveryStatus(items)
             if (result.isSuccess) {
-                latest = result.getOrThrow()
-                val status = latest!!
+                val candidate = result.getOrThrow()
+                if (
+                    candidate.inputCount != items.size ||
+                    candidate.totalCount != items.size ||
+                    candidate.items.size != items.size
+                ) {
+                    // Never trust a partial status response as a complete batch receipt.
+                    continue
+                }
+                latest = candidate
+                val status = candidate
                 val terminalCount = status.deliveredCount + status.failedCount + status.missingCount
-                if (status.allDeviceDelivered || (status.pendingCount == 0 && status.serverSentCount == 0 && terminalCount >= status.totalCount)) {
+                if (
+                    status.allDeviceDelivered ||
+                    (status.pendingCount == 0 && status.serverSentCount == 0 && terminalCount >= status.totalCount)
+                ) {
                     return status
                 }
             } else {
@@ -413,12 +427,147 @@ class ReportsViewModel(
         return latest
     }
 
+    private fun startBatchDeliveryMonitor(
+        items: List<ManualNotificationDeliveryStatusQueryItem>,
+        sourceIdsByEventId: Map<String, String>,
+        expectedCount: Int,
+        generation: Long
+    ) {
+        if (items.isEmpty() || expectedCount <= 0) return
+        batchDeliveryMonitorJob?.cancel()
+        batchDeliveryMonitorJob = viewModelScope.launch {
+            val deadline = System.currentTimeMillis() + 30L * 60L * 1000L
+            var consecutiveErrors = 0
+
+            while (isActive && generation == batchDeliveryMonitorGeneration && System.currentTimeMillis() < deadline) {
+                delay(10_000L)
+                if (generation != batchDeliveryMonitorGeneration) return@launch
+
+                val result = notificationEventRepository.getManualNotificationDeliveryStatus(items)
+                val delivery = result.getOrElse {
+                    consecutiveErrors += 1
+                    if (consecutiveErrors >= 3) {
+                        _notificationStatus.value = NotificationDeliveryStatus.QUEUED
+                        _notificationMessage.value = "الدفعة محفوظة، لكن تعذر تحديث تأكيدات واتساب مؤقتًا. سيستمر العامل في المعالجة، ولم نعلن نجاحًا."
+                    }
+                    continue
+                }
+
+                if (
+                    delivery.inputCount != items.size ||
+                    delivery.totalCount != expectedCount ||
+                    delivery.items.size != items.size
+                ) {
+                    consecutiveErrors += 1
+                    _notificationStatus.value = NotificationDeliveryStatus.QUEUED
+                    _notificationMessage.value = "تم تسجيل الدفعة، لكن رد حالة التسليم غير مكتمل. نعيد التحقق دون اعتبار أي مستلم ناجحًا."
+                    continue
+                }
+                consecutiveErrors = 0
+
+                val deliveredCount = delivery.deliveredCount
+                val readCount = delivery.readCount
+                val serverSentCount = delivery.serverSentCount
+                val failedCount = delivery.failedCount + delivery.missingCount
+                val allConfirmed = delivery.allDeviceDelivered &&
+                    delivery.totalCount == expectedCount &&
+                    delivery.inputCount == expectedCount &&
+                    delivery.items.size == expectedCount &&
+                    deliveredCount == expectedCount &&
+                    failedCount == 0
+                val terminalFailure = delivery.pendingCount == 0 &&
+                    delivery.serverSentCount == 0 &&
+                    failedCount > 0
+
+                val nextStatus = when {
+                    allConfirmed -> NotificationDeliveryStatus.SENT
+                    terminalFailure -> NotificationDeliveryStatus.FAILED
+                    else -> NotificationDeliveryStatus.QUEUED
+                }
+
+                val nextMessage = when {
+                    allConfirmed -> "تم تأكيد وصول جميع الإشعارات إلى أجهزة أولياء الأمور: $deliveredCount من $expectedCount ✅"
+                    terminalFailure -> "انتهت معالجة الدفعة دون اكتمالها. تأكد وصول $deliveredCount من $expectedCount، وفشل/مفقود $failedCount. لا توجد رسائل معلقة."
+                    else -> buildString {
+                        append("متابعة الدفعة تلقائيًا: وصل إلى الأجهزة $deliveredCount من $expectedCount.")
+                        if (serverSentCount > 0) append(" أرسل خادم واتساب $serverSentCount وينتظر تأكيد الجهاز.")
+                        if (delivery.pendingCount > 0) append(" قيد المعالجة أو في قائمة الانتظار ${delivery.pendingCount}.")
+                        if (failedCount > 0) append(" فشل مؤقت/نهائي حتى الآن $failedCount.")
+                        append(" لن نعلن الاكتمال قبل تأكيد كل مستلم.")
+                    }
+                }
+
+                val deliveredEventIds = delivery.items
+                    .filter { it.status == "DEVICE_DELIVERED" || it.status == "READ" }
+                    .map { it.eventId }
+                    .toSet()
+                if (deliveredEventIds.isNotEmpty()) {
+                    val deliveredSources = deliveredEventIds.mapNotNull(sourceIdsByEventId::get).toSet()
+                    if (deliveredSources.isNotEmpty()) {
+                        _alreadySentSourceIds.update { it + deliveredSources }
+                    }
+                }
+
+                _lastBatchSummary.update { current ->
+                    current?.copy(
+                        message = nextMessage,
+                        deliveryStatus = nextStatus,
+                        deviceDeliveredCount = deliveredCount,
+                        deviceReadCount = readCount,
+                        serverSentCount = serverSentCount,
+                        failedCount = failedCount,
+                        pendingDeliveryCount = delivery.pendingCount,
+                        missingDeliveryCount = delivery.missingCount
+                    )
+                }
+                _notificationStatus.value = nextStatus
+                _notificationMessage.value = nextMessage
+
+                if (allConfirmed || terminalFailure) return@launch
+
+                // Only pending or explicit WAHA ACK errors need another worker cycle.
+                // SERVER_SENT waits for message.ack and is never resent just because ACK is late.
+                val needsAnotherWorkerCycle = delivery.items.any {
+                    it.status == "PENDING" || it.status == "ACK_ERROR"
+                }
+                if (needsAnotherWorkerCycle) {
+                    when (val worker = notificationEventRepository.triggerNotificationWorker()) {
+                        is NotificationWorkerResult.Error -> {
+                            _notificationMessage.value = "$nextMessage تعذر تشغيل دورة العامل التالية مؤقتًا: ${worker.message}"
+                        }
+                        is NotificationWorkerResult.NoEligibleEvents -> Unit
+                        is NotificationWorkerResult.Skipped -> Unit
+                        is NotificationWorkerResult.Success -> Unit
+                    }
+                }
+            }
+
+            if (generation == batchDeliveryMonitorGeneration) {
+                val current = _lastBatchSummary.value
+                if (current != null &&
+                    current.deliveryStatus != NotificationDeliveryStatus.SENT &&
+                    current.deliveryStatus != NotificationDeliveryStatus.FAILED
+                ) {
+                    val delivered = current.deviceDeliveredCount
+                    val msg = "انتهت مهلة المتابعة داخل التطبيق. تأكد وصول $delivered من $expectedCount فقط؛ الباقي لم يحصل على تأكيد جهاز بعد، وسيواصل Cron معالجة الطلبات المؤهلة. لم نعلن نجاح الدفعة."
+                    _lastBatchSummary.value = current.copy(
+                        message = msg,
+                        deliveryStatus = NotificationDeliveryStatus.QUEUED
+                    )
+                    _notificationStatus.value = NotificationDeliveryStatus.QUEUED
+                    _notificationMessage.value = msg
+                }
+            }
+        }
+    }
     fun sendMonthlyReportNotification(
         student: Student,
         report: MonthlyReport,
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         if (_isSendingNotification.value) return
+        batchDeliveryMonitorJob?.cancel()
+        val deliveryMonitorGeneration = ++batchDeliveryMonitorGeneration
         if (student.parentPhone.isBlank()) {
             val msg = "لا يوجد رقم هاتف مسجل لولي الأمر."
             _notificationStatus.value = NotificationDeliveryStatus.NO_PHONE
@@ -463,6 +612,11 @@ class ReportsViewModel(
                 }
 
                 val item = batch.items.single()
+                val monthlyDeliveryItems = listOf(
+                    ManualNotificationDeliveryStatusQueryItem(item.eventType, item.eventId)
+                )
+                lastBatchDeliveryItems = monthlyDeliveryItems
+                lastBatchDeliverySources = mapOf(item.eventId to report.reportId)
                 _notificationStatus.value = NotificationDeliveryStatus.SENDING
                 var workerError: String? = null
                 if (!item.alreadySent) {
@@ -474,18 +628,25 @@ class ReportsViewModel(
                     }
                 }
 
-                val delivery = pollNotificationDeviceDelivery(
-                    listOf(ManualNotificationDeliveryStatusQueryItem(item.eventType, item.eventId))
-                )
+                val delivery = pollNotificationDeviceDelivery(monthlyDeliveryItems)
                 when {
-                    delivery?.allDeviceDelivered == true && delivery.totalCount == 1 -> {
+                    delivery?.allDeviceDelivered == true &&
+                        delivery.inputCount == 1 &&
+                        delivery.totalCount == 1 &&
+                        delivery.items.size == 1 &&
+                        delivery.deliveredCount == 1 &&
+                        delivery.failedCount == 0 &&
+                        delivery.missingCount == 0 -> {
                         _alreadySentSourceIds.update { it + report.reportId }
                         val msg = "تم تأكيد وصول إشعار التقرير الشهري إلى جهاز ولي الأمر ✅"
                         _notificationStatus.value = NotificationDeliveryStatus.SENT
                         _notificationMessage.value = msg
                         onComplete(true, msg)
                     }
-                    delivery != null && (delivery.failedCount > 0 || delivery.missingCount > 0) -> {
+                    delivery != null &&
+                        delivery.pendingCount == 0 &&
+                        delivery.serverSentCount == 0 &&
+                        (delivery.failedCount > 0 || delivery.missingCount > 0) -> {
                         val msg = "لم يكتمل وصول إشعار التقرير الشهري. وصل إلى الجهاز: ${delivery.deliveredCount}/1، فشل: ${delivery.failedCount}، غير موجود: ${delivery.missingCount}."
                         _notificationStatus.value = NotificationDeliveryStatus.FAILED
                         _notificationMessage.value = msg
@@ -500,6 +661,26 @@ class ReportsViewModel(
                         }
                         _notificationStatus.value = NotificationDeliveryStatus.QUEUED
                         _notificationMessage.value = msg
+                        _lastBatchSummary.value = NotificationBatchSummary(
+                            totalCount = 1,
+                            createdCount = batch.requestedCount,
+                            alreadyExistsCount = batch.idempotentCount + batch.alreadySentCount,
+                            failedCount = delivery?.failedCount ?: 0,
+                            skippedCount = 0,
+                            message = msg,
+                            deliveryStatus = NotificationDeliveryStatus.QUEUED,
+                            deviceDeliveredCount = delivery?.deliveredCount ?: 0,
+                            deviceReadCount = delivery?.readCount ?: 0,
+                            serverSentCount = delivery?.serverSentCount ?: 0,
+                            pendingDeliveryCount = delivery?.pendingCount ?: 1,
+                            missingDeliveryCount = delivery?.missingCount ?: 0
+                        )
+                        startBatchDeliveryMonitor(
+                            monthlyDeliveryItems,
+                            lastBatchDeliverySources,
+                            expectedCount = 1,
+                            generation = deliveryMonitorGeneration
+                        )
                         onComplete(false, msg)
                     }
                 }
@@ -591,6 +772,8 @@ class ReportsViewModel(
             return
         }
 
+        batchDeliveryMonitorJob?.cancel()
+        val deliveryMonitorGeneration = ++batchDeliveryMonitorGeneration
         viewModelScope.launch {
             _isSendingNotification.value = true
             try {
@@ -694,6 +877,12 @@ class ReportsViewModel(
                 if (previouslyAcceptedSources.isNotEmpty()) {
                     _alreadySentSourceIds.update { it + previouslyAcceptedSources }
                 }
+                val deliveryItems = batch.items.map {
+                    ManualNotificationDeliveryStatusQueryItem(it.eventType, it.eventId)
+                }
+                val sourceIdsByEventId = batch.items.associate { it.eventId to it.sourceId }
+                lastBatchDeliveryItems = deliveryItems
+                lastBatchDeliverySources = sourceIdsByEventId
 
                 var workerClaimed = 0
                 var workerSuccess = 0
@@ -718,11 +907,6 @@ class ReportsViewModel(
                 }
 
                 // Worker counters are not delivery receipts. Confirm each exact event ID.
-                val deliveryItems = batch.items.map {
-                    ManualNotificationDeliveryStatusQueryItem(it.eventType, it.eventId)
-                }
-                lastBatchDeliveryItems = deliveryItems
-                lastBatchDeliverySources = batch.items.associate { it.eventId to it.sourceId }
                 val delivery = pollNotificationDeviceDelivery(deliveryItems)
                 val deliveredCount = delivery?.deliveredCount ?: 0
                 val readCount = delivery?.readCount ?: 0
@@ -745,12 +929,20 @@ class ReportsViewModel(
                 }
 
                 val allConfirmed = delivery?.allDeviceDelivered == true &&
+                    delivery.inputCount == deliveryItems.size &&
                     delivery.totalCount == batch.totalCount &&
+                    delivery.items.size == deliveryItems.size &&
+                    deliveredCount == batch.totalCount &&
+                    deliveryFailedCount == 0 &&
                     skipped == 0
+                val terminalFailure = delivery != null &&
+                    delivery.pendingCount == 0 &&
+                    delivery.serverSentCount == 0 &&
+                    deliveryFailedCount > 0
                 val finalStatus = when {
                     allConfirmed -> NotificationDeliveryStatus.SENT
-                    deliveryFailedCount > 0 -> NotificationDeliveryStatus.FAILED
-                    skipped > 0 && deliveredCount == batch.totalCount -> NotificationDeliveryStatus.FAILED
+                    terminalFailure -> NotificationDeliveryStatus.FAILED
+                    skipped > 0 -> NotificationDeliveryStatus.FAILED
                     else -> NotificationDeliveryStatus.QUEUED
                 }
                 val finalMessage = when {
@@ -788,6 +980,14 @@ class ReportsViewModel(
                 _lastBatchSummary.value = summary
                 _notificationStatus.value = finalStatus
                 _notificationMessage.value = finalMessage
+                if (finalStatus == NotificationDeliveryStatus.QUEUED) {
+                    startBatchDeliveryMonitor(
+                        deliveryItems,
+                        sourceIdsByEventId,
+                        expectedCount = batch.totalCount,
+                        generation = deliveryMonitorGeneration
+                    )
+                }
                 onComplete(summary)
             } catch (e: CancellationException) {
                 throw e
@@ -889,7 +1089,11 @@ class ReportsViewModel(
                     _notificationMessage.value = "تعذر تحديث حالة وصول الإشعارات: ${error.message ?: "خطأ غير معروف"}"
                     return@launch
                 }
-                if (delivery.totalCount != queryItems.size || delivery.items.size != queryItems.size) {
+                if (
+                    delivery.inputCount != queryItems.size ||
+                    delivery.totalCount != queryItems.size ||
+                    delivery.items.size != queryItems.size
+                ) {
                     _notificationMessage.value = "رد حالة التسليم غير مكتمل؛ لم نغيّر نتيجة الدفعة."
                     return@launch
                 }
@@ -937,6 +1141,16 @@ class ReportsViewModel(
                         _alreadySentSourceIds.update { it + newlyDeliveredSources }
                     }
                 }
+                if (finalStatus == NotificationDeliveryStatus.QUEUED &&
+                    batchDeliveryMonitorJob?.isActive != true
+                ) {
+                    startBatchDeliveryMonitor(
+                        queryItems,
+                        lastBatchDeliverySources,
+                        expectedCount = queryItems.size,
+                        generation = batchDeliveryMonitorGeneration
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -948,6 +1162,9 @@ class ReportsViewModel(
     }
 
     fun clearBatchSummary() {
+        batchDeliveryMonitorGeneration += 1
+        batchDeliveryMonitorJob?.cancel()
+        batchDeliveryMonitorJob = null
         _lastBatchSummary.value = null
         lastBatchDeliveryItems = emptyList()
         lastBatchDeliverySources = emptyMap()
