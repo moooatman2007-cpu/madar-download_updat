@@ -419,6 +419,80 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
     assert.equal(json.waha_engine, "NOWEB");
   });
 
+  test("16b. TEST_WAHA_CONNECTION repairs old WEBJS webhook config and enables message.ack without deleting other webhooks", async () => {
+    const managedWebhookUrl = `${SUPABASE_URL}/functions/v1/waha-webhook`;
+    const otherWebhookUrl = "https://example.com/other-webhook";
+    const originalConfig = {
+      metadata: { keep: "teacher-metadata" },
+      webjs: { tagsEventsOn: false, otherOption: true },
+      webhooks: [
+        {
+          url: managedWebhookUrl,
+          events: ["message", "session.status"],
+          hmac: { key: WAHA_WEBHOOK_SECRET },
+        },
+        {
+          url: otherWebhookUrl,
+          events: ["message.reaction"],
+          hmac: { key: "other-hook-secret" },
+        },
+      ],
+    };
+    let updatedConfig = null;
+    let putCount = 0;
+    const { deps } = createDeps({
+      fetchImpl: async (url, options) => {
+        if (url.endsWith("/api/version")) {
+          return jsonRes({ version: "2026.2.1", engine: "WEBJS" });
+        }
+        if (url.endsWith(`/api/sessions/teacher_${teacherA.id}`) && options?.method === "PUT") {
+          putCount += 1;
+          updatedConfig = JSON.parse(options.body).config;
+          return jsonRes({ ok: true });
+        }
+        if (url.endsWith(`/api/sessions/teacher_${teacherA.id}`)) {
+          return jsonRes({
+            status: "WORKING",
+            engine: { engine: "WEBJS" },
+            config: updatedConfig || originalConfig,
+            me: { id: "201012345678@c.us" },
+          });
+        }
+        return jsonRes({ ok: true });
+      },
+    });
+
+    const res = await handleWahaSessionRequest(
+      makeReq({ action: "TEST_WAHA_CONNECTION" }),
+      deps
+    );
+    const json = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(json.success, true);
+    assert.equal(json.webhook_sync_attempted, true);
+    assert.equal(json.webhook_configured, true);
+    assert.equal(json.webhook_sync_error, null);
+    assert.equal(putCount, 1);
+
+    assert.equal(updatedConfig.metadata.keep, "teacher-metadata");
+    assert.equal(updatedConfig.webjs.tagsEventsOn, true);
+    assert.equal(updatedConfig.webjs.otherOption, true);
+    assert.equal(updatedConfig.webhooks.length, 2);
+
+    const managed = updatedConfig.webhooks.find((hook) => hook.url === managedWebhookUrl);
+    assert.ok(managed);
+    assert.deepEqual(
+      [...managed.events].sort(),
+      ["message", "message.ack", "session.status"].sort()
+    );
+    assert.equal(managed.hmac.key, WAHA_WEBHOOK_SECRET);
+
+    const unrelated = updatedConfig.webhooks.find((hook) => hook.url === otherWebhookUrl);
+    assert.ok(unrelated);
+    assert.deepEqual(unrelated.events, ["message.reaction"]);
+    assert.equal(unrelated.hmac.key, "other-hook-secret");
+  });
+
   test("17. REQUEST_PAIRING_CODE success scenario on SCAN_QR_CODE", async () => {
     const correctWebhookUrl = `${SUPABASE_URL}/functions/v1/waha-webhook`;
     let pairingBody = null;
