@@ -771,7 +771,11 @@ export async function handleWahaSessionRequest(
         const hmacMatch = hmacKey === secret.trim();
         return urlMatch && eventsMatch && hmacMatch;
       });
-      return webhookReady && (engineName.toUpperCase() !== "WEBJS" || config.webjs?.tagsEventsOn === true);
+      const hasWebJsConfig =
+        config.webjs && typeof config.webjs === "object" && !Array.isArray(config.webjs);
+      const requiresWebJsAckFlag =
+        engineName.toUpperCase() === "WEBJS" || Boolean(hasWebJsConfig);
+      return webhookReady && (!requiresWebJsAckFlag || config.webjs?.tagsEventsOn === true);
     }
 
     async function reconcileSessionConfig(
