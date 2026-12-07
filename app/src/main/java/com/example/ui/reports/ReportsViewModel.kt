@@ -446,6 +446,8 @@ class ReportsViewModel(
 
                 val result = notificationEventRepository.getManualNotificationDeliveryStatus(items)
                 if (result.isFailure) {
+                    val error = result.exceptionOrNull()
+                    if (error is UnsupportedOperationException) return@launch
                     consecutiveErrors += 1
                     if (consecutiveErrors >= 3) {
                         _notificationStatus.value = NotificationDeliveryStatus.QUEUED
