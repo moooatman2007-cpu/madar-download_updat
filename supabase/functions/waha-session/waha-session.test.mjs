@@ -340,6 +340,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
             status: "WORKING",
             me: { id: "201275422069@c.us" },
             config: {
+              webjs: { tagsEventsOn: true },
               webhooks: [
                 { url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
               ],
@@ -393,6 +394,11 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
           return jsonRes({
             status: "WORKING",
             engine: { engine: "NOWEB" },
+            config: {
+              webhooks: [
+                { url: `${SUPABASE_URL}/functions/v1/waha-webhook`, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } },
+              ],
+            },
             me: { id: "201012345678@c.us" },
           });
         }
@@ -1075,6 +1081,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
           return jsonRes({
             status: startErrored ? "FAILED" : "STOPPED",
             config: {
+              webjs: { tagsEventsOn: true },
               webhooks: [{ url: correctWebhookUrl, events: ["message", "message.ack", "session.status"], hmac: { key: WAHA_WEBHOOK_SECRET } }],
             },
           });
