@@ -397,7 +397,7 @@ class ReportsViewModel(
         maxChecks: Int = 7
     ): ManualNotificationDeliveryStatus? {
         var latest: ManualNotificationDeliveryStatus? = null
-        repeat(maxChecks) { index ->
+        for (index in 0 until maxChecks) {
             val result = notificationEventRepository.getManualNotificationDeliveryStatus(items)
             if (result.isSuccess) {
                 val candidate = result.getOrThrow()
@@ -407,6 +407,7 @@ class ReportsViewModel(
                     candidate.items.size != items.size
                 ) {
                     // Never trust a partial status response as a complete batch receipt.
+                    if (index < maxChecks - 1) delay(5_000)
                     continue
                 }
                 latest = candidate
@@ -444,7 +445,7 @@ class ReportsViewModel(
                 if (generation != batchDeliveryMonitorGeneration) return@launch
 
                 val result = notificationEventRepository.getManualNotificationDeliveryStatus(items)
-                val delivery = result.getOrElse {
+                if (result.isFailure) {
                     consecutiveErrors += 1
                     if (consecutiveErrors >= 3) {
                         _notificationStatus.value = NotificationDeliveryStatus.QUEUED
@@ -452,6 +453,7 @@ class ReportsViewModel(
                     }
                     continue
                 }
+                val delivery = result.getOrThrow()
 
                 if (
                     delivery.inputCount != items.size ||
