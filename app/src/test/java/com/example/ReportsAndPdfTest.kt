@@ -22,6 +22,9 @@ import com.example.core.model.Student
 import com.example.core.model.Teacher
 import com.example.data.repository.ApproveRecitationResult
 import com.example.data.repository.ManualNotificationRequestResult
+import com.example.data.repository.ManualNotificationBatchRequest
+import com.example.data.repository.ManualNotificationBatchItemResult
+import com.example.data.repository.ManualNotificationBatchRequestResult
 import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockExamRepository
 import com.example.data.repository.MockGradeRepository
@@ -119,6 +122,39 @@ class ReportsAndPdfTest {
         ): Result<ManualNotificationRequestResult> {
             manualRequests += Triple(eventType, sourceId, requestKey)
             return Result.success(ManualNotificationRequestResult.Requested("ev_$sourceId", "PENDING"))
+        }
+
+        override suspend fun requestManualNotificationBatch(
+            items: List<ManualNotificationBatchRequest>
+        ): Result<ManualNotificationBatchRequestResult> {
+            if (items.isEmpty() || items.size > 500) {
+                return Result.failure(IllegalArgumentException("Invalid batch size"))
+            }
+            val uniqueItems = items.distinctBy { it.eventType.uppercase() to it.sourceId }
+            if (uniqueItems.size != items.size) {
+                return Result.failure(IllegalArgumentException("Duplicate batch item"))
+            }
+            manualRequests += uniqueItems.map { Triple(it.eventType, it.sourceId, it.requestKey) }
+            return Result.success(
+                ManualNotificationBatchRequestResult(
+                    inputCount = items.size,
+                    totalCount = items.size,
+                    requestedCount = items.size,
+                    idempotentCount = 0,
+                    alreadySentCount = 0,
+                    duplicateCount = 0,
+                    items = uniqueItems.map {
+                        ManualNotificationBatchItemResult(
+                            eventType = it.eventType,
+                            sourceId = it.sourceId,
+                            eventId = "ev_" + it.sourceId,
+                            status = "PENDING",
+                            alreadySent = false,
+                            idempotent = false
+                        )
+                    }
+                )
+            )
         }
 
         override suspend fun getPendingRecitations(): Result<List<PendingRecitationNotificationDto>> =
