@@ -1146,6 +1146,8 @@ export async function handleWahaSessionRequest(
       let webhookConfigured = false;
       let webhookSyncAttempted = false;
       let webhookSyncError: string | null = null;
+      let detectedSessionEngine = "";
+      let sessionProbeError: string | null = null;
       let sessionData: any = null;
       let errorData: unknown = null;
 
@@ -1181,6 +1183,7 @@ export async function handleWahaSessionRequest(
 
               if (wahaWebhookSecret) {
                 const engineName = resolveSessionEngine(sessionData, serverInfo);
+                detectedSessionEngine = engineName;
                 webhookConfigured = isWebhookConfigured(
                   sessionData?.config,
                   webhookUrl,
@@ -1231,7 +1234,17 @@ export async function handleWahaSessionRequest(
                 sanitized_body: errorData,
               });
             }
-          } catch {
+          } catch (probeError) {
+            sessionProbeError = redactSensitiveString(
+              probeError instanceof Error ? probeError.message : String(probeError),
+              knownSecrets
+            );
+            safeLog("error", {
+              action,
+              phase: "SESSION_STATUS_PROBE_FAILED",
+              session_name: sessionName,
+              error: sessionProbeError,
+            });
             try {
               const pingRes = await fetchWithTimeout(
                 fetchImpl,
@@ -1318,6 +1331,8 @@ export async function handleWahaSessionRequest(
         webhook_configured: webhookConfigured,
         webhook_sync_attempted: webhookSyncAttempted,
         webhook_sync_error: webhookSyncError,
+        webhook_engine_detected: detectedSessionEngine || null,
+        session_probe_error: sessionProbeError,
         connected_phone: connectedPhone,
         waha_version: diagExtracted.waha_version,
         waha_engine: diagExtracted.waha_engine,
