@@ -688,34 +688,72 @@ export async function handleWahaSessionRequest(
       return null;
     }
 
+    function resolveSessionEngine(sessionData: any, serverInfo?: any): string {
+      const candidate =
+        sessionData?.engine?.engine ??
+        sessionData?.engine ??
+        serverInfo?.engine?.engine ??
+        serverInfo?.engine ??
+        "";
+      return typeof candidate === "string" ? candidate.trim().toUpperCase() : "";
+    }
+
     function buildSessionConfig(
       url: string,
       secret: string,
-      existingConfig?: Record<string, unknown> | null
+      existingConfig?: Record<string, unknown> | null,
+      engineName = ""
     ) {
       const base =
         existingConfig && typeof existingConfig === "object" && !Array.isArray(existingConfig)
           ? { ...existingConfig }
           : {};
-      return {
+      const currentWebhooks = Array.isArray(base.webhooks) ? base.webhooks : [];
+      const matchingWebhook = currentWebhooks.find(
+        (webhook: any) => typeof webhook?.url === "string" && webhook.url.trim() === url.trim()
+      ) || {};
+      const mergedEvents = Array.from(new Set([
+        ...(Array.isArray(matchingWebhook.events) ? matchingWebhook.events : []),
+        "message",
+        "message.ack",
+        "session.status",
+      ]));
+      const managedWebhook = {
+        ...matchingWebhook,
+        url,
+        events: mergedEvents,
+        retries: matchingWebhook.retries || { policy: "constant", delaySeconds: 2, attempts: 15 },
+        hmac: {
+          ...(matchingWebhook.hmac && typeof matchingWebhook.hmac === "object"
+            ? matchingWebhook.hmac
+            : {}),
+          key: secret,
+        },
+      };
+      const next: Record<string, unknown> = {
         ...base,
         webhooks: [
-          {
-            url,
-            events: ["message", "message.ack", "session.status"],
-            retries: { policy: "constant", delaySeconds: 2, attempts: 15 },
-            hmac: {
-              key: secret,
-            },
-          },
+          ...currentWebhooks.filter(
+            (webhook: any) => typeof webhook?.url !== "string" || webhook.url.trim() !== url.trim()
+          ),
+          managedWebhook,
         ],
       };
+      if (engineName.toUpperCase() === "WEBJS") {
+        const webjsConfig =
+          base.webjs && typeof base.webjs === "object" && !Array.isArray(base.webjs)
+            ? base.webjs as Record<string, unknown>
+            : {};
+        next.webjs = { ...webjsConfig, tagsEventsOn: true };
+      }
+      return next;
     }
 
     function isWebhookConfigured(
       config: any,
       targetUrl: string,
-      secret: string
+      secret: string,
+      engineName = ""
     ): boolean {
       if (!config || !Array.isArray(config.webhooks) || config.webhooks.length === 0) {
         return false;
@@ -723,7 +761,7 @@ export async function handleWahaSessionRequest(
       if (!secret || !secret.trim()) {
         return false;
       }
-      return config.webhooks.some((w: any) => {
+      const webhookReady = config.webhooks.some((w: any) => {
         const urlMatch =
           typeof w.url === "string" && w.url.trim() === targetUrl.trim();
         const eventsMatch =
@@ -733,10 +771,12 @@ export async function handleWahaSessionRequest(
         const hmacMatch = hmacKey === secret.trim();
         return urlMatch && eventsMatch && hmacMatch;
       });
+      return webhookReady && (engineName.toUpperCase() !== "WEBJS" || config.webjs?.tagsEventsOn === true);
     }
 
     async function reconcileSessionConfig(
-      existingConfig?: Record<string, unknown> | null
+      existingConfig?: Record<string, unknown> | null,
+      engineName = ""
     ): Promise<{ ok: boolean; status: number; error?: string }> {
       try {
         const putRes = await fetchWithTimeout(
@@ -747,7 +787,7 @@ export async function handleWahaSessionRequest(
             headers: wahaHeaders,
             body: JSON.stringify({
               name: sessionName,
-              config: buildSessionConfig(webhookUrl, wahaWebhookSecret, existingConfig),
+              config: buildSessionConfig(webhookUrl, wahaWebhookSecret, existingConfig, engineName),
             }),
           },
           10000
@@ -795,7 +835,7 @@ export async function handleWahaSessionRequest(
         }
 
         const verifyData: any = await readResponseBody(verifyRes);
-        const verified = isWebhookConfigured(verifyData?.config, webhookUrl, wahaWebhookSecret);
+        const verified = isWebhookConfigured(verifyData?.config, webhookUrl, wahaWebhookSecret, engineName);
         if (!verified) {
           safeLog("error", {
             action,
@@ -1100,6 +1140,8 @@ export async function handleWahaSessionRequest(
       let latencyMs = 0;
       let wahaHttpStatus: number | null = null;
       let webhookConfigured = false;
+      let webhookSyncAttempted = false;
+      let webhookSyncError: string | null = null;
       let sessionData: any = null;
       let errorData: unknown = null;
 
@@ -1134,11 +1176,27 @@ export async function handleWahaSessionRequest(
               });
 
               if (wahaWebhookSecret) {
+                const engineName = resolveSessionEngine(sessionData, serverInfo);
                 webhookConfigured = isWebhookConfigured(
                   sessionData?.config,
                   webhookUrl,
-                  wahaWebhookSecret
+                  wahaWebhookSecret,
+                  engineName
                 );
+                if (!webhookConfigured) {
+                  webhookSyncAttempted = true;
+                  const sync = await reconcileSessionConfig(sessionData?.config, engineName);
+                  webhookConfigured = sync.ok;
+                  webhookSyncError = sync.ok ? null : (sync.error || `Webhook sync failed (HTTP ${sync.status})`);
+                  safeLog(sync.ok ? "info" : "error", {
+                    action,
+                    phase: sync.ok ? "AUTO_REPAIR_WEBHOOK_SUCCEEDED" : "AUTO_REPAIR_WEBHOOK_FAILED",
+                    session_name: sessionName,
+                    waha_engine: engineName || "UNKNOWN",
+                    waha_http_status: sync.status,
+                    error: sync.error || null,
+                  });
+                }
               }
 
               connectedPhone = extractPhoneFromMePayload(sessionData?.me);
@@ -1227,8 +1285,10 @@ export async function handleWahaSessionRequest(
           "WAHA server is reachable, but this teacher session does not exist yet.";
       } else if (isConnected) {
         message = webhookConfigured
-          ? "WAHA session is connected and working with webhooks configured."
-          : "WAHA session is connected and working.";
+          ? "WAHA session is connected and notification delivery acknowledgements are configured."
+          : webhookSyncError
+            ? `WAHA is connected, but notification acknowledgements could not be configured: ${webhookSyncError}`
+            : "WAHA is connected, but notification webhook configuration is incomplete.";
       } else if (sessionStatus === "FAILED") {
         message = diagExtracted.failure_reason
           ? `WAHA session is in FAILED state: ${diagExtracted.failure_reason}`
@@ -1252,6 +1312,8 @@ export async function handleWahaSessionRequest(
         raw_session_status: effectiveRawStatus,
         whatsapp_connected: isConnected,
         webhook_configured: webhookConfigured,
+        webhook_sync_attempted: webhookSyncAttempted,
+        webhook_sync_error: webhookSyncError,
         connected_phone: connectedPhone,
         waha_version: diagExtracted.waha_version,
         waha_engine: diagExtracted.waha_engine,
@@ -1304,7 +1366,7 @@ export async function handleWahaSessionRequest(
               body: JSON.stringify({
                 name: sessionName,
                 start: false,
-                config: buildSessionConfig(webhookUrl, wahaWebhookSecret),
+                config: buildSessionConfig(webhookUrl, wahaWebhookSecret, null, resolveSessionEngine(null, serverInfo)),
               }),
             }
           );
@@ -1381,8 +1443,9 @@ export async function handleWahaSessionRequest(
             sessionData = await readResponseBody(conflictGetRes);
             rawStatus = extractRawStatus(sessionData?.status, "STOPPED");
 
-            if (!isWebhookConfigured(sessionData?.config, webhookUrl, wahaWebhookSecret)) {
-              const recResult = await reconcileSessionConfig(sessionData?.config);
+            const sessionEngine = resolveSessionEngine(sessionData, serverInfo);
+            if (!isWebhookConfigured(sessionData?.config, webhookUrl, wahaWebhookSecret, sessionEngine)) {
+              const recResult = await reconcileSessionConfig(sessionData?.config, sessionEngine);
               if (!recResult.ok) {
                 return jsonResponse(
                   {
@@ -1440,8 +1503,9 @@ export async function handleWahaSessionRequest(
             sanitized_body: sessionData,
           });
 
-          if (!isWebhookConfigured(sessionData?.config, webhookUrl, wahaWebhookSecret)) {
-            const recResult = await reconcileSessionConfig(sessionData?.config);
+          const sessionEngine = resolveSessionEngine(sessionData, serverInfo);
+          if (!isWebhookConfigured(sessionData?.config, webhookUrl, wahaWebhookSecret, sessionEngine)) {
+            const recResult = await reconcileSessionConfig(sessionData?.config, sessionEngine);
             if (!recResult.ok) {
               return jsonResponse(
                 {
@@ -1966,7 +2030,7 @@ export async function handleWahaSessionRequest(
               body: JSON.stringify({
                 name: sessionName,
                 start: false,
-                config: buildSessionConfig(webhookUrl, wahaWebhookSecret),
+                config: buildSessionConfig(webhookUrl, wahaWebhookSecret, null, resolveSessionEngine(null, serverInfo)),
               }),
             }
           );
@@ -2015,8 +2079,9 @@ export async function handleWahaSessionRequest(
             }
 
             const conflictData: any = await readResponseBody(conflictGetRes);
-            if (!isWebhookConfigured(conflictData?.config, webhookUrl, wahaWebhookSecret)) {
-              const recResult = await reconcileSessionConfig(conflictData?.config);
+            const sessionEngine = resolveSessionEngine(conflictData, serverInfo);
+            if (!isWebhookConfigured(conflictData?.config, webhookUrl, wahaWebhookSecret, sessionEngine)) {
+              const recResult = await reconcileSessionConfig(conflictData?.config, sessionEngine);
               if (!recResult.ok) {
                 return jsonResponse(
                   {
@@ -2031,8 +2096,9 @@ export async function handleWahaSessionRequest(
           }
         } else if (getSessionRes.ok) {
           const sessionData: any = await readResponseBody(getSessionRes);
-          if (!isWebhookConfigured(sessionData?.config, webhookUrl, wahaWebhookSecret)) {
-            const recResult = await reconcileSessionConfig(sessionData?.config);
+          const sessionEngine = resolveSessionEngine(sessionData, serverInfo);
+          if (!isWebhookConfigured(sessionData?.config, webhookUrl, wahaWebhookSecret, sessionEngine)) {
+            const recResult = await reconcileSessionConfig(sessionData?.config, sessionEngine);
             if (!recResult.ok) {
               return jsonResponse(
                 {
@@ -2747,7 +2813,7 @@ export async function handleWahaSessionRequest(
               body: JSON.stringify({
                 name: sessionName,
                 start: false,
-                config: buildSessionConfig(webhookUrl, wahaWebhookSecret, existingConfig),
+                config: buildSessionConfig(webhookUrl, wahaWebhookSecret, existingConfig, engineName),
               }),
             },
             10000
@@ -2766,8 +2832,9 @@ export async function handleWahaSessionRequest(
           }
         } else if (checkRes.ok) {
           const checkData: any = await readResponseBody(checkRes);
-          if (!isWebhookConfigured(checkData?.config, webhookUrl, wahaWebhookSecret)) {
-            const rec = await reconcileSessionConfig(checkData?.config ?? existingConfig);
+          const sessionEngine = resolveSessionEngine(checkData, checkData?.serverInfo);
+          if (!isWebhookConfigured(checkData?.config, webhookUrl, wahaWebhookSecret, sessionEngine)) {
+            const rec = await reconcileSessionConfig(checkData?.config ?? existingConfig, sessionEngine);
             if (!rec.ok) {
               return jsonResponse(
                 {
