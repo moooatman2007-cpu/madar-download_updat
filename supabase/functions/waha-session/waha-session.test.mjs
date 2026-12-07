@@ -418,7 +418,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
     assert.equal(capturedHeaders["X-Api-Key"], WAHA_API_KEY);
     assert.equal(res.status, 200);
     assert.equal(json.success, true);
-    assert.equal(json.reachable, true);
+    assert.equal(json.reachable, true, JSON.stringify(json));
     assert.equal(json.status, 200);
     assert.equal(json.raw_session_status, "WORKING");
     assert.equal(json.waha_version, "2026.2.1");
@@ -475,7 +475,7 @@ describe("Real Edge Function waha-session Handler Tests (Security + Phase 1/2/3 
     const json = await res.json();
     assert.equal(res.status, 200);
     assert.equal(json.success, true);
-    assert.equal(json.webhook_sync_attempted, true);
+    assert.equal(json.webhook_sync_attempted, true, JSON.stringify(json));
     assert.equal(json.webhook_configured, true);
     assert.equal(json.webhook_sync_error, null);
     assert.equal(putCount, 1);
