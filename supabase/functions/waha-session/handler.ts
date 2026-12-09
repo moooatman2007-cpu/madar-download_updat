@@ -1260,6 +1260,7 @@ export async function handleWahaSessionRequest(
               rawStatus = "NETWORK_ERROR";
               sessionStatus = "NETWORK_ERROR";
             }
+          }
       const diagExtracted = extractSessionDiagnostics(sessionData, errorData, serverInfo, knownSecrets);
       const effectiveRawStatus = sessionExists ? diagExtracted.raw_session_status : rawStatus;
       const reauthEval = evaluateRequiresReauth(
