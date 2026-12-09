@@ -201,7 +201,7 @@ class ReportsAndPdfTest {
         val vm = buildVm(repo)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Homogeneous ABSENCE batch -> "ABSENCE"
+        // ABSENCE batch -> global worker kick (eventType is null).
         vm.sendBatchNotifications(
             listOf(
                 NotificationRecipient(
@@ -215,7 +215,7 @@ class ReportsAndPdfTest {
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Homogeneous EXAM batch -> "EXAM"
+        // EXAM batch -> global worker kick (eventType is null).
         vm.sendBatchNotifications(
             listOf(
                 NotificationRecipient(
@@ -251,8 +251,8 @@ class ReportsAndPdfTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertEquals(3, repo.triggeredEventTypes.size)
-        assertEquals("ABSENCE", repo.triggeredEventTypes[0])
-        assertEquals("EXAM", repo.triggeredEventTypes[1])
+        assertEquals(null, repo.triggeredEventTypes[0])
+        assertEquals(null, repo.triggeredEventTypes[1])
         assertEquals(null, repo.triggeredEventTypes[2])
     }
 
