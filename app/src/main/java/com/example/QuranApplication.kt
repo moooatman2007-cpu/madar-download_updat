@@ -6,6 +6,8 @@ import com.example.data.auth.AccountSessionManager
 import com.example.data.local.DatabaseProvider
 import com.example.data.repository.RepositoryProvider
 import com.example.data.sync.OutboxSyncScheduler
+import com.example.notifications.MadarNotificationHelper
+import com.example.notifications.MadarPushTokenManager
 
 class QuranApplication : Application() {
     override fun onCreate() {
@@ -14,6 +16,8 @@ class QuranApplication : Application() {
         OutboxSyncScheduler.init(this)
         RepositoryProvider.init(this)
         SupabaseClientProvider.init(this)
+        MadarPushTokenManager.init(this)
+        MadarNotificationHelper.createChannel(this)
         // Requeue pending and interrupted Outbox operations after process recreation.
         AccountSessionManager.getActiveTeacherId()?.let(OutboxSyncScheduler::reconcilePendingOperations)
     }
