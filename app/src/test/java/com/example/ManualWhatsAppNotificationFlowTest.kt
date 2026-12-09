@@ -501,11 +501,12 @@ class ManualWhatsAppNotificationFlowTest {
         testDispatcher.scheduler.advanceUntilIdle()
 
         assertTrue("One missing phone must stop the complete 4-recipient batch", repo.manualRpcCalls.isEmpty())
-        assertEquals(1, repo.batchCalls.size)
+        // Invalid phone data is rejected locally before any batch RPC is sent.
+        assertTrue(repo.batchCalls.isEmpty())
         assertTrue(repo.workerTriggers.isEmpty())
         assertEquals(0, summary?.createdCount)
         assertEquals(0, summary?.failedCount)
-        assertEquals(1, summary?.skippedCount)
+        assertEquals(4, summary?.skippedCount)
         assertEquals(NotificationDeliveryStatus.NO_PHONE, summary?.deliveryStatus)
     }
 
