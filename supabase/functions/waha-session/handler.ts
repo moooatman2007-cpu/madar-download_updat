@@ -2828,7 +2828,12 @@ export async function handleWahaSessionRequest(
               body: JSON.stringify({
                 name: sessionName,
                 start: false,
-                config: buildSessionConfig(webhookUrl, wahaWebhookSecret, existingConfig, engineName),
+                config: buildSessionConfig(
+                  webhookUrl,
+                  wahaWebhookSecret,
+                  existingConfig,
+                  resolveSessionEngine(null, serverInfo)
+                ),
               }),
             },
             10000
