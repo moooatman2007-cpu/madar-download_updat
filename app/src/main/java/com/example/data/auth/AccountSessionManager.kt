@@ -9,6 +9,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -113,6 +114,13 @@ object AccountSessionManager {
                 }
 
                 if (remoteSignOut) {
+                    try {
+                        withTimeoutOrNull(3_000L) {
+                            com.example.notifications.MadarPushTokenManager.deactivateCurrentToken()
+                        }
+                    } catch (e: Exception) {
+                        Log.w(TAG, "FCM token deactivation skipped; logout will continue.", e)
+                    }
                     try {
                         SupabaseClientProvider.client.auth.signOut()
                     } catch (e: Exception) {
