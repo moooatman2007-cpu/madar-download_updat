@@ -1260,6 +1260,7 @@ export async function handleWahaSessionRequest(
               rawStatus = "NETWORK_ERROR";
               sessionStatus = "NETWORK_ERROR";
             }
+          }
       const diagExtracted = extractSessionDiagnostics(sessionData, errorData, serverInfo, knownSecrets);
       const effectiveRawStatus = sessionExists ? diagExtracted.raw_session_status : rawStatus;
       const reauthEval = evaluateRequiresReauth(
@@ -2827,7 +2828,12 @@ export async function handleWahaSessionRequest(
               body: JSON.stringify({
                 name: sessionName,
                 start: false,
-                config: buildSessionConfig(webhookUrl, wahaWebhookSecret, existingConfig, engineName),
+                config: buildSessionConfig(
+                  webhookUrl,
+                  wahaWebhookSecret,
+                  existingConfig,
+                  resolveSessionEngine(null, serverInfo)
+                ),
               }),
             },
             10000
