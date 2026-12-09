@@ -1,3 +1,19 @@
+## Madar Teacher APK
+
+- **[Download the latest APK directly](https://github.com/moooatman2007-cpu/madar-download_updat/releases/download/madar-teacher-build-2026-12-09/Madar-Teacher.apk)**
+- **[Upload a new APK / create a new release](https://github.com/moooatman2007-cpu/madar-download_updat/releases/new)**
+
+### Upload a new version
+1. Open the **Create a new release** link above.
+2. Create a new tag, for example `v1.0.7`.
+3. Enter a release title, such as `Madar Teacher v1.0.7`.
+4. Upload the APK file in the release assets area.
+5. Publish the release. GitHub will provide a direct download link for the uploaded APK.
+
+For the website download button, use the direct asset URL shown on the published release page. Do not use the temporary GitHub Actions artifact URL.
+
+---
+
 <div align="center">
 <img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
 </div>
