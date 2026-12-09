@@ -15,7 +15,7 @@ import com.example.MainActivity
 import com.example.R
 
 object MadarNotificationHelper {
-    const val CHANNEL_ID = "madar_teacher_notifications"
+    const val CHANNEL_ID = "midar_admin_broadcasts_v1"
 
     fun createChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
