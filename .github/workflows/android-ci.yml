@@ -89,8 +89,9 @@ jobs:
   mobile-debug-apk:
     name: Build installable Android debug APK
     needs: verify
-    # Build APK only when explicitly requested via workflow_dispatch; pushes/PRs run verification only.
-    if: github.event_name == 'workflow_dispatch' && needs.verify.result == 'success'
+    # Build APK only on an explicit workflow_dispatch or a push commit marked [build-apk].
+    # Normal pushes and pull requests run verification only.
+    if: (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[build-apk]'))) && needs.verify.result == 'success'
     runs-on: ubuntu-latest
     env:
       SUPABASE_URL: "https://oknpfsvmopdsgsfbbdcs.supabase.co"
