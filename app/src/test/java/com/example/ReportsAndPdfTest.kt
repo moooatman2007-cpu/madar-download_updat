@@ -196,7 +196,7 @@ class ReportsAndPdfTest {
     }
 
     @Test
-    fun testReportsBatchNotificationPassesActualEventTypeAndCallsOncePerTypeWhenMixed() = runTest {
+    fun testReportsBatchNotificationUsesOneGlobalWorkerKickForMixedEvents() = runTest {
         val repo = CapturingNotificationEventRepository()
         val vm = buildVm(repo)
         testDispatcher.scheduler.advanceUntilIdle()
@@ -229,7 +229,7 @@ class ReportsAndPdfTest {
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // Mixed ABSENCE + RECITATION -> one worker call per required type
+        // Mixed ABSENCE + RECITATION -> one global worker kick for the durable queue.
         vm.sendBatchNotifications(
             listOf(
                 NotificationRecipient(
@@ -250,11 +250,10 @@ class ReportsAndPdfTest {
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
-        assertEquals(4, repo.triggeredEventTypes.size)
+        assertEquals(3, repo.triggeredEventTypes.size)
         assertEquals("ABSENCE", repo.triggeredEventTypes[0])
         assertEquals("EXAM", repo.triggeredEventTypes[1])
-        assertEquals("ABSENCE", repo.triggeredEventTypes[2])
-        assertEquals("RECITATION", repo.triggeredEventTypes[3])
+        assertEquals(null, repo.triggeredEventTypes[2])
     }
 
     @Test
