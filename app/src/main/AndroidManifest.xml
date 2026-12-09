@@ -30,7 +30,7 @@
             android:resource="@drawable/ic_notification_madar" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="madar_teacher_notifications" />
+            android:value="midar_admin_broadcasts_v1" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
