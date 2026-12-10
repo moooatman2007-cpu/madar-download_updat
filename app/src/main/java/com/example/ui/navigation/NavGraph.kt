@@ -139,7 +139,12 @@ fun MainAppNavigation(
         }
     }
 
-    if (sessionStatus is SessionStatus.Initializing) {
+    // Show the full-screen loader only until the session is first resolved. Removing the
+    // NavHost later would dispose screens and drop pending activity results.
+    var hasInitialized by remember { mutableStateOf(false) }
+    if (sessionStatus !is SessionStatus.Initializing) hasInitialized = true
+
+    if (!hasInitialized) {
         Box(
             modifier = Modifier
                 .fillMaxSize()

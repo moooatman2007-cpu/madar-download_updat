@@ -167,6 +167,10 @@ object SupabaseClientProvider {
             requestTimeout = 60.seconds
             val customSettings = getSettings()
             install(Auth) {
+                // Opening a system picker stops the activity. With lifecycle callbacks on,
+                // supabase-kt then resets the session to Initializing, which disrupts the
+                // screen that is waiting for the picker result.
+                enableLifecycleCallbacks = false
                 scheme = "studentmanager"
                 host = "login-callback"
                 defaultRedirectUrl = "studentmanager://login-callback"
