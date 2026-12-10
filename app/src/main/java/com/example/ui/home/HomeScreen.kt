@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
@@ -91,6 +92,7 @@ fun HomeScreen(
     onNavigateToStudentDetail: (String) -> Unit = {},
     onNavigateToGroups: () -> Unit = {},
     onNavigateToCalendar: () -> Unit = {},
+    onNavigateToPayments: () -> Unit = {},
     viewModel: HomeViewModel = viewModel(),
     monitoringViewModel: SystemMonitoringViewModel = viewModel(),
     modifier: Modifier = Modifier
@@ -425,6 +427,18 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("home_quick_calendar_btn")
+                    )
+
+                    HomeCleanActionButton(
+                        title = "الحسابات والتحصيل",
+                        subtitle = "الدفعات والمتبقي وإيصالات الطلاب",
+                        icon = Icons.Default.Payments,
+                        color = WarmAmber,
+                        bgColor = WarmAmber.copy(alpha = 0.12f),
+                        onClick = onNavigateToPayments,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_quick_payments_btn")
                     )
                 }
             }
