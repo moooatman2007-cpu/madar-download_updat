@@ -1,9 +1,13 @@
 -- Teacher lesson calendar: individual dated lesson outcomes and make-up sessions.
 -- No recurring rows are stored here; regular lessons are generated from groups + group_days.
+-- Composite keys below ensure a session can only reference a group/source owned by the same teacher.
+create unique index if not exists groups_teacher_id_id_calendar_uidx
+    on public.groups (teacher_id, id);
+
 create table if not exists public.lesson_sessions (
     id uuid primary key default gen_random_uuid(),
     teacher_id uuid not null references public.teachers(id) on delete cascade,
-    group_id uuid not null references public.groups(id) on delete cascade,
+    group_id uuid not null,
     session_date date not null,
     start_time time without time zone not null,
     end_time time without time zone not null,
@@ -11,11 +15,20 @@ create table if not exists public.lesson_sessions (
         check (session_type in ('REGULAR', 'MAKEUP')),
     status text not null default 'SCHEDULED'
         check (status in ('SCHEDULED', 'COMPLETED', 'CANCELLED', 'POSTPONED')),
-    source_session_id uuid references public.lesson_sessions(id) on delete set null,
+    source_session_id uuid,
     notes text,
     created_at timestamptz not null default now(),
     updated_at timestamptz not null default now(),
-    constraint lesson_sessions_time_range_check check (end_time > start_time)
+    constraint lesson_sessions_time_range_check check (end_time > start_time),
+    constraint lesson_sessions_teacher_id_id_unique unique (teacher_id, id),
+    constraint lesson_sessions_group_same_teacher_fk
+        foreign key (teacher_id, group_id)
+        references public.groups (teacher_id, id)
+        on delete restrict,
+    constraint lesson_sessions_source_same_teacher_fk
+        foreign key (teacher_id, source_session_id)
+        references public.lesson_sessions (teacher_id, id)
+        on delete restrict
 );
 
 create index if not exists lesson_sessions_teacher_date_time_idx

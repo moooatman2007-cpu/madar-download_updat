@@ -27,7 +27,8 @@ class LessonSessionRepository(
     private val databaseProvider: () -> AppDatabase = { DatabaseProvider.getDatabase() },
     private val remote: LessonSessionRemoteDataSource = SupabaseLessonSessionRemoteDataSource(),
     private val teacherIdProvider: () -> String? = {
-        SupabaseClientProvider.mockTeacherId
+        AccountSessionManager.getActiveTeacherId()
+            ?: SupabaseClientProvider.mockTeacherId
             ?: try { SupabaseClientProvider.client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
     },
     private val sessionChecker: (String) -> Boolean = { AccountSessionManager.isSessionActive(it) },

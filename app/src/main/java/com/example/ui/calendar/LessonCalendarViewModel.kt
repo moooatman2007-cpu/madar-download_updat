@@ -7,6 +7,7 @@ import com.example.core.model.GroupDay
 import com.example.core.model.LessonCalendarEngine
 import com.example.core.model.LessonSession
 import com.example.data.SupabaseClientProvider
+import com.example.data.auth.AccountSessionManager
 import com.example.data.repository.GroupRepository
 import com.example.data.repository.LessonSessionRepository
 import com.example.data.repository.RepositoryProvider
@@ -70,6 +71,7 @@ class LessonCalendarViewModel(
             try {
                 val teacher = teacherRepository.fetchCurrentTeacher()
                 val id = teacher?.id?.takeIf { it.isNotBlank() }
+                    ?: AccountSessionManager.getActiveTeacherId()
                     ?: SupabaseClientProvider.mockTeacherId
                     ?: try { SupabaseClientProvider.client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
                 if (id.isNullOrBlank()) {
