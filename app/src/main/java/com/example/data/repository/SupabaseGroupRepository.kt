@@ -553,6 +553,11 @@ class SupabaseGroupRepository(
                 }
                 if (previousGroup != null) {
                     upsertGroupInMemory(validTeacherId, previousGroup)
+                } else {
+                    val (ownerId, currentGroups) = _sessionGroups.value
+                    if (ownerId == validTeacherId) {
+                        _sessionGroups.value = validTeacherId to currentGroups.filterNot { it.id == group.id }
+                    }
                 }
                 Result.failure(e.toArabicScheduleConflictException())
             } else {
