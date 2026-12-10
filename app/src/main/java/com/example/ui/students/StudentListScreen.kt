@@ -86,6 +86,14 @@ import com.example.ui.theme.PrimaryIndigo
 import com.example.ui.theme.PrimaryIndigoLight
 import com.example.ui.theme.VioletPurple
 
+private val STUDENT_IMPORT_MIME_TYPES = arrayOf(
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.google-apps.spreadsheet",
+    "application/csv",
+    "text/*",
+    "application/octet-stream"
+)
+
 private enum class StudentBulkDialog {
     CHANGE_GRADE,
     ASSIGN_GROUP,
@@ -319,7 +327,7 @@ fun StudentListScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = { openDocumentLauncher.launch(arrayOf("*/*")) },
+                    onClick = { openDocumentLauncher.launch(STUDENT_IMPORT_MIME_TYPES) },
                     enabled = !uiState.isBulkProcessing && !uiState.isArchiveMode,
                     modifier = Modifier.weight(1f).testTag("students_import_file_button"),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
@@ -690,10 +698,11 @@ fun StudentListScreen(
         } else {
             StudentImportLoadingDialog(
                 processing = uiState.isBulkProcessing,
+                loadingMessage = uiState.bulkMessage,
                 errorMessage = uiState.importErrorMessage,
                 onRetry = {
                     viewModel.dismissImportError()
-                    openDocumentLauncher.launch(arrayOf("*/*"))
+                    openDocumentLauncher.launch(STUDENT_IMPORT_MIME_TYPES)
                 },
                 onDismiss = viewModel::dismissImportError
             )
@@ -704,7 +713,7 @@ fun StudentListScreen(
                 message = errorMsg,
                 onRetryDocumentPicker = {
                     viewModel.dismissImportError()
-                    openDocumentLauncher.launch(arrayOf("*/*"))
+                    openDocumentLauncher.launch(STUDENT_IMPORT_MIME_TYPES)
                 },
                 onRetryContentPicker = {
                     viewModel.dismissImportError()
