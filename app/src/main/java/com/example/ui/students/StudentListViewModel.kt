@@ -477,16 +477,9 @@ class StudentListViewModel(
         if (studentIds.isEmpty()) return
         viewModelScope.launch {
             runBulkAction {
-                var restored = 0
-                var failures = 0
-                studentIds.forEach { id ->
-                    if (studentRepository.restoreStudent(id).isSuccess) restored++ else failures++
+                studentRepository.restoreStudentsBulk(studentIds.toList()).map {
+                    "تم استرجاع $it طالب من الأرشيف."
                 }
-                if (restored == 0) Result.failure(IllegalStateException("لم يتم استرجاع أي طالب."))
-                else Result.success(
-                    if (failures == 0) "تم استرجاع $restored طالب من الأرشيف."
-                    else "تم استرجاع $restored طالب، وتعذر استرجاع $failures."
-                )
             }
         }
     }
