@@ -114,6 +114,7 @@ class MockStudentRepository(
     )
 
     private val _students = MutableStateFlow(initialStudents)
+    private val _archivedStudents = MutableStateFlow<List<Student>>(emptyList())
 
     init {
         syncGradeCounts()
@@ -125,6 +126,8 @@ class MockStudentRepository(
     }
 
     override fun getStudents(): Flow<List<Student>> = _students.asStateFlow()
+
+    override fun getArchivedStudents(): Flow<List<Student>> = _archivedStudents.asStateFlow()
 
     override fun getStudentsByGrade(gradeId: String): Flow<List<Student>> {
         return _students.map { list ->
@@ -197,11 +200,23 @@ class MockStudentRepository(
     }
 
     override suspend fun deleteStudent(studentId: String): Result<SyncResult<Unit>> {
-        _students.update { current ->
-            current.filterNot { it.studentId == studentId }
-        }
+        val removed = _students.value.firstOrNull { it.studentId == studentId }
+            ?: return Result.failure(NoSuchElementException("Student not found"))
+        val archived = removed.copy(deletedAt = java.time.OffsetDateTime.now().toString())
+        _students.update { current -> current.filterNot { it.studentId == studentId } }
+        _archivedStudents.update { current -> listOf(archived) + current.filterNot { it.studentId == studentId } }
         syncGradeCounts()
         return Result.success(SyncResult(Unit, BatchSyncStatus.SAVED_TO_CLOUD))
+    }
+
+    override suspend fun restoreStudent(studentId: String): Result<SyncResult<Student>> {
+        val archived = _archivedStudents.value.firstOrNull { it.studentId == studentId }
+            ?: return Result.failure(NoSuchElementException("Student not found in archive"))
+        val restored = archived.copy(deletedAt = null, updatedAtRaw = java.time.OffsetDateTime.now().toString())
+        _archivedStudents.update { current -> current.filterNot { it.studentId == studentId } }
+        _students.update { current -> listOf(restored) + current.filterNot { it.studentId == studentId } }
+        syncGradeCounts()
+        return Result.success(SyncResult(restored, BatchSyncStatus.SAVED_TO_CLOUD))
     }
 
     override fun searchStudents(query: String, gradeId: String?): Flow<List<Student>> {
