@@ -91,6 +91,7 @@ internal fun StudentImportErrorDialog(
 @Composable
 internal fun StudentImportLoadingDialog(
     processing: Boolean,
+    loadingMessage: String? = null,
     errorMessage: String?,
     onRetry: () -> Unit,
     onDismiss: () -> Unit
@@ -117,7 +118,7 @@ internal fun StudentImportLoadingDialog(
                             .testTag("student_import_loading_spinner")
                     )
                     Text(
-                        text = "جارٍ فتح الملف وتجهيز معاينة الطلاب...",
+                        text = loadingMessage?.takeIf { it.isNotBlank() } ?: "جارٍ فتح الملف وتجهيز معاينة الطلاب...",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
