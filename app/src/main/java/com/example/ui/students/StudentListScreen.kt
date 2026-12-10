@@ -48,6 +48,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +78,9 @@ import com.example.ui.theme.PrimaryIndigo
 import com.example.ui.theme.PrimaryIndigoLight
 import com.example.ui.theme.VioletPurple
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,6 +95,7 @@ fun StudentListScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
 
     var isBulkMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -104,24 +109,29 @@ fun StudentListScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            try {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
-                    val output = ByteArrayOutputStream()
-                    val buffer = ByteArray(8 * 1024)
-                    var total = 0
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read < 0) break
-                        total += read
-                        require(total <= 10 * 1024 * 1024) { "حجم الملف أكبر من 10 ميجابايت." }
-                        output.write(buffer, 0, read)
+            coroutineScope.launch {
+                try {
+                    val (bytes, fileName) = withContext(Dispatchers.IO) {
+                        val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                            val output = ByteArrayOutputStream()
+                            val buffer = ByteArray(8 * 1024)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                require(total <= 10 * 1024 * 1024) { "حجم الملف أكبر من 10 ميجابايت." }
+                                output.write(buffer, 0, read)
+                            }
+                            output.toByteArray()
+                        } ?: throw IllegalStateException("تعذر فتح الملف المحدد.")
+                        val name = uri.lastPathSegment?.substringAfterLast('/') ?: "ملف الطلاب"
+                        bytes to name
                     }
-                    output.toByteArray()
-                } ?: throw IllegalStateException("تعذر فتح الملف المحدد.")
-                val fileName = uri.lastPathSegment?.substringAfterLast('/') ?: "ملف الطلاب"
-                viewModel.previewImport(bytes, fileName)
-            } catch (error: Exception) {
-                fileError = error.message ?: "تعذر قراءة الملف المحدد."
+                    viewModel.previewImport(bytes, fileName)
+                } catch (error: Exception) {
+                    fileError = error.message ?: "تعذر قراءة الملف المحدد."
+                }
             }
         }
     }
@@ -750,7 +760,7 @@ fun StudentListScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    "${row.gradeName} • ${row.parentPhone.ifBlank { "بدون رقم ولي أمر" }}",
+                                    "${row.gradeName} • ${row.parentPhone.ifBlank { "بدون رقم ولي أمر" }} • ${row.groupName ?: "بدون مجموعة"}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
