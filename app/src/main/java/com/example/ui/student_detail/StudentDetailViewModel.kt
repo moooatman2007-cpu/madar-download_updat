@@ -603,19 +603,38 @@ class StudentDetailViewModel(
     ) {
         if (_uiState.value.isTogglingPayment) return
         val studentId = _uiState.value.student?.studentId ?: return
-        val safeAmount = amount.coerceAtLeast(0.0)
+        val safeAmount = amount.takeIf { it.isFinite() }?.coerceAtLeast(0.0)
+            ?: run {
+                viewModelScope.launch {
+                    _events.emit(StudentDetailEvent.ShowMessage("قيمة الاشتراك غير صحيحة."))
+                }
+                return
+            }
+        val wasPaid = _uiState.value.monthlyPayment?.isPaid ?: _uiState.value.isPaymentPaid
+        val shouldRecordReceipt = isPaid && !wasPaid
 
         _uiState.update { it.copy(isTogglingPayment = true) }
 
         viewModelScope.launch {
             try {
-                val result = paymentRepository.setPaymentStatus(
-                    studentId = studentId,
-                    year = year,
-                    month = month,
-                    isPaid = isPaid,
-                    amount = safeAmount
-                )
+                // Editing the monthly due must never manufacture a receipt. A receipt is
+                // created only when the user explicitly changes an unpaid month to paid.
+                val result = if (shouldRecordReceipt) {
+                    paymentRepository.setPaymentStatus(
+                        studentId = studentId,
+                        year = year,
+                        month = month,
+                        isPaid = true,
+                        amount = safeAmount
+                    )
+                } else {
+                    paymentRepository.updateMonthlyDue(
+                        studentId = studentId,
+                        year = year,
+                        month = month,
+                        dueAmount = safeAmount
+                    )
+                }
                 if (result.isSuccess) {
                     val updatedPayment = result.getOrNull()
                     val updatedHistory = paymentRepository.fetchPaymentsForStudentHistoryResult(studentId).getOrDefault(emptyList())
@@ -627,13 +646,13 @@ class StudentDetailViewModel(
                         )
                         state.copy(
                             monthlyPayment = if (isSelectedMonth) updatedPayment else state.monthlyPayment,
-                            isPaymentPaid = if (isSelectedMonth) (updatedPayment?.isPaid ?: isPaid) else state.isPaymentPaid,
+                            isPaymentPaid = if (isSelectedMonth) (updatedPayment?.isPaid ?: false) else state.isPaymentPaid,
                             isTogglingPayment = false,
                             studentPaymentHistory = mergedHistory
                         )
                     }
-                    val statusStr = if (isPaid) "مدفوع" else "غير مدفوع"
-                    _events.emit(StudentDetailEvent.ShowMessage("تم حفظ سجل الدفع ($statusStr) بنجاح"))
+                    val statusStr = if (updatedPayment?.isPaid == true) "مدفوع" else "غير مدفوع"
+                    _events.emit(StudentDetailEvent.ShowMessage("تم حفظ المستحق الشهري بنجاح ($statusStr)."))
                 } else {
                     _uiState.update { it.copy(isTogglingPayment = false) }
                     val errorMsg = result.exceptionOrNull()?.toArabicErrorMessage() ?: "فشل حفظ سجل الدفع"
@@ -648,6 +667,7 @@ class StudentDetailViewModel(
             }
         }
     }
+
 
     private fun mergePaymentIntoHistory(
         base: List<LessonPayment>,
