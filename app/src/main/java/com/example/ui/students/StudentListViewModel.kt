@@ -513,5 +513,5 @@ class StudentListViewModel(
             in '۰'..'۹' -> ('0'.code + (char - '۰')).toChar()
             else -> char
         }
-    }.filter { it.isDigit() }
+    }.filter { it.isDigit() }.joinToString("")
 }
