@@ -290,6 +290,14 @@ class StudentListViewModel(
             try {
                 val rawRows = StudentImportParser.parse(bytes)
                 val grades = gradeRepository.getGrades().first()
+                val teacherId = teacherRepository.fetchCurrentTeacher()?.id
+                    ?.takeIf { it.isNotBlank() }
+                    ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
+                if (!teacherId.isNullOrBlank()) {
+                    groupRepository.refreshGroups(teacherId)
+                    val refreshedGroups = groupRepository.observeGroups(teacherId).first()
+                    _uiState.update { it.copy(groups = refreshedGroups) }
+                }
                 val groups = _uiState.value.groups
                 val activeStudents = studentRepository.getStudents().first()
                 val archivedStudents = studentRepository.getArchivedStudents().first()
