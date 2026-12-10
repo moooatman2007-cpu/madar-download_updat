@@ -594,7 +594,7 @@ class SupabaseStudentRepository(
 
         // Preserve the existing single-delete fast path: try the server immediately,
         // while leaving the Outbox operation available for retry if the request fails.
-        val operationId = "STUDENT_DELETE_${teacherId}_${studentId}"
+        val operationId = "STUDENT_ARCHIVE_STATE_${teacherId}_${studentId}"
         val outboxDao = outboxDaoProvider()
         try {
             val operation = outboxDao?.getOperationById(operationId)
@@ -778,7 +778,7 @@ class SupabaseStudentRepository(
         val archived = toArchive.map { it.copy(deletedAt = deletedAt, updatedAtRaw = deletedAt) }
         val operations = archived.mapIndexed { index, student ->
             OutboxEntity(
-                id = "STUDENT_DELETE_${teacherId}_${student.studentId}",
+                id = "STUDENT_ARCHIVE_STATE_${teacherId}_${student.studentId}",
                 operationType = "DELETE",
                 entityType = "STUDENT",
                 entityId = student.studentId,
@@ -822,7 +822,7 @@ class SupabaseStudentRepository(
         val now = OffsetDateTime.now().toString()
         val restored = archived.toDomain().copy(deletedAt = null, updatedAtRaw = now)
         val operation = OutboxEntity(
-            id = "STUDENT_RESTORE_${teacherId}_${studentId}",
+            id = "STUDENT_ARCHIVE_STATE_${teacherId}_${studentId}",
             operationType = "RESTORE",
             entityType = "STUDENT",
             entityId = studentId,
