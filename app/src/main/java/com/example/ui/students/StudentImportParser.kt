@@ -227,7 +227,7 @@ object StudentImportParser {
             val grade = cells.getOrNull(gradeIndex).orEmpty().trim()
             if (name.isBlank() && grade.isBlank() && cells.all { it.isBlank() }) return@mapIndexedNotNull null
 
-            val phone = cells.getOrNull(phoneIndex ?: -1).orEmpty().trim()
+            val phone = normalizeEgyptianMobile(cells.getOrNull(phoneIndex ?: -1).orEmpty())
             val whatsAppRaw = cells.getOrNull(whatsAppIndex ?: -1).orEmpty().trim()
             val hasWhatsApp = if (phone.isBlank()) false else parseBoolean(whatsAppRaw, default = true)
             StudentImportRawRow(
@@ -235,7 +235,7 @@ object StudentImportParser {
                 fullName = name,
                 gradeName = grade,
                 parentPhone = phone,
-                alternativePhone = cells.getOrNull(alternativeIndex ?: -1).orEmpty().trim().ifBlank { null },
+                alternativePhone = normalizeEgyptianMobile(cells.getOrNull(alternativeIndex ?: -1).orEmpty()).ifBlank { null },
                 hasWhatsApp = hasWhatsApp,
                 groupName = cells.getOrNull(groupIndex ?: -1).orEmpty().trim().ifBlank { null }
             )
@@ -253,6 +253,19 @@ object StudentImportParser {
         .replace("آ", "ا")
         .replace("ى", "ي")
         .filter { it.isLetterOrDigit() }
+
+    private fun normalizeEgyptianMobile(value: String): String {
+        val digits = value.map { char ->
+            when (char) {
+                in '٠'..'٩' -> ('0'.code + (char - '٠')).toChar()
+                in '۰'..'۹' -> ('0'.code + (char - '۰')).toChar()
+                else -> char
+            }
+        }.filter { it.isDigit() }.joinToString("")
+        // Excel may drop the leading zero when an Egyptian mobile is stored as a number.
+        return if (digits.length == 10 && digits.matches(Regex("1[0125]\\d{8}"))) "0$digits"
+        else value.trim()
+    }
 
     private fun parseBoolean(value: String, default: Boolean): Boolean {
         if (value.isBlank()) return default
