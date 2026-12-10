@@ -18,7 +18,7 @@ class LessonReminderRefreshWorker(
             ?.takeIf { it.isNotBlank() && AccountSessionManager.isSessionActive(it) }
             ?: return Result.success()
         return try {
-            LessonReminderScheduler.rebuild(applicationContext, teacherId)
+            LessonReminderScheduler.rebuild(applicationContext, teacherId, replaceExistingWork = false)
             Result.success()
         } catch (_: Exception) {
             Result.retry()

@@ -52,7 +52,7 @@ object LessonReminderScheduler {
         }
     }
 
-    suspend fun rebuild(context: Context, teacherId: String) {
+    suspend fun rebuild(context: Context, teacherId: String, replaceExistingWork: Boolean = true) {
         val db = DatabaseProvider.getDatabase()
         val today = LocalDate.now(ZoneId.of(ZONE))
         val until = today.plusDays(DAYS_AHEAD.toLong())
@@ -76,7 +76,9 @@ object LessonReminderScheduler {
         )
 
         val manager = WorkManager.getInstance(context)
-        runCatching { manager.cancelAllWorkByTag(tagForTeacher(teacherId)).result.get() }
+        if (replaceExistingWork) {
+            runCatching { manager.cancelAllWorkByTag(tagForTeacher(teacherId)).result.get() }
+        }
         val now = LocalDateTime.now(ZoneId.of(ZONE))
         sessions.filter { it.status == LessonSession.STATUS_SCHEDULED }.forEach { session ->
             val start = LessonCalendarEngine.normalizeTime(session.startTime) ?: return@forEach
@@ -100,7 +102,7 @@ object LessonReminderScheduler {
                 .build()
             manager.enqueueUniqueWork(
                 "lesson_reminder_${session.id}",
-                ExistingWorkPolicy.REPLACE,
+                if (replaceExistingWork) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
                 request
             )
         }
