@@ -201,9 +201,17 @@ BEGIN
         RAISE EXCEPTION 'تعذر إنشاء سجل المستحق الشهري.' USING ERRCODE = 'P0001';
     END IF;
 
-    IF v_payment.amount <= 0 THEN
+    IF v_payment.amount <= 0 OR v_payment.amount <> p_due_amount THEN
+        IF v_payment.paid_amount > p_due_amount THEN
+            RAISE EXCEPTION 'قيمة الاشتراك أقل من المبلغ المحصل بالفعل.' USING ERRCODE = '22023';
+        END IF;
         UPDATE public.lesson_payments
            SET amount = p_due_amount,
+               is_paid = (paid_amount >= p_due_amount),
+               paid_at = CASE
+                   WHEN paid_amount >= p_due_amount THEN COALESCE(paid_at, now())
+                   ELSE NULL
+               END,
                organization_id = COALESCE(organization_id, v_organization_id),
                updated_at = now()
          WHERE id = v_payment.id
