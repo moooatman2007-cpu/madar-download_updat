@@ -337,8 +337,16 @@ class StudentListViewModel(
                         archivedStudents.firstOrNull {
                             normalizeText(it.fullName) == normalizedName && it.gradeId == grade.id
                         }
-                    val duplicateWithinFile = nameGradeKey in seenKeys
-                    if (normalizedName.isNotBlank() && grade != null) seenKeys.add(nameGradeKey)
+                    val duplicateWithinFile = error == null && nameGradeKey in seenKeys
+                    if (
+                        error == null &&
+                        normalizedName.isNotBlank() &&
+                        grade != null &&
+                        activeDuplicate == null &&
+                        archivedDuplicate == null
+                    ) {
+                        seenKeys.add(nameGradeKey)
+                    }
 
                     val duplicateReason = when {
                         error != null -> null
