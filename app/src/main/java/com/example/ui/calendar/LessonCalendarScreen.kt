@@ -69,7 +69,7 @@ import java.util.Locale
 @Composable
 fun LessonCalendarScreen(
     onNavigateBack: () -> Unit,
-    onRecordAttendance: (String) -> Unit,
+    onRecordAttendance: (String, String) -> Unit,
     viewModel: LessonCalendarViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -188,7 +188,7 @@ fun LessonCalendarScreen(
                                 makeupStart = item.session.startTime.take(5)
                                 makeupEnd = item.session.endTime.take(5)
                             },
-                            onRecordAttendance = { onRecordAttendance(item.session.groupId) }
+                            onRecordAttendance = { onRecordAttendance(item.session.groupId, item.session.sessionDate) }
                         )
                     }
                     item { Spacer(Modifier.height(16.dp)) }
@@ -455,6 +455,11 @@ private fun LessonSessionCard(
                     },
                     style = MaterialTheme.typography.bodySmall
                 )
+                if (session.status == LessonSession.STATUS_COMPLETED && item.needsData) {
+                    Button(onClick = onRecordAttendance, modifier = Modifier.fillMaxWidth()) {
+                        Text("استكمال حضور هذه الحصة")
+                    }
+                }
             }
         }
     }
