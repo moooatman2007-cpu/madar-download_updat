@@ -15,6 +15,7 @@ import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.StudentRepository
 import com.example.data.repository.TeacherRepository
 import com.example.util.isOfflineOrNetworkError
+import com.example.notifications.LessonReminderScheduler
 import com.example.util.toArabicErrorMessage
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.async
@@ -526,6 +527,7 @@ class GroupsViewModel(
                 val savedGroup = result.getOrNull() ?: group
                 val daysResult = groupRepository.replaceGroupDays(tId, savedGroup.id, canonicalDays)
                 if (daysResult.isSuccess) {
+                    LessonReminderScheduler.scheduleForTeacher(tId)
                     _uiState.update {
                         it.copy(
                             showAddEditDialog = false,
@@ -565,6 +567,7 @@ class GroupsViewModel(
                 groupRepository.updateGroup(group.copy(active = true)).map { }
             }
             if (result.isSuccess) {
+                LessonReminderScheduler.scheduleForTeacher(tId)
                 _uiState.update {
                     it.copy(
                         actionMessage = if (group.active) "تم تعطيل المجموعة" else "تم تفعيل المجموعة"

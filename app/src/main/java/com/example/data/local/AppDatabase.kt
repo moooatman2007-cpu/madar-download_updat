@@ -9,6 +9,7 @@ import com.example.data.local.dao.ExamDao
 import com.example.data.local.dao.GradeDao
 import com.example.data.local.dao.GroupDao
 import com.example.data.local.dao.GroupDayDao
+import com.example.data.local.dao.LessonSessionDao
 import com.example.data.local.dao.HomeworkDao
 import com.example.data.local.dao.OutboxDao
 import com.example.data.local.dao.PaymentDao
@@ -18,6 +19,7 @@ import com.example.data.local.entity.AttendanceEntity
 import com.example.data.local.entity.ExamEntity
 import com.example.data.local.entity.GradeEntity
 import com.example.data.local.entity.GroupDayEntity
+import com.example.data.local.entity.LessonSessionEntity
 import com.example.data.local.entity.GroupEntity
 import com.example.data.local.entity.HomeworkEntity
 import com.example.data.local.entity.OutboxEntity
@@ -36,15 +38,17 @@ import com.example.data.local.entity.StudentEntity
         ExamEntity::class,
         RecitationEntity::class,
         HomeworkEntity::class,
-        OutboxEntity::class
+        OutboxEntity::class,
+        LessonSessionEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun studentDao(): StudentDao
     abstract fun groupDao(): GroupDao
     abstract fun groupDayDao(): GroupDayDao
+    abstract fun lessonSessionDao(): LessonSessionDao
     abstract fun attendanceDao(): AttendanceDao
     abstract fun paymentDao(): PaymentDao
     abstract fun gradeDao(): GradeDao
@@ -122,5 +126,33 @@ abstract class AppDatabase : RoomDatabase() {
                 return false
             }
         }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `lesson_sessions` (
+                        `id` TEXT NOT NULL,
+                        `teacherId` TEXT NOT NULL,
+                        `groupId` TEXT NOT NULL,
+                        `sessionDate` TEXT NOT NULL,
+                        `startTime` TEXT NOT NULL,
+                        `endTime` TEXT NOT NULL,
+                        `sessionType` TEXT NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `sourceSessionId` TEXT,
+                        `notes` TEXT,
+                        `createdAt` TEXT,
+                        `updatedAt` TEXT,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lesson_sessions_teacherId_sessionDate_startTime` ON `lesson_sessions` (`teacherId`, `sessionDate`, `startTime`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lesson_sessions_teacherId_groupId_sessionDate` ON `lesson_sessions` (`teacherId`, `groupId`, `sessionDate`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_lesson_sessions_teacherId_status` ON `lesson_sessions` (`teacherId`, `status`)")
+            }
+        }
+
     }
 }

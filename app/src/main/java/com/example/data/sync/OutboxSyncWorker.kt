@@ -9,6 +9,7 @@ import com.example.core.model.Grade
 import com.example.core.model.GroupDay
 import com.example.core.model.GroupDayMapper
 import com.example.core.model.InsertStudentRequest
+import com.example.core.model.LessonSession
 import com.example.core.model.SoftDeleteStudentRequest
 import com.example.core.model.RestoreStudentRequest
 import com.example.core.model.SupabaseExamDto
@@ -33,6 +34,8 @@ import com.example.data.repository.ExamRemoteDataSource
 import com.example.data.repository.GradeRemoteDataSource
 import com.example.data.repository.GroupRemoteDataSource
 import com.example.data.repository.HomeworkRemoteDataSource
+import com.example.data.repository.LessonSessionRemoteDataSource
+import com.example.data.repository.SupabaseLessonSessionRemoteDataSource
 import com.example.data.repository.PaymentRemoteDataSource
 import com.example.data.repository.RecitationRemoteDataSource
 import com.example.data.repository.StudentRemoteDataSource
@@ -55,7 +58,8 @@ data class OutboxRemoteDependencies(
     val recitationRemote: RecitationRemoteDataSource = SupabaseRecitationRemoteDataSource(),
     val examRemote: ExamRemoteDataSource = SupabaseExamRemoteDataSource(),
     val homeworkRemote: HomeworkRemoteDataSource = SupabaseHomeworkRemoteDataSource(),
-    val paymentRemote: PaymentRemoteDataSource = SupabasePaymentRemoteDataSource()
+    val paymentRemote: PaymentRemoteDataSource = SupabasePaymentRemoteDataSource(),
+    val lessonSessionRemote: LessonSessionRemoteDataSource = SupabaseLessonSessionRemoteDataSource()
 )
 
 data class OutboxSyncReport(
@@ -112,6 +116,7 @@ class OutboxSyncWorker(
                     "GRADE" -> 1
                     "GROUP" -> 2
                     "GROUP_DAYS" -> 3
+                    "LESSON_SESSION" -> 4
                     "STUDENT" -> 4
                     "ATTENDANCE" -> 5
                     "RECITATION" -> 6
@@ -127,9 +132,10 @@ class OutboxSyncWorker(
                     "EXAM" -> 13
                     "RECITATION" -> 14
                     "ATTENDANCE" -> 15
-                    "STUDENT" -> 16
-                    "GROUP_DAYS" -> 17
-                    "GROUP" -> 18
+                    "LESSON_SESSION" -> 16
+                    "STUDENT" -> 17
+                    "GROUP_DAYS" -> 18
+                    "GROUP" -> 19
                     "GRADE" -> 19
                     else -> 20
                 }
@@ -283,6 +289,18 @@ class OutboxSyncWorker(
                     remotes.groupRemote.deleteGroupDays(teacherId, op.entityId)
                     if (canonicalDays.isNotEmpty()) {
                         remotes.groupRemote.insertGroupDays(canonicalDays)
+                    }
+                }
+
+                "LESSON_SESSION" -> when (opType) {
+                    "UPSERT" -> {
+                        val session = json.decodeFromString<LessonSession>(op.payload).copy(teacherId = teacherId)
+                        val saved = remotes.lessonSessionRemote.upsertSession(session)
+                        db.lessonSessionDao().upsert(saved.toEntity())
+                    }
+                    "DELETE" -> {
+                        remotes.lessonSessionRemote.deleteSession(teacherId, op.entityId)
+                        db.lessonSessionDao().delete(teacherId, op.entityId)
                     }
                 }
 
