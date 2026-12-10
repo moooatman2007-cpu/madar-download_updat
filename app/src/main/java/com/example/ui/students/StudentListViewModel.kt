@@ -309,9 +309,10 @@ class StudentListViewModel(
                     val grade = grades.firstOrNull {
                         normalizeText(it.name) == normalizeText(raw.gradeName)
                     }
-                    val group = raw.groupName?.let { requested ->
-                        groups.firstOrNull { normalizeText(it.name) == normalizeText(requested) }
-                    }
+                    val matchingGroups = raw.groupName?.let { requested ->
+                        groups.filter { normalizeText(it.name) == normalizeText(requested) }
+                    }.orEmpty()
+                    val group = matchingGroups.firstOrNull { it.gradeId == grade?.id }
 
                     var error: String? = null
                     if (raw.fullName.isBlank()) {
@@ -320,10 +321,10 @@ class StudentListViewModel(
                         error = "الصف الدراسي غير محدد."
                     } else if (grade == null) {
                         error = "الصف «${raw.gradeName}» غير موجود في حسابك."
-                    } else if (raw.groupName != null && group == null) {
+                    } else if (raw.groupName != null && matchingGroups.isEmpty()) {
                         error = "المجموعة «${raw.groupName}» غير موجودة أو غير نشطة."
-                    } else if (group != null && grade != null && group.gradeId != grade.id) {
-                        error = "المجموعة المختارة لا تتبع الصف المحدد."
+                    } else if (raw.groupName != null && group == null) {
+                        error = "المجموعة «${raw.groupName}» موجودة، لكنها لا تتبع الصف «${raw.gradeName}»."
                     }
 
                     val normalizedName = normalizeText(raw.fullName)
