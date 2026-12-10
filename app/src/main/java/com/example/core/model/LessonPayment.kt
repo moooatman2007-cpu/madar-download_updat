@@ -11,11 +11,11 @@ data class SupabaseLessonPaymentDto(
     @SerialName("year") val year: Int,
     @SerialName("month") val month: Int,
     @SerialName("amount") val amount: Double = 0.0,
-    @SerialName("paid_amount") val paidAmount: Double = 0.0,
     @SerialName("is_paid") val isPaid: Boolean = false,
     @SerialName("paid_at") val paidAt: String? = null,
     @SerialName("created_at") val createdAt: String? = null,
-    @SerialName("updated_at") val updatedAt: String? = null
+    @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("paid_amount") val paidAmount: Double = if (isPaid) amount else 0.0
 ) {
     fun toLessonPayment(): LessonPayment = LessonPayment(
         paymentId = id ?: "",
@@ -41,7 +41,7 @@ data class UpsertLessonPaymentRequest(
     @SerialName("amount") val amount: Double,
     @SerialName("is_paid") val isPaid: Boolean,
     @SerialName("paid_at") val paidAt: String? = null,
-    @SerialName("paid_amount") val paidAmount: Double = 0.0
+    @SerialName("paid_amount") val paidAmount: Double = if (isPaid) amount else 0.0
 )
 
 @Serializable
@@ -122,11 +122,11 @@ data class LessonPayment(
     val year: Int,
     val month: Int,
     val amount: Double = 0.0,
-    val paidAmount: Double = 0.0,
     val isPaid: Boolean = false,
     val paidAt: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val paidAmount: Double = if (isPaid) amount else 0.0
 ) {
     val remainingAmount: Double get() = (amount - paidAmount).coerceAtLeast(0.0)
     val isPartiallyPaid: Boolean get() = paidAmount > 0.0 && remainingAmount > 0.0

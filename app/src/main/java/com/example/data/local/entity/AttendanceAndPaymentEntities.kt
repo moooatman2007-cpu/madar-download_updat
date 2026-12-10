@@ -38,11 +38,11 @@ data class PaymentEntity(
     val year: Int,
     val month: Int,
     val amount: Double,
-    val paidAmount: Double = 0.0,
     val isPaid: Boolean,
     val paidAt: String?,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val paidAmount: Double = if (isPaid) amount else 0.0
 )
 
 @Entity(
