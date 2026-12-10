@@ -1,8 +1,7 @@
 -- Teacher lesson calendar: individual dated lesson outcomes and make-up sessions.
 -- No recurring rows are stored here; regular lessons are generated from groups + group_days.
 -- Composite keys below ensure a session can only reference a group/source owned by the same teacher.
-create unique index if not exists groups_teacher_id_id_calendar_uidx
-    on public.groups (teacher_id, id);
+-- public.groups already has UNIQUE (teacher_id, id), used by the composite foreign keys below.
 
 create table if not exists public.lesson_sessions (
     id uuid primary key default gen_random_uuid(),
