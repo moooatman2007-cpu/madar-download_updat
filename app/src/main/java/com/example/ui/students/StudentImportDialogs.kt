@@ -88,6 +88,78 @@ internal fun StudentImportErrorDialog(
     )
 }
 
+@Composable
+internal fun StudentImportLoadingDialog(
+    processing: Boolean,
+    errorMessage: String?,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = { if (!processing) onDismiss() },
+        modifier = Modifier.testTag("student_import_loading_dialog"),
+        title = {
+            Text(
+                text = "معاينة استيراد الطلاب",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (processing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .testTag("student_import_loading_spinner")
+                    )
+                    Text(
+                        text = "جارٍ فتح الملف وتجهيز معاينة الطلاب...",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "لم يتم حفظ أو إضافة أي طالب حتى الآن.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Text(
+                        text = errorMessage ?: "تعذر تجهيز معاينة الملف.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = "لم يتم حفظ أي بيانات. يمكنك اختيار ملف آخر بصيغة XLSX أو CSV.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = if (processing) onDismiss else onRetry,
+                enabled = !processing,
+                modifier = Modifier.testTag("student_import_loading_retry_button")
+            ) {
+                Text(if (processing) "جارٍ الفتح..." else "اختيار ملف آخر")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !processing,
+                modifier = Modifier.testTag("student_import_loading_close_button")
+            ) {
+                Text("إغلاق")
+            }
+        }
+    )
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun StudentImportPreviewDialog(

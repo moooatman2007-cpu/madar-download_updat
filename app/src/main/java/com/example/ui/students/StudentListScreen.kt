@@ -677,29 +677,42 @@ fun StudentListScreen(
         null -> Unit
     }
 
-    uiState.importErrorMessage?.let { errorMsg ->
-        StudentImportErrorDialog(
-            message = errorMsg,
-            onRetryDocumentPicker = {
-                viewModel.dismissImportError()
-                openDocumentLauncher.launch(arrayOf("*/*"))
-            },
-            onRetryContentPicker = {
-                viewModel.dismissImportError()
-                getContentLauncher.launch("*/*")
-            },
-            onDismiss = viewModel::dismissImportError
-        )
-    }
-
-    uiState.importPreview?.let { preview ->
-        StudentImportPreviewDialog(
-            preview = preview,
-            processing = uiState.isBulkProcessing,
-            errorMessage = if (uiState.isBulkError) uiState.bulkMessage else null,
-            onDismiss = viewModel::dismissImportPreview,
-            onConfirm = viewModel::confirmImport
-        )
+    if (uiState.isImportDialogVisible) {
+        val preview = uiState.importPreview
+        if (preview != null) {
+            StudentImportPreviewDialog(
+                preview = preview,
+                processing = uiState.isBulkProcessing,
+                errorMessage = if (uiState.isBulkError) uiState.bulkMessage else null,
+                onDismiss = viewModel::dismissImportPreview,
+                onConfirm = viewModel::confirmImport
+            )
+        } else {
+            StudentImportLoadingDialog(
+                processing = uiState.isBulkProcessing,
+                errorMessage = uiState.importErrorMessage,
+                onRetry = {
+                    viewModel.dismissImportError()
+                    openDocumentLauncher.launch(arrayOf("*/*"))
+                },
+                onDismiss = viewModel::dismissImportError
+            )
+        }
+    } else {
+        uiState.importErrorMessage?.let { errorMsg ->
+            StudentImportErrorDialog(
+                message = errorMsg,
+                onRetryDocumentPicker = {
+                    viewModel.dismissImportError()
+                    openDocumentLauncher.launch(arrayOf("*/*"))
+                },
+                onRetryContentPicker = {
+                    viewModel.dismissImportError()
+                    getContentLauncher.launch("*/*")
+                },
+                onDismiss = viewModel::dismissImportError
+            )
+        }
     }
 }
 
