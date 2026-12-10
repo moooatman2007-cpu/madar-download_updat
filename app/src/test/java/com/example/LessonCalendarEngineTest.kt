@@ -93,6 +93,80 @@ class LessonCalendarEngineTest {
     }
 
     @Test
+    fun recurringScheduleIssuesFindOnlyActiveSameTeacherOverlapsAndMissingDays() {
+        val first = mondayGroup.copy(id = "first", startTime = "10:00", endTime = "11:00")
+        val overlapping = mondayGroup.copy(id = "overlap", startTime = "10:30", endTime = "11:30")
+        val adjacent = mondayGroup.copy(id = "adjacent", startTime = "11:00", endTime = "12:00")
+        val unscheduled = mondayGroup.copy(id = "unscheduled")
+        val anotherTeacher = overlapping.copy(id = "other-teacher", teacherId = "teacher-2")
+        val issues = LessonCalendarEngine.recurringScheduleIssues(
+            groups = listOf(first, overlapping, adjacent, unscheduled, anotherTeacher),
+            groupDays = listOf(
+                GroupDay(teacherId, first.id, "MONDAY"),
+                GroupDay(teacherId, overlapping.id, "MONDAY"),
+                GroupDay(teacherId, adjacent.id, "MONDAY"),
+                GroupDay("teacher-2", anotherTeacher.id, "MONDAY")
+            ),
+            teacherId = teacherId
+        )
+
+        assertEquals(2, issues.size)
+        assertEquals(RecurringScheduleIssueType.MISSING_WEEKDAY, issues.first().type)
+        assertEquals("unscheduled", issues.first().groupId)
+        assertEquals(RecurringScheduleIssueType.TIME_OVERLAP, issues.last().type)
+        assertEquals(setOf("first", "overlap"), setOf(issues.last().groupId, issues.last().otherGroupId))
+    }
+
+    @Test
+    fun completedLessonNeedsDataUntilEveryExpectedStudentHasAttendance() {
+        val completed = LessonSession(
+            id = "completed", teacherId = teacherId, groupId = "group-a",
+            sessionDate = "2026-12-07", startTime = "15:00", endTime = "16:00",
+            status = LessonSession.STATUS_COMPLETED
+        )
+        val firstAttendance = com.example.core.model.Attendance(
+            attendanceId = "a1", studentId = "student-1", teacherId = teacherId,
+            groupId = "group-a", date = completed.sessionDate,
+            status = com.example.core.model.AttendanceStatus.PRESENT
+        )
+        assertEquals(
+            1,
+            LessonCalendarEngine.missingAttendanceCount(
+                completed, setOf("student-1", "student-2"), listOf(firstAttendance)
+            )
+        )
+        val secondAttendance = firstAttendance.copy(attendanceId = "a2", studentId = "student-2")
+        assertEquals(
+            0,
+            LessonCalendarEngine.missingAttendanceCount(
+                completed, setOf("student-1", "student-2"), listOf(firstAttendance, secondAttendance)
+            )
+        )
+    }
+
+    @Test
+    fun scheduledCancelledAndPostponedLessonsDoNotReportMissingAttendance() {
+        val scheduled = LessonSession(
+            id = "scheduled", teacherId = teacherId, groupId = "group-a",
+            sessionDate = "2026-12-07", startTime = "15:00", endTime = "16:00"
+        )
+        val expected = setOf("student-1")
+        assertEquals(0, LessonCalendarEngine.missingAttendanceCount(scheduled, expected, emptyList()))
+        assertEquals(
+            0,
+            LessonCalendarEngine.missingAttendanceCount(
+                scheduled.copy(status = LessonSession.STATUS_CANCELLED), expected, emptyList()
+            )
+        )
+        assertEquals(
+            0,
+            LessonCalendarEngine.missingAttendanceCount(
+                scheduled.copy(status = LessonSession.STATUS_POSTPONED), expected, emptyList()
+            )
+        )
+    }
+
+    @Test
     fun cancelledAndPostponedSessionsDoNotDemandDataOrAttendance() {
         val cancelled = LessonSession(
             id = "c1", teacherId = teacherId, groupId = "g1",
