@@ -583,14 +583,40 @@ class SupabaseStudentRepository(
     }
 
     override suspend fun deleteStudent(studentId: String): Result<SyncResult<Unit>> = withContext(ioDispatcher) {
-        val archived = archiveStudentsBulk(listOf(studentId))
-        archived.fold(
-            onSuccess = { count ->
-                if (count == 1) Result.success(SyncResult(Unit, BatchSyncStatus.QUEUED_OFFLINE))
-                else Result.failure(NoSuchElementException("لم يتم العثور على الطالب المطلوب أرشفته."))
-            },
-            onFailure = { Result.failure(it) }
-        )
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        val archived = archiveStudentsBulk(listOf(studentId)).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        if (archived != 1) {
+            return@withContext Result.failure(NoSuchElementException("لم يتم العثور على الطالب المطلوب أرشفته."))
+        }
+
+        // Preserve the existing single-delete fast path: try the server immediately,
+        // while leaving the Outbox operation available for retry if the request fails.
+        val operationId = "STUDENT_DELETE_${teacherId}_${studentId}"
+        val outboxDao = outboxDaoProvider()
+        try {
+            val operation = outboxDao?.getOperationById(operationId)
+            if (operation?.status != "SYNCING") {
+                val student = studentDaoProvider()?.getArchivedStudentsSync(teacherId)
+                    ?.firstOrNull { it.studentId == studentId }
+                val deletedAt = student?.deletedAt ?: OffsetDateTime.now().toString()
+                remoteDataSource.softDeleteStudent(teacherId, studentId, deletedAt)
+                val latest = outboxDao?.getOperationById(operationId)
+                if (latest != null && latest.status == "PENDING") {
+                    outboxDao.updateOperation(latest.copy(status = "SYNCED", lastError = null))
+                }
+                Result.success(SyncResult(Unit, BatchSyncStatus.SAVED_TO_CLOUD))
+            } else {
+                Result.success(SyncResult(Unit, BatchSyncStatus.QUEUED_OFFLINE))
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("SupabaseStudentRepo", "deleteStudent remote failed, Outbox remains pending: ${e.message}")
+            Result.success(SyncResult(Unit, BatchSyncStatus.QUEUED_OFFLINE))
+        }
     }
 
     override suspend fun addStudentsBulk(students: List<Student>): Result<Int> = withContext(ioDispatcher) {
