@@ -939,11 +939,12 @@ private fun readImportFile(context: Context, uri: Uri): Pair<ByteArray, String> 
     val bytes = output.toByteArray()
     require(bytes.isNotEmpty()) { "الملف فارغ." }
     val isZip = bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
-    val isLegacyXls = bytes.size >= 8 && listOf(
-        0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1
-    ).indices.all { index -> bytes[index] == listOf(
-        0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1
-    )[index].toByte() }
+    val legacyXlsSignature = byteArrayOf(
+        0xD0.toByte(), 0xCF.toByte(), 0x11.toByte(), 0xE0.toByte(),
+        0xA1.toByte(), 0xB1.toByte(), 0x1A.toByte(), 0xE1.toByte()
+    )
+    val isLegacyXls = bytes.size >= legacyXlsSignature.size &&
+        legacyXlsSignature.indices.all { index -> bytes[index] == legacyXlsSignature[index] }
 
     require(extension != "xls" && !isLegacyXls) {
         "الملف بصيغة Excel القديمة XLS. افتحه واحفظه بصيغة XLSX أو CSV ثم أعد الاستيراد."
@@ -963,17 +964,19 @@ private fun readImportFile(context: Context, uri: Uri): Pair<ByteArray, String> 
         "application/octet-stream"
     )
 
-    if (isZip) {
+    val openXmlMimeTypes = setOf(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel.sheet.macroenabled.12"
+    )
+    if (extension in setOf("xlsx", "xlsm") || mimeType in openXmlMimeTypes) {
+        require(isZip) { "ملف Excel غير مكتمل أو تالف. أعد حفظه بصيغة XLSX." }
+    } else if (isZip) {
         require(extension.isBlank() || extension in setOf("xlsx", "xlsm") || mimeType in excelMimeTypes) {
             "الملف المضغوط المحدد ليس ملف Excel مدعومًا. اختر XLSX أو CSV."
         }
     } else {
         require(extension.isBlank() || extension == "csv" || mimeType in csvMimeTypes) {
-            if (extension == "xlsx" || extension == "xlsm") {
-                "ملف Excel غير مكتمل أو تالف. أعد حفظه بصيغة XLSX."
-            } else {
-                "نوع الملف غير مدعوم. استخدم Excel بصيغة XLSX أو ملف CSV."
-            }
+            "نوع الملف غير مدعوم. استخدم Excel بصيغة XLSX أو ملف CSV."
         }
     }
 
