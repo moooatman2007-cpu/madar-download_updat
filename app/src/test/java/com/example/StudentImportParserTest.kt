@@ -8,6 +8,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.io.ByteArrayOutputStream
+import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -94,6 +95,105 @@ class StudentImportParserTest {
         val csv = "اسم الطالب,الصف,رقم ولي الأمر\nمحمد علي,الصف الأول الابتدائي,1012345678"
         val row = StudentImportParser.parse(csv.toByteArray(StandardCharsets.UTF_8)).single()
         assertEquals("01012345678", row.parentPhone)
+    }
+
+    @Test
+    fun parsesUtf16LeCsvExportedBySpreadsheetApps() {
+        val csv = "اسم الطالب;الصف;رقم ولي الأمر\nأحمد علي;الصف الأول الابتدائي;01012345678"
+        val body = csv.toByteArray(StandardCharsets.UTF_16LE)
+        val bytes = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + body
+
+        val row = StudentImportParser.parse(bytes).single()
+
+        assertEquals("أحمد علي", row.fullName)
+        assertEquals("الصف الأول الابتدائي", row.gradeName)
+        assertEquals("01012345678", row.parentPhone)
+    }
+
+    @Test
+    fun parsesWindows1256CsvWithPreambleAndArabicHeaderAliases() {
+        val csv = listOf(
+            "تقرير بيانات الطلاب",
+            "",
+            "اسم الطالب بالكامل;المرحلة الدراسية;موبايل ولي الأمر",
+            "أحمد علي;الصف الأول الابتدائي;01012345678"
+        ).joinToString("\r\n")
+        val bytes = csv.toByteArray(Charset.forName("windows-1256"))
+
+        val row = StudentImportParser.parse(bytes).single()
+
+        assertEquals("أحمد علي", row.fullName)
+        assertEquals("الصف الأول الابتدائي", row.gradeName)
+        assertEquals(4, row.sourceRow)
+        assertEquals("01012345678", row.parentPhone)
+    }
+
+    @Test
+    fun selectsFirstVisibleWorksheetInsteadOfAssumingSheetOne() {
+        val workbookXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+              xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <sheets>
+                <sheet name="Cover" sheetId="1" r:id="rId1"/>
+                <sheet name="Students" sheetId="2" r:id="rId2"/>
+              </sheets>
+            </workbook>
+        """.trimIndent()
+        val relationshipsXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rId1" Type="worksheet" Target="worksheets/sheet1.xml"/>
+              <Relationship Id="rId2" Type="worksheet" Target="worksheets/sheet2.xml"/>
+            </Relationships>
+        """.trimIndent()
+        val coverSheet = """
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>صفحة تعليمات</t></is></c></row></sheetData>
+            </worksheet>
+        """.trimIndent()
+        val studentSheet = """
+            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <sheetData>
+                <row r="1">
+                  <c r="A1" t="inlineStr"><is><t>اسم الطالب</t></is></c>
+                  <c r="B1" t="inlineStr"><is><t>الصف</t></is></c>
+                  <c r="C1" t="inlineStr"><is><t>رقم ولي الأمر</t></is></c>
+                </row>
+                <row r="2">
+                  <c r="A2" t="inlineStr"><is><t>مريم محمد</t></is></c>
+                  <c r="B2" t="inlineStr"><is><t>الصف الثاني الإعدادي</t></is></c>
+                  <c r="C2" t="inlineStr"><is><t>01234567890</t></is></c>
+                </row>
+              </sheetData>
+            </worksheet>
+        """.trimIndent()
+
+        val bytes = zipOf(
+            "xl/workbook.xml" to workbookXml,
+            "xl/_rels/workbook.xml.rels" to relationshipsXml,
+            "xl/worksheets/sheet1.xml" to coverSheet,
+            "xl/worksheets/sheet2.xml" to studentSheet
+        )
+
+        val row = StudentImportParser.parse(bytes).single()
+
+        assertEquals("مريم محمد", row.fullName)
+        assertEquals("الصف الثاني الإعدادي", row.gradeName)
+        assertEquals("01234567890", row.parentPhone)
+    }
+
+    @Test
+    fun reportsLegacyXlsFormatClearly() {
+        val oldExcelBytes = byteArrayOf(
+            0xD0.toByte(), 0xCF.toByte(), 0x11.toByte(), 0xE0.toByte(),
+            0xA1.toByte(), 0xB1.toByte(), 0x1A.toByte(), 0xE1.toByte()
+        )
+
+        val error = runCatching { StudentImportParser.parse(oldExcelBytes) }.exceptionOrNull()
+
+        assertTrue(error?.message.orEmpty().contains("XLS"))
+        assertTrue(error?.message.orEmpty().contains("XLSX"))
     }
 
     private fun zipOf(vararg entries: Pair<String, String>): ByteArray {

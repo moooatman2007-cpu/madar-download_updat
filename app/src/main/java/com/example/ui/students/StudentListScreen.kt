@@ -910,17 +910,21 @@ private fun ImportCountPill(label: String, background: Color) {
 }
 
 private fun readImportFile(context: Context, uri: Uri): Pair<ByteArray, String> {
-    val fileName = context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
-    } ?: "ملف الطلاب"
+    val resolver = context.contentResolver
+    val displayName = runCatching {
+        resolver.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+        ?: "ملف الطلاب"
 
-    val lowerName = fileName.lowercase()
-    require(lowerName.endsWith(".xlsx") || lowerName.endsWith(".csv")) {
-        "نوع الملف غير مدعوم. استخدم Excel بصيغة XLSX أو CSV."
-    }
+    val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
+        ?.substringBefore(';')?.trim()?.lowercase()
+    val extension = displayName.substringAfterLast('.', "").lowercase()
 
-    val input = context.contentResolver.openInputStream(uri)
+    val input = resolver.openInputStream(uri)
         ?: throw IllegalArgumentException("تعذر فتح الملف المحدد.")
     val output = ByteArrayOutputStream()
     input.use { stream ->
@@ -934,5 +938,59 @@ private fun readImportFile(context: Context, uri: Uri): Pair<ByteArray, String> 
             output.write(buffer, 0, read)
         }
     }
-    return output.toByteArray() to fileName
+
+    val bytes = output.toByteArray()
+    require(bytes.isNotEmpty()) { "الملف فارغ." }
+    val isZip = bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
+    val legacyXlsSignature = byteArrayOf(
+        0xD0.toByte(), 0xCF.toByte(), 0x11.toByte(), 0xE0.toByte(),
+        0xA1.toByte(), 0xB1.toByte(), 0x1A.toByte(), 0xE1.toByte()
+    )
+    val isLegacyXls = bytes.size >= legacyXlsSignature.size &&
+        legacyXlsSignature.indices.all { index -> bytes[index] == legacyXlsSignature[index] }
+
+    require(extension != "xls" && !isLegacyXls) {
+        "الملف بصيغة Excel القديمة XLS. افتحه واحفظه بصيغة XLSX أو CSV ثم أعد الاستيراد."
+    }
+
+    val excelMimeTypes = setOf(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel.sheet.macroenabled.12",
+        "application/vnd.ms-excel"
+    )
+    val csvMimeTypes = setOf(
+        "text/csv",
+        "application/csv",
+        "text/comma-separated-values",
+        "text/plain",
+        "application/vnd.ms-excel",
+        "application/octet-stream"
+    )
+
+    val openXmlMimeTypes = setOf(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel.sheet.macroenabled.12"
+    )
+    val isOpenXmlMime = mimeType != null && mimeType in openXmlMimeTypes
+    val isExcelMime = mimeType != null && mimeType in excelMimeTypes
+    val isCsvMime = mimeType != null && mimeType in csvMimeTypes
+
+    if (extension in setOf("xlsx", "xlsm") || isOpenXmlMime) {
+        require(isZip) { "ملف Excel غير مكتمل أو تالف. أعد حفظه بصيغة XLSX." }
+    } else if (isZip) {
+        require(extension.isBlank() || extension in setOf("xlsx", "xlsm") || isExcelMime) {
+            "الملف المضغوط المحدد ليس ملف Excel مدعومًا. اختر XLSX أو CSV."
+        }
+    } else {
+        require(extension.isBlank() || extension == "csv" || isCsvMime) {
+            "نوع الملف غير مدعوم. استخدم Excel بصيغة XLSX أو ملف CSV."
+        }
+    }
+
+    val resolvedName = when {
+        extension.isNotBlank() -> displayName
+        isZip -> "$displayName.xlsx"
+        else -> "$displayName.csv"
+    }
+    return bytes to resolvedName
 }
