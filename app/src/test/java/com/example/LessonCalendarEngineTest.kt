@@ -41,7 +41,7 @@ class LessonCalendarEngineTest {
             sessionDate = "2026-12-07", startTime = "15:00", endTime = "16:00"
         )
         val adjacent = base.copy(id = "two", groupId = "g2", startTime = "16:00", endTime = "17:00")
-        val overlap = base.copy(id = "three", groupId = "g3", startTime = "15:30", endTime = "16:30")
+        val overlap = base.copy(id = "three", groupId = "g3", startTime = "15:30", endTime = "15:45")
 
         assertEquals(setOf("one", "three"), LessonCalendarEngine.conflictingSessionIds(listOf(base, adjacent, overlap)))
     }
