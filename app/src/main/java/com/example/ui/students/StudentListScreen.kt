@@ -1,6 +1,5 @@
 package com.example.ui.students
 
-import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -137,12 +136,8 @@ fun StudentListScreen(
         if (uri != null) {
             selectionMode = false
             selectedStudentIds = emptySet()
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
+            // The selected URI is read immediately by the ViewModel on Dispatchers.IO.
+            // Do not make synchronous ContentResolver permission calls from this UI callback.
             viewModel.importFromUri(context, uri)
         }
     }
@@ -153,12 +148,8 @@ fun StudentListScreen(
         if (uri != null) {
             selectionMode = false
             selectedStudentIds = emptySet()
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
+            // The selected URI is read immediately by the ViewModel on Dispatchers.IO.
+            // Do not make synchronous ContentResolver permission calls from this UI callback.
             viewModel.importFromUri(context, uri)
         }
     }
