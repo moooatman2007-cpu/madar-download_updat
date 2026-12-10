@@ -1,6 +1,7 @@
 package com.example.notifications
 
 import android.content.Context
+import android.util.Log
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -34,20 +35,31 @@ object LessonReminderScheduler {
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        val refreshRequest = PeriodicWorkRequestBuilder<LessonReminderRefreshWorker>(
-            12, TimeUnit.HOURS
-        ).build()
-        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
-            "lesson_reminder_refresh",
-            ExistingPeriodicWorkPolicy.KEEP,
-            refreshRequest
-        )
+        enqueuePeriodicRefresh(context.applicationContext)
+    }
+
+    private fun enqueuePeriodicRefresh(context: Context) {
+        try {
+            val refreshRequest = PeriodicWorkRequestBuilder<LessonReminderRefreshWorker>(
+                12, TimeUnit.HOURS
+            ).build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                "lesson_reminder_refresh",
+                ExistingPeriodicWorkPolicy.KEEP,
+                refreshRequest
+            )
+        } catch (e: IllegalStateException) {
+            // WorkManagerInitializer is deliberately disabled in some Robolectric tests.
+            // The app must still start; retry registration whenever a real schedule is rebuilt.
+            Log.w("LessonReminderScheduler", "WorkManager is not ready; periodic refresh will be retried.", e)
+        }
     }
 
     fun scheduleForTeacher(teacherId: String) {
         if (teacherId.isBlank()) return
         val context = appContext ?: return
         scope.launch {
+            enqueuePeriodicRefresh(context)
             runCatching { rebuild(context, teacherId) }
         }
     }
