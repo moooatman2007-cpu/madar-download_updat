@@ -42,7 +42,7 @@ object StudentImportParser {
         val firstLine = content.lineSequence().firstOrNull().orEmpty()
         val delimiter = listOf(',', ';', '\t')
             .maxByOrNull { candidate -> firstLine.count { it == candidate } }
-            ?.takeIf { firstLine.count { it == candidate } > 0 }
+            ?.takeIf { candidate -> firstLine.count { it == candidate } > 0 }
             ?: ','
 
         val rows = mutableListOf<List<String>>()
