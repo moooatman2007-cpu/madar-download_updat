@@ -56,7 +56,7 @@ WHERE lp.is_paid = true
 ON CONFLICT (teacher_id, idempotency_key) DO NOTHING;
 
 ALTER TABLE public.lesson_payment_transactions ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.lesson_payment_transactions FROM PUBLIC, anon;
+REVOKE ALL ON TABLE public.lesson_payment_transactions FROM PUBLIC, anon, authenticated;
 GRANT SELECT ON TABLE public.lesson_payment_transactions TO authenticated;
 
 DROP POLICY IF EXISTS lesson_payment_transactions_select_scoped ON public.lesson_payment_transactions;
