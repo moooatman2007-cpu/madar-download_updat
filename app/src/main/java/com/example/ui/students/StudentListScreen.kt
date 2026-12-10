@@ -646,7 +646,7 @@ fun StudentListScreen(
             .map { it.gradeId }
             .distinct()
         val compatibleGroups = if (selectedGradeIds.size == 1) {
-            uiState.groups.filter { it.gradeId == selectedGradeIds.single() }
+            uiState.groups.filter { it.active && it.gradeId == selectedGradeIds.single() }
                 .sortedBy { it.name }
         } else emptyList()
 
