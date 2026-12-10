@@ -172,83 +172,85 @@ class AttendanceAndPaymentConcurrencyTest {
         val year = 2026
         val month = 9
 
-        // 1. Initial write: UNPAID
-        val write1 = repo.setPaymentStatus(
-            studentId = studentId,
-            year = year,
-            month = month,
-            isPaid = false,
-            amount = 150.0
-        )
-        assertTrue(write1.isSuccess)
+        val initialDue = repo.updateMonthlyDue(studentId, year, month, 150.0)
+        assertTrue(initialDue.isSuccess)
 
-        // 2. Update to PAID
-        val write2 = repo.setPaymentStatus(
+        // Changing an unpaid monthly due must be persisted before the collection is recorded.
+        val collection = repo.setPaymentStatus(
             studentId = studentId,
             year = year,
             month = month,
             isPaid = true,
             amount = 200.0
         )
-        assertTrue(write2.isSuccess)
+        assertTrue(collection.isSuccess)
 
-        // Verify only 1 payment row exists for this student & period
         val payments = repo.getMonthlyPayments(year, month).first()
         assertEquals(1, payments.size)
-        assertTrue(payments[0].isPaid)
-        assertEquals(200.0, payments[0].amount, 0.01)
+        assertTrue(payments.single().isPaid)
+        assertEquals(200.0, payments.single().amount, 0.01)
+        assertEquals(200.0, payments.single().paidAmount, 0.01)
+        assertEquals(1, repo.observeTransactionsByStudent(studentId).first().size)
     }
 
     @Test
-    fun testPayment_concurrentWrites_sameStudentPeriod_noDuplicates() = runTest {
+    fun testPayment_concurrentPartialCollections_areAtomicAndDoNotDuplicateMonthlyRows() = runTest {
         val repo = MockPaymentRepository()
         val studentId = "student_pay_concurrent"
         val year = 2026
         val month = 9
+        val dueAmount = 100.0
 
-        // 20 concurrent coroutines attempting to write payment status
-        val jobs = (1..20).map { i ->
+        assertTrue(repo.updateMonthlyDue(studentId, year, month, dueAmount).isSuccess)
+
+        // Twenty concurrent receipts must atomically add up to the monthly due.
+        val jobs = (1..20).map { index ->
             async(Dispatchers.Default) {
-                repo.setPaymentStatus(
+                repo.recordPayment(
                     studentId = studentId,
                     year = year,
                     month = month,
-                    isPaid = (i % 2 == 0),
-                    amount = 100.0 + i
+                    dueAmount = dueAmount,
+                    amount = 5.0,
+                    paymentMethod = "cash",
+                    note = "دفعة اختبار $index"
                 )
             }
         }
 
         val results = jobs.awaitAll()
-        assertTrue(results.all { it.isSuccess })
+        assertTrue("Every valid partial collection should succeed", results.all { it.isSuccess })
 
-        // Check storage: exactly 1 payment record exists for (student_id, year, month)
         val payments = repo.getMonthlyPayments(year, month).first()
         assertEquals(1, payments.size)
-        assertEquals(studentId, payments[0].studentId)
+        assertTrue(payments.single().isPaid)
+        assertEquals(dueAmount, payments.single().paidAmount, 0.001)
+
+        val transactions = repo.observeTransactionsByStudent(studentId).first()
+        assertEquals(20, transactions.size)
+        assertEquals(dueAmount, transactions.sumOf { it.amount }, 0.001)
+        assertEquals(20, transactions.map { it.idempotencyKey }.distinct().size)
     }
 
     @Test
-    fun testPayment_toggleStatus_isIdempotentAndSafe() = runTest {
+    fun testPayment_toggleStatus_isIdempotentAndCannotReverseAReceipt() = runTest {
         val repo = MockPaymentRepository()
         val studentId = "student_toggle_1"
         val year = 2026
         val month = 9
 
-        // Initial toggle: from null (treated as false) to true
-        val res1 = repo.togglePaymentStatus(studentId, year, month, 150.0)
-        assertTrue(res1.isSuccess)
-        assertTrue(res1.getOrNull()?.isPaid == true)
+        val first = repo.togglePaymentStatus(studentId, year, month, 150.0)
+        assertTrue(first.isSuccess)
+        assertTrue(first.getOrNull()?.isPaid == true)
 
-        // Second toggle: from true to false
-        val res2 = repo.togglePaymentStatus(studentId, year, month, 150.0)
-        assertTrue(res2.isSuccess)
-        assertFalse(res2.getOrNull()?.isPaid == true)
+        val duplicateToggle = repo.togglePaymentStatus(studentId, year, month, 150.0)
+        assertTrue("A recorded payment must not be reversible", duplicateToggle.isFailure)
 
-        // Verify single record
-        val list = repo.getMonthlyPayments(year, month).first()
-        assertEquals(1, list.size)
-        assertFalse(list[0].isPaid)
+        val payment = repo.getPaymentForStudent(studentId, year, month)
+        assertNotNull(payment)
+        assertTrue(payment!!.isPaid)
+        assertEquals(150.0, payment.paidAmount, 0.001)
+        assertEquals(1, repo.observeTransactionsByStudent(studentId).first().size)
     }
 
     // ============================================================================
