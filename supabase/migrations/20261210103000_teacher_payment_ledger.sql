@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS public.lesson_payment_transactions (
     id uuid PRIMARY KEY,
     teacher_id uuid NOT NULL,
     student_id uuid NOT NULL,
-    monthly_payment_id uuid NOT NULL REFERENCES public.lesson_payments(id) ON DELETE CASCADE,
+    monthly_payment_id uuid NOT NULL REFERENCES public.lesson_payments(id) ON DELETE RESTRICT,
     organization_id uuid NULL,
     year integer NOT NULL CHECK (year >= 2020),
     month integer NOT NULL CHECK (month BETWEEN 1 AND 12),
