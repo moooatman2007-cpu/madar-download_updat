@@ -111,6 +111,9 @@ class StudentImportUiTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("students_bulk_loading_indicator").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("student_import_loading_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("student_import_loading_spinner").assertIsDisplayed()
+        composeTestRule.onNodeWithText("معاينة استيراد الطلاب").assertIsDisplayed()
         composeTestRule.onNodeWithTag("students_import_file_button").assertIsNotEnabled()
 
         pausedIo.scheduler.advanceUntilIdle()
@@ -133,14 +136,16 @@ class StudentImportUiTest {
         composeTestRule.onNodeWithTag("students_import_file_button").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("student_import_error_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("student_import_loading_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("معاينة استيراد الطلاب").assertIsDisplayed()
+        composeTestRule.onNodeWithText("نوع الملف غير مدعوم").assertIsDisplayed()
         composeTestRule.onNodeWithTag("student_import_preview_dialog").assertDoesNotExist()
         assertEquals(0, studentRepo.savedBatches.size)
 
-        composeTestRule.onNodeWithTag("student_import_error_dismiss_button").performClick()
+        composeTestRule.onNodeWithTag("student_import_loading_close_button").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("student_import_error_dialog").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("student_import_loading_dialog").assertDoesNotExist()
     }
 
     @Test
