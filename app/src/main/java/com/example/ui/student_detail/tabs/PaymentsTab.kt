@@ -288,7 +288,7 @@ fun PaymentsTab(
                     )
                     Spacer(modifier = Modifier.width(Dimens.Spacing8))
                     Text(
-                        text = "تعديل المبلغ والحالة",
+                        text = "تعديل المستحق الشهري",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                     )
                 }
@@ -445,6 +445,7 @@ fun PaymentsTab(
         EditMonthlyPaymentDialog(
             monthNameAr = monthNameAr,
             initialPaid = isPaid,
+            allowStatusChange = !isPaid,
             initialAmount = displayedMonthAmount,
             onDismiss = { showAmountDialog = false },
             onSave = { newPaid, newAmount ->
@@ -538,6 +539,7 @@ private fun PaymentHistoryRow(payment: LessonPayment) {
 private fun EditMonthlyPaymentDialog(
     monthNameAr: String,
     initialPaid: Boolean,
+    allowStatusChange: Boolean,
     initialAmount: Double,
     onDismiss: () -> Unit,
     onSave: (Boolean, Double) -> Unit
@@ -587,13 +589,14 @@ private fun EditMonthlyPaymentDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (paidState) "حالة الشهر: مدفوع" else "حالة الشهر: غير مدفوع",
+                        text = if (paidState) "حالة الشهر: مدفوع (لا يمكن إلغاء إيصال مسجل)" else "حالة الشهر: غير مدفوع",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Switch(
                         checked = paidState,
                         onCheckedChange = { paidState = it },
+                        enabled = allowStatusChange,
                         modifier = Modifier.testTag("payment_paid_switch")
                     )
                 }
