@@ -1,5 +1,6 @@
 package com.example.core.model
 
+import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -94,5 +95,6 @@ data class SoftDeleteStudentRequest(
 
 @Serializable
 data class RestoreStudentRequest(
+    @EncodeDefault(EncodeDefault.Mode.ALWAYS)
     @SerialName("deleted_at") val deletedAt: String? = null
 )
