@@ -548,30 +548,40 @@ class SupabasePaymentRepository(
     ): Result<LessonPayment> {
         val current = fetchPaymentForStudentResult(studentId, year, month).getOrNull()
         val due = amount.takeIf { it > 0.0 } ?: (current?.amount ?: 0.0)
-        if (due <= 0.0) return Result.failure(IllegalArgumentException("حدد قيمة الاشتراك أولاً."))
+        if (!due.isFinite() || due <= 0.0) {
+            return Result.failure(IllegalArgumentException("حدد قيمة الاشتراك أولاً."))
+        }
         val currentPaid = current?.paidAmount ?: if (current?.isPaid == true) current.amount else 0.0
         if (currentPaid > due + 0.0001) {
             return Result.failure(IllegalArgumentException("قيمة الاشتراك أقل من المبلغ المحصل بالفعل."))
         }
         if (!isPaid) {
             if (current?.isPaid == true || currentPaid > 0.0001) {
-                return Result.failure(IllegalStateException("لا يمكن إلغاء تحصيل مسجل. عدّل المستحق فقط مع الاحتفاظ بسجل الدفعات."))
+                return Result.failure(IllegalStateException("لا يمكن إلغاء تحصيل مسجل. راجع سجل الدفعات."))
             }
             return updateMonthlyDue(studentId, year, month, due)
         }
-        val remaining = (due - currentPaid).coerceAtLeast(0.0)
-        if (remaining <= 0.0001) return Result.success(current ?: return Result.failure(IllegalStateException("تعذر قراءة سجل التحصيل.")))
+
+        // Keep the monthly balance in sync before collecting the remaining amount.
+        val dueResult = if (current == null || kotlin.math.abs(current.amount - due) > 0.0001) {
+            updateMonthlyDue(studentId, year, month, due)
+        } else {
+            Result.success(current)
+        }
+        val duePayment = dueResult.getOrElse { return Result.failure(it) }
+        val paidBefore = duePayment.paidAmount
+        val remaining = (duePayment.amount - paidBefore).coerceAtLeast(0.0)
+        if (remaining <= 0.0001) return Result.success(duePayment)
         return recordPayment(
             studentId = studentId,
             year = year,
             month = month,
-            dueAmount = due,
+            dueAmount = duePayment.amount,
             amount = remaining,
             paymentMethod = "cash",
             note = "تحصيل من شاشة بيانات الطالب"
         ).map { it.payment }
     }
-
 
     override suspend fun togglePaymentStatus(
         studentId: String,
