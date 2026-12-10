@@ -36,6 +36,8 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.OffsetDateTime
 
 interface PaymentRemoteDataSource {
@@ -164,6 +166,7 @@ class SupabasePaymentRepository(
 ) : PaymentRepository {
 
     private val _sessionPayments = MutableStateFlow<Pair<String?, List<LessonPayment>>>(null to emptyList())
+    private val paymentWriteMutex = Mutex()
 
     private fun resolveActiveTeacherId(): String? {
         val teacherId = teacherIdProvider()?.takeIf { it.isNotBlank() } ?: return null
@@ -485,7 +488,7 @@ class SupabasePaymentRepository(
     override suspend fun recordPayment(
         studentId: String, year: Int, month: Int, dueAmount: Double, amount: Double,
         paymentMethod: String, note: String?
-    ): Result<PaymentRecordResult> = withContext(ioDispatcher) {
+    ): Result<PaymentRecordResult> = withContext(ioDispatcher) { paymentWriteMutex.withLock {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
         if (year < 2020 || month !in 1..12 || dueAmount <= 0.0 || amount <= 0.0 ||
@@ -533,8 +536,8 @@ class SupabasePaymentRepository(
             Log.w("SupabasePaymentRepo", "recordPayment remains in Outbox for retry: ${e.message}")
             Result.success(PaymentRecordResult(updatedPayment, localTransaction))
         }
+        }
     }
-
     override suspend fun getPaymentForStudent(studentId: String, year: Int, month: Int): LessonPayment? {
         return fetchPaymentForStudentResult(studentId, year, month).getOrNull()
     }
