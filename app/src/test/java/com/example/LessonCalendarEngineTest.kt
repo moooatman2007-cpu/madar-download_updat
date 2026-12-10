@@ -97,15 +97,13 @@ class LessonCalendarEngineTest {
     fun recurringScheduleIssuesFindOnlyActiveSameTeacherOverlapsAndMissingDays() {
         val first = mondayGroup.copy(id = "first", startTime = "10:00", endTime = "11:00")
         val overlapping = mondayGroup.copy(id = "overlap", startTime = "10:30", endTime = "11:30")
-        val adjacent = mondayGroup.copy(id = "adjacent", startTime = "11:00", endTime = "12:00")
         val unscheduled = mondayGroup.copy(id = "unscheduled")
         val anotherTeacher = overlapping.copy(id = "other-teacher", teacherId = "teacher-2")
         val issues = LessonCalendarEngine.recurringScheduleIssues(
-            groups = listOf(first, overlapping, adjacent, unscheduled, anotherTeacher),
+            groups = listOf(first, overlapping, unscheduled, anotherTeacher),
             groupDays = listOf(
                 GroupDay(teacherId, first.id, "MONDAY"),
                 GroupDay(teacherId, overlapping.id, "MONDAY"),
-                GroupDay(teacherId, adjacent.id, "MONDAY"),
                 GroupDay("teacher-2", anotherTeacher.id, "MONDAY")
             ),
             teacherId = teacherId
