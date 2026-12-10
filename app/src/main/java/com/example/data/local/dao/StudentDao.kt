@@ -15,6 +15,18 @@ interface StudentDao {
     @Query("SELECT * FROM students WHERE teacherId = :teacherId AND deletedAt IS NULL ORDER BY createdAt DESC")
     suspend fun getAllStudentsSync(teacherId: String): List<StudentEntity>
 
+    @Query("SELECT * FROM students WHERE teacherId = :teacherId AND deletedAt IS NOT NULL ORDER BY createdAt DESC")
+    fun getArchivedStudents(teacherId: String): Flow<List<StudentEntity>>
+
+    @Query("SELECT * FROM students WHERE teacherId = :teacherId AND deletedAt IS NOT NULL ORDER BY createdAt DESC")
+    suspend fun getArchivedStudentsSync(teacherId: String): List<StudentEntity>
+
+    @Query("UPDATE students SET deletedAt = :deletedAt, updatedAtRaw = :updatedAtRaw WHERE teacherId = :teacherId AND studentId = :studentId")
+    suspend fun archiveStudentById(teacherId: String, studentId: String, deletedAt: String, updatedAtRaw: String?)
+
+    @Query("UPDATE students SET deletedAt = NULL, updatedAtRaw = :updatedAtRaw WHERE teacherId = :teacherId AND studentId = :studentId")
+    suspend fun restoreStudentById(teacherId: String, studentId: String, updatedAtRaw: String?)
+
     @Query("SELECT * FROM students WHERE teacherId = :teacherId AND studentId = :studentId AND deletedAt IS NULL LIMIT 1")
     suspend fun getStudentByIdSync(teacherId: String, studentId: String): StudentEntity?
 
