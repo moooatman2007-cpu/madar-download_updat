@@ -8,10 +8,14 @@ import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockGradeRepository
 import com.example.data.repository.MockPaymentRepository
 import com.example.data.repository.MockStudentRepository
+import com.example.data.repository.SettingsRepository
+import com.example.data.repository.ThemeMode
 import com.example.ui.attendance.FastAttendanceViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -52,6 +56,14 @@ class LessonPaymentTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    private fun settingsWithMonthlyFee(fee: Double): SettingsRepository = object : SettingsRepository {
+        override fun getThemeMode(): Flow<ThemeMode> = flowOf(ThemeMode.SYSTEM)
+        override suspend fun setThemeMode(mode: ThemeMode) = Unit
+        override fun getTeacherName(): Flow<String> = flowOf("مدرس اختبار")
+        override suspend fun setTeacherName(name: String) = Unit
+        override fun getDefaultMonthlyFee(): Flow<Double> = flowOf(fee)
     }
 
     @Test
@@ -238,7 +250,8 @@ class LessonPaymentTest {
             studentRepository = studentRepo,
             gradeRepository = gradeRepo,
             attendanceRepository = attendanceRepo,
-            paymentRepository = paymentRepo
+            paymentRepository = paymentRepo,
+            settingsRepository = settingsWithMonthlyFee(150.0)
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
