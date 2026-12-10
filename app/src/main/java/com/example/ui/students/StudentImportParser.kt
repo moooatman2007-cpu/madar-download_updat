@@ -110,15 +110,25 @@ object StudentImportParser {
     }
 
     private fun detectCsvDelimiter(content: String): Char {
-        val counts = linkedMapOf(',' to 0, ';' to 0, '\t' to 0)
+        val candidates = listOf(',', ';', '\t')
+        var counts = candidates.associateWith { 0 }.toMutableMap()
         var insideQuotes = false
         var index = 0
-        while (index < content.length) {
+        var scannedRecords = 0
+
+        while (index < content.length && scannedRecords < 20) {
             val char = content[index]
             when {
                 char == '"' && insideQuotes && index + 1 < content.length && content[index + 1] == '"' -> index++
                 char == '"' -> insideQuotes = !insideQuotes
-                !insideQuotes && (char == '\n' || char == '\r') -> break
+                !insideQuotes && (char == '\n' || char == '\r') -> {
+                    if (counts.values.sum() > 0) {
+                        return counts.maxByOrNull { it.value }?.key ?: ','
+                    }
+                    scannedRecords++
+                    if (char == '\r' && index + 1 < content.length && content[index + 1] == '\n') index++
+                    counts = candidates.associateWith { 0 }.toMutableMap()
+                }
                 !insideQuotes && counts.containsKey(char) -> counts[char] = counts.getValue(char) + 1
             }
             index++
@@ -442,8 +452,10 @@ object StudentImportParser {
         }
     }
 
-    private fun findHeader(headers: List<String>, aliases: Set<String>): Int? =
-        headers.indexOfFirst { header -> header in aliases } .takeIf { it >= 0 }
+    private fun findHeader(headers: List<String>, aliases: Set<String>): Int? {
+        val normalizedAliases = aliases.map(::normalizeHeader).toSet()
+        return headers.indexOfFirst { header -> header in normalizedAliases }.takeIf { it >= 0 }
+    }
 
     private fun normalizeHeader(value: String): String = value
         .trim()
