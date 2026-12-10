@@ -546,34 +546,30 @@ class SupabasePaymentRepository(
     ): Result<LessonPayment> {
         val current = fetchPaymentForStudentResult(studentId, year, month).getOrNull()
         val due = amount.takeIf { it > 0.0 } ?: (current?.amount ?: 0.0)
-        if (due <= 0.0) {
-            return Result.failure(IllegalArgumentException("حدد قيمة الاشتراك أولاً."))
-        }
-        val dueResult = updateMonthlyDue(studentId, year, month, due)
-        if (dueResult.isFailure) {
-            return Result.failure(dueResult.exceptionOrNull() ?: Exception("تعذر تحديث المستحق."))
+        if (due <= 0.0) return Result.failure(IllegalArgumentException("حدد قيمة الاشتراك أولاً."))
+        val currentPaid = current?.paidAmount ?: if (current?.isPaid == true) current.amount else 0.0
+        if (currentPaid > due + 0.0001) {
+            return Result.failure(IllegalArgumentException("قيمة الاشتراك أقل من المبلغ المحصل بالفعل."))
         }
         if (!isPaid) {
-            return dueResult
+            if (current?.isPaid == true || currentPaid > 0.0001) {
+                return Result.failure(IllegalStateException("لا يمكن إلغاء تحصيل مسجل. عدّل المستحق فقط مع الاحتفاظ بسجل الدفعات."))
+            }
+            return updateMonthlyDue(studentId, year, month, due)
         }
-        val teacherId = resolveActiveTeacherId()
-            ?: return Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
-        val refreshed = paymentDaoProvider()
-            ?.getPaymentSync(teacherId, studentId, year, month)
-            ?.toDomain() ?: dueResult.getOrThrow()
-        val paidBefore = refreshed.paidAmount.takeIf { it > 0.0 } ?: if (refreshed.isPaid) refreshed.amount else 0.0
-        val remaining = (refreshed.amount - paidBefore).coerceAtLeast(0.0)
-        if (remaining <= 0.0001) return Result.success(refreshed)
+        val remaining = (due - currentPaid).coerceAtLeast(0.0)
+        if (remaining <= 0.0001) return Result.success(current ?: return Result.failure(IllegalStateException("تعذر قراءة سجل التحصيل.")))
         return recordPayment(
             studentId = studentId,
             year = year,
             month = month,
-            dueAmount = refreshed.amount,
+            dueAmount = due,
             amount = remaining,
             paymentMethod = "cash",
             note = "تحصيل من شاشة بيانات الطالب"
         ).map { it.payment }
     }
+
 
     override suspend fun togglePaymentStatus(
         studentId: String,

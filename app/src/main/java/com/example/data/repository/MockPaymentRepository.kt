@@ -95,14 +95,20 @@ class MockPaymentRepository(
         val current = getPaymentForStudent(studentId, year, month)
         val due = amount.takeIf { it > 0.0 } ?: (current?.amount ?: 0.0)
         if (due <= 0.0) return Result.failure(IllegalArgumentException("حدد قيمة الاشتراك أولاً."))
-        val dueResult = updateMonthlyDue(studentId, year, month, due)
-        if (dueResult.isFailure || !isPaid) return dueResult
-        val refreshed = getPaymentForStudent(studentId, year, month) ?: dueResult.getOrThrow()
-        val remaining = (refreshed.amount - refreshed.paidAmount).coerceAtLeast(0.0)
-        if (remaining <= 0.0001) return Result.success(refreshed)
+        val currentPaid = current?.paidAmount ?: if (current?.isPaid == true) current.amount else 0.0
+        if (currentPaid > due + 0.0001) return Result.failure(IllegalArgumentException("قيمة الاشتراك أقل من المبلغ المحصل بالفعل."))
+        if (!isPaid) {
+            if (current?.isPaid == true || currentPaid > 0.0001) {
+                return Result.failure(IllegalStateException("لا يمكن إلغاء تحصيل مسجل."))
+            }
+            return updateMonthlyDue(studentId, year, month, due)
+        }
+        val remaining = (due - currentPaid).coerceAtLeast(0.0)
+        if (remaining <= 0.0001) return Result.success(current ?: return Result.failure(IllegalStateException("تعذر قراءة سجل التحصيل.")))
         return recordPayment(studentId, year, month, due, remaining, "cash", "تحصيل من شاشة بيانات الطالب")
             .map { it.payment }
     }
+
 
     override suspend fun togglePaymentStatus(
         studentId: String,
