@@ -501,9 +501,10 @@ class SupabasePaymentRepository(
         val outbox = outboxDaoProvider() ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
         val cached = dao.getPaymentSync(teacherId, studentId, year, month)?.toDomain()
         val current = cached ?: fetchPaymentForStudentResult(studentId, year, month).getOrNull()
-        val due = current?.amount?.takeIf { it > 0.0 } ?: dueAmount
+        val due = dueAmount
         val paidBefore = current?.paidAmount ?: if (current?.isPaid == true) current.amount else 0.0
         val remaining = (due - paidBefore).coerceAtLeast(0.0)
+        if (paidBefore > due + 0.0001) return@withContext Result.failure(IllegalArgumentException("قيمة الاشتراك أقل من المبلغ المحصل بالفعل."))
         if (amount > remaining + 0.0001) return@withContext Result.failure(IllegalArgumentException("المبلغ أكبر من المتبقي المسجل."))
         val now = System.currentTimeMillis()
         val paidAt = OffsetDateTime.now().toString()
@@ -566,22 +567,16 @@ class SupabasePaymentRepository(
             }
             return updateMonthlyDue(studentId, year, month, due)
         }
-
-        // Keep the monthly balance in sync before collecting the remaining amount.
-        val dueResult = if (current == null || kotlin.math.abs(current.amount - due) > 0.0001) {
-            updateMonthlyDue(studentId, year, month, due)
-        } else {
-            Result.success(current)
+        val remaining = (due - currentPaid).coerceAtLeast(0.0)
+        if (remaining <= 0.0001) {
+            return Result.success(current ?: return Result.failure(IllegalStateException("تعذر قراءة سجل التحصيل.")))
         }
-        val duePayment = dueResult.getOrElse { return Result.failure(it) }
-        val paidBefore = duePayment.paidAmount
-        val remaining = (duePayment.amount - paidBefore).coerceAtLeast(0.0)
-        if (remaining <= 0.0001) return Result.success(duePayment)
+        // The RPC applies the due amount and receipt together; only one ledger Outbox event is queued.
         return recordPayment(
             studentId = studentId,
             year = year,
             month = month,
-            dueAmount = duePayment.amount,
+            dueAmount = due,
             amount = remaining,
             paymentMethod = "cash",
             note = "تحصيل من شاشة بيانات الطالب"
