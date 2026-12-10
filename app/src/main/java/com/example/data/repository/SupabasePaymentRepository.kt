@@ -21,6 +21,7 @@ import com.example.data.local.mapper.toEntity
 import com.example.data.sync.OutboxSyncScheduler
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -66,9 +67,10 @@ class SupabasePaymentRemoteDataSource(
     }
 
     override suspend fun recordPayment(request: RecordLessonPaymentRequest): PaymentRecordResult {
-        val response = client.postgrest.rpc("record_lesson_payment", request)
-            .decodeSingle<RecordLessonPaymentRpcResponse>()
-        return PaymentRecordResult(response.payment.toLessonPayment(), response.transaction.toDomain())
+        val parameters = Json.encodeToJsonElement(request).jsonObject
+        val response = client.postgrest.rpc("record_lesson_payment", parameters)
+        val decoded = Json.decodeFromString<RecordLessonPaymentRpcResponse>(response.data)
+        return PaymentRecordResult(decoded.payment.toLessonPayment(), decoded.transaction.toDomain())
     }
 
     override suspend fun fetchMonthlyPayments(teacherId: String, year: Int, month: Int): List<LessonPayment> {

@@ -104,8 +104,8 @@ class PaymentManagementViewModel(
                     studentRepository.getStudents(),
                     gradeRepository.getGrades(),
                     groupsFlow,
-                    paymentRepository.getMonthlyPayments(period.year, period.month),
-                    paymentRepository.observeTransactionsByMonth(period.year, period.month)
+                    paymentRepository.getMonthlyPayments(period.year, period.monthValue),
+                    paymentRepository.observeTransactionsByMonth(period.year, period.monthValue)
                 ) { students, grades, groups, payments, transactions ->
                     val activeStudents = students.filter { it.deletedAt == null }
                     val paymentMap = payments.associateBy { it.studentId }
@@ -185,8 +185,8 @@ class PaymentManagementViewModel(
             gradeRepository.refreshGrades()
             activeTeacherId?.let { groupRepository.refreshGroups(it) }
             val period = _period.value
-            val paymentResult = paymentRepository.fetchMonthlyPaymentsResult(period.year, period.month)
-            val transactionResult = paymentRepository.fetchTransactionsByMonth(period.year, period.month)
+            val paymentResult = paymentRepository.fetchMonthlyPaymentsResult(period.year, period.monthValue)
+            val transactionResult = paymentRepository.fetchTransactionsByMonth(period.year, period.monthValue)
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -202,7 +202,7 @@ class PaymentManagementViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isProcessing = true, message = null, error = null) }
             val period = _period.value
-            val result = paymentRepository.updateMonthlyDue(row.student.studentId, period.year, period.month, amount)
+            val result = paymentRepository.updateMonthlyDue(row.student.studentId, period.year, period.monthValue, amount)
             _uiState.update {
                 it.copy(
                     isProcessing = false,
@@ -221,7 +221,7 @@ class PaymentManagementViewModel(
             val result = paymentRepository.recordPayment(
                 studentId = row.student.studentId,
                 year = period.year,
-                month = period.month,
+                month = period.monthValue,
                 dueAmount = row.dueAmount,
                 amount = amount,
                 paymentMethod = method,
@@ -258,7 +258,7 @@ class PaymentManagementViewModel(
                 val result = paymentRepository.recordPayment(
                     studentId = row.student.studentId,
                     year = period.year,
-                    month = period.month,
+                    month = period.monthValue,
                     dueAmount = row.dueAmount,
                     amount = row.remainingAmount,
                     paymentMethod = "cash",

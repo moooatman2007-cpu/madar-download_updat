@@ -145,7 +145,6 @@ fun PaymentManagementScreen(onNavigateBack: () -> Unit, viewModel: PaymentManage
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(groupTitle, fontWeight = FontWeight.Bold)
                             Text(group.second.firstOrNull()?.gradeName ?: "صف غير محدد", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text(members.firstOrNull()?.gradeName ?: "صف غير محدد", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("الطلاب: " + group.second.size + " • المستحق: " + money(groupDue) + " ج.م", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("المحصّل " + money(groupPaid), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
