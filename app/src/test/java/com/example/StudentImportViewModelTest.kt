@@ -128,6 +128,22 @@ class StudentImportViewModelTest {
     }
 
     @Test
+    fun importPreviewUsesLocalSnapshotsAndDoesNotWaitForOnlineTeacherOrGroupRefresh() = runTest {
+        val vm = buildViewModel()
+        val teacherFetchesBefore = teacherRepo.fetchCurrentTeacherCalls
+        val groupRefreshesBefore = groupRepo.refreshCalls
+        val csv = "اسم الطالب,الصف,رقم ولي الأمر\\nسيف أحمد,الصف الأول الابتدائي,01012345678"
+
+        vm.previewImport(csv.toByteArray(StandardCharsets.UTF_8), "students.csv")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertNotNull(vm.uiState.value.importPreview)
+        assertEquals(1, vm.uiState.value.importPreview?.validCount)
+        assertEquals(teacherFetchesBefore, teacherRepo.fetchCurrentTeacherCalls)
+        assertEquals(groupRefreshesBefore, groupRepo.refreshCalls)
+    }
+
+    @Test
     fun importFromUriShowsExplicitErrorWhenFileIsUnsupportedOrCorrupt() = runTest {
         val vm = buildViewModel()
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -243,6 +259,7 @@ class StudentImportViewModelTest {
 
     private class FakeGroupRepository(initial: List<Group>) : GroupRepository {
         private val flow = MutableStateFlow(initial)
+        var refreshCalls = 0
         override fun observeGroups(teacherId: String): Flow<List<Group>> = flow
         override fun observeActiveGroups(teacherId: String): Flow<List<Group>> = flow.map { list -> list.filter { it.active } }
         override fun observeGroupsByGrade(teacherId: String, gradeId: String): Flow<List<Group>> = flow.map { list -> list.filter { it.gradeId == gradeId } }
@@ -251,7 +268,10 @@ class StudentImportViewModelTest {
         override suspend fun updateGroup(group: Group) = Result.success(group)
         override suspend fun deleteGroup(teacherId: String, groupId: String) = Result.success(Unit)
         override suspend fun deactivateGroup(teacherId: String, groupId: String) = Result.success(Unit)
-        override suspend fun refreshGroups(teacherId: String) = Result.success(Unit)
+        override suspend fun refreshGroups(teacherId: String): Result<Unit> {
+            refreshCalls++
+            return Result.success(Unit)
+        }
         override suspend fun assignStudentToGroup(teacherId: String, studentId: String, groupId: String?) = Result.success(Unit)
         override fun observeGroupDays(teacherId: String, groupId: String): Flow<List<GroupDay>> = flowOf(emptyList())
         override fun observeAllGroupDays(teacherId: String): Flow<List<GroupDay>> = flowOf(emptyList())
@@ -259,8 +279,12 @@ class StudentImportViewModelTest {
     }
 
     private class FakeTeacherRepository(private val teacher: Teacher) : TeacherRepository {
+        var fetchCurrentTeacherCalls = 0
         override fun getCurrentTeacher(): Flow<Teacher?> = flowOf(teacher)
-        override suspend fun fetchCurrentTeacher(): Teacher = teacher
+        override suspend fun fetchCurrentTeacher(): Teacher {
+            fetchCurrentTeacherCalls++
+            return teacher
+        }
         override suspend fun updateTeacherProfile(
             fullName: String,
             phoneNumber: String?,
