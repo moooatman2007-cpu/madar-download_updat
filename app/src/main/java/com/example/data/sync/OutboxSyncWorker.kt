@@ -23,6 +23,7 @@ import com.example.core.model.UpdateStudentOnlineDto
 import com.example.core.model.UpdateStudentRequest
 import com.example.core.model.UpsertAttendanceRequest
 import com.example.core.model.UpsertLessonPaymentRequest
+import com.example.core.model.RecordLessonPaymentRequest
 import com.example.core.model.toDomain
 import com.example.data.auth.AccountSessionManager
 import com.example.data.local.AppDatabase
@@ -123,6 +124,7 @@ class OutboxSyncWorker(
                     "EXAM" -> 7
                     "HOMEWORK" -> 8
                     "PAYMENT" -> 9
+                    "PAYMENT_TRANSACTION" -> 9
                     else -> 10
                 }
             } else {
@@ -408,6 +410,15 @@ class OutboxSyncWorker(
                         db.homeworkDao().upsertSingleHomework(updated.toEntity())
                     }
                     "DELETE" -> remotes.homeworkRemote.deleteHomework(teacherId, op.entityId)
+                }
+
+                "PAYMENT_TRANSACTION" -> if (opType == "INSERT") {
+                    val request = json.decodeFromString<RecordLessonPaymentRequest>(op.payload).copy(teacherId = teacherId)
+                    val saved = remotes.paymentRemote.recordPayment(request)
+                    db.withTransaction {
+                        db.paymentDao().upsertSinglePayment(saved.payment.toEntity())
+                        db.paymentDao().upsertTransaction(saved.transaction.toEntity())
+                    }
                 }
 
                 "PAYMENT" -> if (opType == "UPSERT") {

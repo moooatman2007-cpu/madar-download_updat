@@ -156,5 +156,32 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE lesson_payments ADD COLUMN paidAmount REAL NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE lesson_payments SET paidAmount = amount WHERE isPaid = 1 AND paidAmount = 0")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS lesson_payment_transactions (
+                        transactionId TEXT NOT NULL,
+                        teacherId TEXT NOT NULL,
+                        studentId TEXT NOT NULL,
+                        monthlyPaymentId TEXT,
+                        year INTEGER NOT NULL,
+                        month INTEGER NOT NULL,
+                        amount REAL NOT NULL,
+                        paymentMethod TEXT NOT NULL,
+                        note TEXT,
+                        idempotencyKey TEXT NOT NULL,
+                        paidAt TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        PRIMARY KEY(transactionId)
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_lesson_payment_transactions_teacherId_year_month_paidAt ON lesson_payment_transactions (teacherId, year, month, paidAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_lesson_payment_transactions_teacherId_studentId_year_month ON lesson_payment_transactions (teacherId, studentId, year, month)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_lesson_payment_transactions_idempotencyKey ON lesson_payment_transactions (idempotencyKey)")
+            }
+        }
+
     }
 }

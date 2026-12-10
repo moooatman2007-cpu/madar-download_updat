@@ -3,6 +3,11 @@ package com.example.data.repository
 import android.util.Log
 import androidx.room.withTransaction
 import com.example.core.model.LessonPayment
+import com.example.core.model.PaymentRecordResult
+import com.example.core.model.PaymentTransaction
+import com.example.core.model.RecordLessonPaymentRequest
+import com.example.core.model.RecordLessonPaymentRpcResponse
+import com.example.core.model.SupabasePaymentTransactionDto
 import com.example.core.model.SupabaseLessonPaymentDto
 import com.example.core.model.UpsertLessonPaymentRequest
 import com.example.data.SupabaseClientProvider
@@ -33,6 +38,8 @@ import kotlinx.coroutines.withContext
 import java.time.OffsetDateTime
 
 interface PaymentRemoteDataSource {
+    suspend fun fetchTransactionsByMonth(teacherId: String, year: Int, month: Int): List<PaymentTransaction> = emptyList()
+    suspend fun recordPayment(request: RecordLessonPaymentRequest): PaymentRecordResult = throw UnsupportedOperationException("تسجيل الدفعات غير مدعوم في مصدر البيانات الحالي.")
     suspend fun fetchMonthlyPayments(teacherId: String, year: Int, month: Int): List<LessonPayment>
     suspend fun fetchPaymentsForStudent(teacherId: String, studentId: String): List<LessonPayment>
     suspend fun fetchPaymentForStudent(teacherId: String, studentId: String, year: Int, month: Int): LessonPayment?
@@ -42,6 +49,27 @@ interface PaymentRemoteDataSource {
 class SupabasePaymentRemoteDataSource(
     private val client: SupabaseClient = SupabaseClientProvider.client
 ) : PaymentRemoteDataSource {
+
+
+    override suspend fun fetchTransactionsByMonth(teacherId: String, year: Int, month: Int): List<PaymentTransaction> {
+        return client.postgrest["lesson_payment_transactions"]
+            .select {
+                filter {
+                    eq("teacher_id", teacherId)
+                    eq("year", year)
+                    eq("month", month)
+                }
+                order("paid_at", order = Order.DESCENDING)
+            }
+            .decodeList<SupabasePaymentTransactionDto>()
+            .map { it.toDomain() }
+    }
+
+    override suspend fun recordPayment(request: RecordLessonPaymentRequest): PaymentRecordResult {
+        val response = client.postgrest.rpc("record_lesson_payment", request)
+            .decodeSingle<RecordLessonPaymentRpcResponse>()
+        return PaymentRecordResult(response.payment.toLessonPayment(), response.transaction.toDomain())
+    }
 
     override suspend fun fetchMonthlyPayments(teacherId: String, year: Int, month: Int): List<LessonPayment> {
         return client.postgrest["lesson_payments"]
@@ -364,6 +392,137 @@ class SupabasePaymentRepository(
                 Log.e("SupabasePaymentRepo", "fetchPaymentForStudentResult failed: ${e.message}", e)
                 Result.failure(e)
             }
+        }
+    }
+
+
+    override fun observeTransactionsByMonth(year: Int, month: Int): Flow<List<PaymentTransaction>> = channelFlow {
+        val teacherId = resolveActiveTeacherId()
+        if (teacherId == null) { send(emptyList()); return@channelFlow }
+        launch(ioDispatcher) { fetchTransactionsByMonth(year, month) }
+        val dao = paymentDaoProvider()
+        if (dao != null) {
+            dao.getTransactionsByMonth(teacherId, year, month)
+                .map { list -> if (resolveActiveTeacherId() == teacherId) list.map { it.toDomain() } else emptyList() }
+                .collect { send(it) }
+        } else send(emptyList())
+    }.flowOn(ioDispatcher)
+
+    override fun observeTransactionsByStudent(studentId: String): Flow<List<PaymentTransaction>> = channelFlow {
+        val teacherId = resolveActiveTeacherId()
+        if (teacherId == null) { send(emptyList()); return@channelFlow }
+        val dao = paymentDaoProvider()
+        if (dao != null) {
+            dao.getTransactionsByStudent(teacherId, studentId)
+                .map { list -> if (resolveActiveTeacherId() == teacherId) list.map { it.toDomain() } else emptyList() }
+                .collect { send(it) }
+        } else send(emptyList())
+    }.flowOn(ioDispatcher)
+
+    override suspend fun fetchTransactionsByMonth(year: Int, month: Int): Result<List<PaymentTransaction>> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        try {
+            val remote = remoteDataSource.fetchTransactionsByMonth(teacherId, year, month)
+            if (!isStillAuthorized(teacherId)) return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب سجل التحصيل."))
+            val pendingIds = outboxDaoProvider()?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("PAYMENT_TRANSACTION", true) }
+                ?.map { it.entityId }?.toSet().orEmpty()
+            val safeRemote = remote.filterNot { it.transactionId in pendingIds }
+            paymentDaoProvider()?.let { dao -> safeRemote.forEach { dao.upsertTransaction(it.toEntity()) } }
+            Result.success(remote)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val cached = paymentDaoProvider()?.getTransactionsByMonthSync(teacherId, year, month)?.map { it.toDomain() }.orEmpty()
+            if (cached.isNotEmpty()) Result.success(cached) else Result.failure(e)
+        }
+    }
+
+    override suspend fun updateMonthlyDue(studentId: String, year: Int, month: Int, dueAmount: Double): Result<LessonPayment> = withContext(ioDispatcher) {
+        if (dueAmount < 0.0) return@withContext Result.failure(IllegalArgumentException("قيمة الاشتراك لا يمكن أن تكون سالبة."))
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
+        val dao = paymentDaoProvider() ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية."))
+        val outbox = outboxDaoProvider() ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+        val old = dao.getPaymentSync(teacherId, studentId, year, month)?.toDomain()
+        val oldPaid = old?.paidAmount ?: if (old?.isPaid == true) old.amount else 0.0
+        if (oldPaid > dueAmount + 0.0001) return@withContext Result.failure(IllegalArgumentException("لا يمكن جعل قيمة الاشتراك أقل من المبلغ الذي تم تحصيله بالفعل."))
+        val now = System.currentTimeMillis()
+        val payment = (old ?: LessonPayment(studentId = studentId, teacherId = teacherId, year = year, month = month))
+            .copy(amount = dueAmount, paidAmount = oldPaid, isPaid = dueAmount > 0 && oldPaid >= dueAmount - 0.0001, paidAt = if (dueAmount > 0 && oldPaid >= dueAmount - 0.0001) old?.paidAt else null, updatedAt = now)
+        val request = UpsertLessonPaymentRequest(teacherId, studentId, year, month, dueAmount, payment.isPaid, payment.paidAt, payment.paidAmount)
+        val entityId = "${studentId}_${year}_${month}"
+        val opId = "PAYMENT_UPSERT_${teacherId}_${entityId}"
+        val op = OutboxEntity(opId, "UPSERT", "PAYMENT", entityId, Json.encodeToString(request), now, "PENDING", teacherId = teacherId)
+        transactionRunner { dao.upsertSinglePayment(payment.toEntity()); outbox.insertOperation(op) }
+        upsertPaymentInMemory(teacherId, payment)
+        outboxScheduler()
+        try {
+            val remote = remoteDataSource.upsertPayment(request)
+            if (isStillAuthorized(teacherId)) {
+                val latest = outbox.getOperationById(opId)
+                if (latest?.createdAt == now) transactionRunner {
+                    dao.upsertSinglePayment(remote.toEntity())
+                    outbox.updateOperation(latest.copy(status = "SYNCED", lastError = null))
+                }
+                Result.success(if (latest?.createdAt == now) remote else payment)
+            } else Result.success(payment)
+        } catch (_: Exception) {
+            Result.success(payment)
+        }
+    }
+
+    override suspend fun recordPayment(
+        studentId: String, year: Int, month: Int, dueAmount: Double, amount: Double,
+        paymentMethod: String, note: String?
+    ): Result<PaymentRecordResult> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
+        if (year < 2020 || month !in 1..12 || dueAmount <= 0.0 || amount <= 0.0 ||
+            paymentMethod !in setOf("cash", "bank_transfer", "mobile_wallet", "other")) {
+            return@withContext Result.failure(IllegalArgumentException("راجع قيمة الاشتراك والدفعة وطريقة الدفع."))
+        }
+        val dao = paymentDaoProvider() ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية."))
+        val outbox = outboxDaoProvider() ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+        val cached = dao.getPaymentSync(teacherId, studentId, year, month)?.toDomain()
+        val current = cached ?: fetchPaymentForStudentResult(studentId, year, month).getOrNull()
+        val due = current?.amount?.takeIf { it > 0.0 } ?: dueAmount
+        val paidBefore = current?.paidAmount ?: if (current?.isPaid == true) current.amount else 0.0
+        val remaining = (due - paidBefore).coerceAtLeast(0.0)
+        if (amount > remaining + 0.0001) return@withContext Result.failure(IllegalArgumentException("المبلغ أكبر من المتبقي المسجل."))
+        val now = System.currentTimeMillis()
+        val paidAt = OffsetDateTime.now().toString()
+        val transactionId = java.util.UUID.randomUUID().toString()
+        val request = RecordLessonPaymentRequest(transactionId, transactionId, teacherId, studentId, year, month, due, amount, paymentMethod, note?.trim()?.takeIf { it.isNotEmpty() })
+        val updatedPaid = paidBefore + amount
+        val updatedPayment = (current ?: LessonPayment(studentId = studentId, teacherId = teacherId, year = year, month = month, amount = due))
+            .copy(amount = due, paidAmount = updatedPaid, isPaid = updatedPaid >= due - 0.0001, paidAt = if (updatedPaid >= due - 0.0001) paidAt else null, updatedAt = now)
+        val localTransaction = PaymentTransaction(transactionId, teacherId, studentId, current?.paymentId, year, month, amount, paymentMethod, request.note, transactionId, paidAt, now)
+        val outboxId = "PAYMENT_TRANSACTION_${teacherId}_${transactionId}"
+        val outboxOp = OutboxEntity(outboxId, "INSERT", "PAYMENT_TRANSACTION", transactionId, Json.encodeToString(request), now, "PENDING", teacherId = teacherId)
+        transactionRunner {
+            dao.upsertSinglePayment(updatedPayment.toEntity())
+            dao.insertTransaction(localTransaction.toEntity())
+            outbox.insertOperation(outboxOp)
+        }
+        upsertPaymentInMemory(teacherId, updatedPayment)
+        outboxScheduler()
+        try {
+            val remote = remoteDataSource.recordPayment(request)
+            if (!isStillAuthorized(teacherId)) return@withContext Result.success(PaymentRecordResult(updatedPayment, localTransaction))
+            val latest = outbox.getOperationById(outboxId)
+            if (latest?.createdAt == now) transactionRunner {
+                dao.upsertSinglePayment(remote.payment.toEntity())
+                dao.upsertTransaction(remote.transaction.toEntity())
+                outbox.updateOperation(latest.copy(status = "SYNCED", lastError = null))
+            }
+            Result.success(if (latest?.createdAt == now) remote else PaymentRecordResult(updatedPayment, localTransaction))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("SupabasePaymentRepo", "recordPayment remains in Outbox for retry: ${e.message}")
+            Result.success(PaymentRecordResult(updatedPayment, localTransaction))
         }
     }
 

@@ -125,6 +125,7 @@ fun LessonPayment.toEntity(): PaymentEntity = PaymentEntity(
     year = year,
     month = month,
     amount = amount,
+    paidAmount = paidAmount,
     isPaid = isPaid,
     paidAt = paidAt,
     createdAt = createdAt,
