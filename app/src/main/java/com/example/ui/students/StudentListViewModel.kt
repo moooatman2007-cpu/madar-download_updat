@@ -18,6 +18,7 @@ import com.example.data.repository.TeacherRepository
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.text.Normalizer
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -312,36 +314,70 @@ class StudentListViewModel(
     }
 
     fun importFromUri(context: Context, uri: Uri) {
-        if (_uiState.value.isBulkProcessing || !importReadInFlight.compareAndSet(false, true)) return
+        if (_uiState.value.isBulkProcessing) {
+            _uiState.update {
+                it.copy(
+                    isBulkError = true,
+                    bulkMessage = "هناك عملية أخرى قيد التنفيذ. انتظر انتهاءها ثم اختر الملف مرة أخرى."
+                )
+            }
+            return
+        }
+        if (!importReadInFlight.compareAndSet(false, true)) {
+            _uiState.update {
+                it.copy(
+                    isBulkError = true,
+                    bulkMessage = "جارٍ قراءة ملف آخر بالفعل. انتظر حتى تظهر معاينته."
+                )
+            }
+            return
+        }
+
         val appContext = context.applicationContext
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isBulkProcessing = true,
-                    bulkMessage = null,
+                    importPreview = null,
+                    bulkMessage = "جارٍ قراءة الملف المحدد وتجهيز المعاينة...",
                     isBulkError = false,
                     importErrorMessage = null
                 )
             }
             try {
-                val (bytes, name) = withContext(ioDispatcher) {
-                    StudentImportFileReader.read(appContext, uri)
-                }
-                val preview = withContext(defaultDispatcher) {
-                    buildImportPreview(bytes, name)
+                val preview = withTimeout(60_000L) {
+                    val (bytes, name) = withContext(ioDispatcher) {
+                        StudentImportFileReader.read(appContext, uri)
+                    }
+                    withContext(defaultDispatcher) {
+                        buildImportPreview(bytes, name)
+                    }
                 }
                 _uiState.update {
                     it.copy(
                         importPreview = preview,
                         importErrorMessage = null,
-                        isBulkProcessing = false
+                        isBulkProcessing = false,
+                        bulkMessage = null,
+                        isBulkError = false
+                    )
+                }
+            } catch (e: TimeoutCancellationException) {
+                val message = "استغرق فتح الملف أكثر من دقيقة. نزّل الملف على الجهاز ثم اختره مرة أخرى."
+                _uiState.update {
+                    it.copy(
+                        isBulkProcessing = false,
+                        isBulkError = true,
+                        bulkMessage = message,
+                        importErrorMessage = message
                     )
                 }
             } catch (e: CancellationException) {
+                _uiState.update { it.copy(isBulkProcessing = false) }
                 throw e
             } catch (e: Throwable) {
                 val message = e.message?.takeIf { it.isNotBlank() }
-                    ?: "تعذر فتح الملف. تأكد أنه بصيغة Excel (XLSX) أو CSV."
+                    ?: "تعذر فتح الملف. استخدم ملف Excel بصيغة XLSX أو CSV وحاول مرة أخرى."
                 _uiState.update {
                     it.copy(
                         isBulkProcessing = false,
@@ -396,11 +432,9 @@ class StudentListViewModel(
     }
 
     private suspend fun buildImportPreview(bytes: ByteArray, fileName: String): StudentImportPreview {
-        var grades = gradeRepository.getGrades().first()
-        if (grades.isEmpty()) {
-            runCatching { gradeRepository.refreshGrades() }
-            grades = gradeRepository.getGrades().first()
-        }
+        // Build the preview from the local Offline-First snapshot only.
+        // Never wait for Supabase profile/grade/group requests before showing the selected file.
+        val grades = gradeRepository.getGrades().first()
         val activeSelectedGrade = _selectedGradeId.value?.let { selectedId ->
             grades.firstOrNull { it.id == selectedId }
         }
@@ -409,16 +443,8 @@ class StudentListViewModel(
             defaultGradeName = activeSelectedGrade?.name
         )
         require(rawRows.isNotEmpty()) { "الملف لا يحتوي على بيانات طلاب صالحة للاستيراد." }
-        val teacherId = teacherRepository.fetchCurrentTeacher()?.id
-            ?.takeIf { it.isNotBlank() }
-            ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
-        if (!teacherId.isNullOrBlank()) {
-            runCatching {
-                groupRepository.refreshGroups(teacherId)
-                val refreshedGroups = groupRepository.observeGroups(teacherId).first()
-                _uiState.update { it.copy(groups = refreshedGroups) }
-            }
-        }
+        // Groups are observed from the local Room/session cache by observeGroups().
+        // Refreshing them here used to block the preview on network I/O.
         val groups = _uiState.value.groups.filter { it.active }
         val activeStudents = studentRepository.getStudents().first()
         val archivedStudents = studentRepository.getArchivedStudents().first()
