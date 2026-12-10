@@ -88,7 +88,6 @@ class StudentListViewModel(
     private val _selectedGradeId = MutableStateFlow(initialGradeId)
     val selectedGradeId: StateFlow<String?> = _selectedGradeId.asStateFlow()
 
-    private val _showArchived = MutableStateFlow(false)
     private val _uiState = MutableStateFlow(StudentListUiState(selectedGradeId = initialGradeId))
     val uiState: StateFlow<StudentListUiState> = _uiState.asStateFlow()
 
@@ -244,10 +243,14 @@ class StudentListViewModel(
         return source.filter { student ->
             if (archived != (student.deletedAt != null)) return@filter false
             val matchesGrade = gradeId == null || student.gradeId == gradeId
+            val queryDigits = normalizeDigits(query)
+            val matchesPhone = queryDigits.isNotEmpty() &&
+                (normalizeDigits(student.parentPhone).contains(queryDigits) ||
+                    normalizeDigits(student.alternativePhone.orEmpty()).contains(queryDigits))
             val matchesQuery = q.isEmpty() ||
                 normalizeText(student.fullName).contains(q) ||
                 normalizeText(student.studentCode).contains(q) ||
-                normalizeDigits(student.parentPhone).contains(normalizeDigits(query))
+                matchesPhone
             matchesGrade && matchesQuery
         }
     }
@@ -270,7 +273,6 @@ class StudentListViewModel(
     }
 
     fun setArchiveMode(enabled: Boolean) {
-        _showArchived.value = enabled
         _uiState.update { it.copy(isArchiveMode = enabled, bulkMessage = null) }
     }
 
