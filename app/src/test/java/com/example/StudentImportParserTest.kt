@@ -17,11 +17,11 @@ class StudentImportParserTest {
 
     @Test
     fun parsesArabicCsvAndQuotedNames() {
-        val csv = """
-            اسم الطالب,الصف,رقم ولي الأمر,رقم بديل,واتساب,المجموعة
-            "أحمد، محمد",الصف الأول الابتدائي,01012345678,01112345678,نعم,مجموعة الأحد
-            "مريم ""نور""",الصف الثاني الإعدادي,01234567890,,لا,
-        """.trimIndent()
+        val csv = listOf(
+            "اسم الطالب,الصف,رقم ولي الأمر,رقم بديل,واتساب,المجموعة",
+            "\"أحمد، محمد\",الصف الأول الابتدائي,01012345678,01112345678,نعم,مجموعة الأحد",
+            "\"مريم \"\"نور\"\"\",الصف الثاني الإعدادي,01234567890,,لا,"
+        ).joinToString("\n")
 
         val rows = StudentImportParser.parse(csv.toByteArray(StandardCharsets.UTF_8))
 
@@ -45,25 +45,26 @@ class StudentImportParserTest {
             "يوسف علي", "الصف الثالث الثانوي", "01099887766", "نعم"
         )
         val sharedXml = buildString {
-            append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>")
+            append("<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">")
             strings.forEach { append("<si><t>${escapeXml(it)}</t></si>") }
             append("</sst>")
         }
-        val sheetXml = """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
-              <sheetData>
-                <row r="1">
-                  <c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c>
-                  <c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c>
-                </row>
-                <row r="2">
-                  <c r="A2" t="s"><v>4</v></c><c r="B2" t="s"><v>5</v></c>
-                  <c r="C2" t="s"><v>6</v></c><c r="D2" t="s"><v>7</v></c>
-                </row>
-              </sheetData>
-            </worksheet>
-        """.trimIndent()
+        val sheetXml = listOf(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+            "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+            "<sheetData>",
+            "<row r=\"1\">",
+            "<c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c>",
+            "<c r=\"C1\" t=\"s\"><v>2</v></c><c r=\"D1\" t=\"s\"><v>3</v></c>",
+            "</row>",
+            "<row r=\"2\">",
+            "<c r=\"A2\" t=\"s\"><v>4</v></c><c r=\"B2\" t=\"s\"><v>5</v></c>",
+            "<c r=\"C2\" t=\"s\"><v>6</v></c><c r=\"D2\" t=\"s\"><v>7</v></c>",
+            "</row>",
+            "</sheetData>",
+            "</worksheet>"
+        ).joinToString("\n")
 
         val bytes = zipOf(
             "xl/sharedStrings.xml" to sharedXml,
@@ -86,6 +87,13 @@ class StudentImportParserTest {
         }
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("الصف"))
+    }
+
+    @Test
+    fun restoresLeadingZeroWhenExcelCsvExportsEgyptianMobileAsNumber() {
+        val csv = "اسم الطالب,الصف,رقم ولي الأمر\nمحمد علي,الصف الأول الابتدائي,1012345678"
+        val row = StudentImportParser.parse(csv.toByteArray(StandardCharsets.UTF_8)).single()
+        assertEquals("01012345678", row.parentPhone)
     }
 
     private fun zipOf(vararg entries: Pair<String, String>): ByteArray {
