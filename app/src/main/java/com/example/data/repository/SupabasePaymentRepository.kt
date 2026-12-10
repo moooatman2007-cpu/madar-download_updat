@@ -449,7 +449,7 @@ class SupabasePaymentRepository(
     }
 
     override suspend fun updateMonthlyDue(studentId: String, year: Int, month: Int, dueAmount: Double): Result<LessonPayment> = withContext(ioDispatcher) {
-        if (dueAmount < 0.0) return@withContext Result.failure(IllegalArgumentException("قيمة الاشتراك لا يمكن أن تكون سالبة."))
+        if (!dueAmount.isFinite() || dueAmount < 0.0 || dueAmount > 9_999_999_999.99) return@withContext Result.failure(IllegalArgumentException("قيمة الاشتراك غير صحيحة."))
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
         val dao = paymentDaoProvider() ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية."))
@@ -491,7 +491,9 @@ class SupabasePaymentRepository(
     ): Result<PaymentRecordResult> = withContext(ioDispatcher) { paymentWriteMutex.withLock {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
-        if (year < 2020 || month !in 1..12 || dueAmount <= 0.0 || amount <= 0.0 ||
+        if (year < 2020 || month !in 1..12 || !dueAmount.isFinite() || !amount.isFinite() ||
+            dueAmount <= 0.0 || dueAmount > 9_999_999_999.99 || amount <= 0.0 ||
+            amount > 9_999_999_999.99 || (note?.length ?: 0) > 500 ||
             paymentMethod !in setOf("cash", "bank_transfer", "mobile_wallet", "other")) {
             return@withContext Result.failure(IllegalArgumentException("راجع قيمة الاشتراك والدفعة وطريقة الدفع."))
         }
