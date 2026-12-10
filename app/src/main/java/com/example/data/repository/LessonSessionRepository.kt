@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import androidx.room.withTransaction
 import com.example.core.model.GroupDay
+import com.example.core.model.GroupDayMapper
 import com.example.core.model.LessonCalendarEngine
 import com.example.core.model.LessonSession
 import com.example.data.SupabaseClientProvider
@@ -178,7 +179,7 @@ class LessonSessionRepository(
 
             val recurringConflict = activeGroups.firstOrNull { group ->
                 (session.sessionType == LessonSession.TYPE_MAKEUP || group.id != session.groupId) &&
-                    daysByGroup[group.id].orEmpty().any { it.dayOfWeek.equals(day, ignoreCase = true) } &&
+                    daysByGroup[group.id].orEmpty().any { GroupDayMapper.toCanonicalEnglishOrNull(it.dayOfWeek) == day } &&
                     (LessonCalendarEngine.normalizeTime(group.startTime)?.let { groupStart ->
                         LessonCalendarEngine.normalizeTime(group.endTime)?.let { groupEnd ->
                             start < groupEnd && groupStart < end
