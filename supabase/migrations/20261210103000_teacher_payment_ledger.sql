@@ -72,6 +72,12 @@ USING (
     OR public.has_active_teacher_secretary_access(teacher_id, 'record_payments')
 );
 
+-- Keep the historical transaction ledger append-only through the client API.
+-- Application code has no payment-row deletion workflow; dropping this policy also prevents
+-- ON DELETE CASCADE from erasing receipt history when a monthly row is removed.
+DROP POLICY IF EXISTS lesson_payments_delete_own ON public.lesson_payments;
+REVOKE DELETE ON TABLE public.lesson_payments FROM authenticated;
+
 -- A collector may read the monthly balance before recording the next transaction.
 DROP POLICY IF EXISTS lesson_payments_select_for_collection ON public.lesson_payments;
 CREATE POLICY lesson_payments_select_for_collection
@@ -147,6 +153,10 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'ليست لديك صلاحية تسجيل تحصيل لهذا الطالب.' USING ERRCODE = '42501';
     END IF;
+
+    -- Serialize retries that share the same teacher-scoped idempotency key.
+    -- This lets a concurrent retry return the original receipt instead of surfacing a unique violation.
+    PERFORM pg_advisory_xact_lock(hashtext(p_teacher_id::text), hashtext(p_idempotency_key::text));
 
     -- An HTTP retry after a timeout returns the first receipt instead of recording twice.
     SELECT tx.*
