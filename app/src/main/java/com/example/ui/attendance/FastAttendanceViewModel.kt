@@ -116,6 +116,7 @@ class FastAttendanceViewModel(
     val uiState: StateFlow<FastAttendanceUiState> = _uiState.asStateFlow()
 
     private var allStudentsList: List<Student> = emptyList()
+    private var monthlyPaymentsJob: Job? = null
 
     // O(1) In-memory lookup maps for instant scanning without UI lag
     private var studentCodeMap: Map<String, Student> = emptyMap()
@@ -216,6 +217,21 @@ class FastAttendanceViewModel(
                 }
             }
         }
+    }
+
+    fun setInitialSessionDate(dateText: String?) {
+        val date = dateText?.let { runCatching { LocalDate.parse(it) }.getOrNull() } ?: return
+        val current = _uiState.value
+        if (current.currentDate == date.toString()) return
+        _uiState.update {
+            it.copy(
+                currentDate = date.toString(),
+                currentYear = date.year,
+                currentMonth = date.monthValue
+            )
+        }
+        loadExistingAttendance()
+        loadMonthlyPayments()
     }
 
     fun setInitialGradeId(gradeId: String?) {
@@ -429,7 +445,8 @@ class FastAttendanceViewModel(
         val year = _uiState.value.currentYear
         val month = _uiState.value.currentMonth
 
-        viewModelScope.launch {
+        monthlyPaymentsJob?.cancel()
+        monthlyPaymentsJob = viewModelScope.launch {
             paymentRepository.getMonthlyPayments(year, month)
                 .catch { error ->
                     if (BuildConfig.DEBUG) android.util.Log.e("FastAttendanceVM", "Failed to load monthly payments for $year-$month", error)
