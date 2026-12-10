@@ -95,6 +95,7 @@ fun FastAttendanceScreen(
     gradeIdArg: String? = null,
     groupIdArg: String? = null,
     groupNameArg: String? = null,
+    sessionDateArg: String? = null,
     onNavigateBack: () -> Unit,
     viewModel: FastAttendanceViewModel = viewModel(),
     modifier: Modifier = Modifier
@@ -123,7 +124,8 @@ fun FastAttendanceScreen(
         }
     }
 
-    LaunchedEffect(gradeIdArg, groupIdArg, groupNameArg) {
+    LaunchedEffect(gradeIdArg, groupIdArg, groupNameArg, sessionDateArg) {
+        viewModel.setInitialSessionDate(sessionDateArg)
         if (!groupIdArg.isNullOrBlank()) {
             viewModel.setInitialGroupId(groupIdArg, groupNameArg)
         } else if (!gradeIdArg.isNullOrBlank()) {
