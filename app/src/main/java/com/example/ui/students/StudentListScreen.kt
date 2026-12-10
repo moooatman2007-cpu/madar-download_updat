@@ -911,14 +911,17 @@ private fun ImportCountPill(label: String, background: Color) {
 
 private fun readImportFile(context: Context, uri: Uri): Pair<ByteArray, String> {
     val resolver = context.contentResolver
-    val displayName = resolver.query(uri, null, null, null, null)?.use { cursor ->
-        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-        if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
-    }?.takeIf { it.isNotBlank() }
+    val displayName = runCatching {
+        resolver.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
         ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
         ?: "ملف الطلاب"
 
-    val mimeType = resolver.getType(uri)?.substringBefore(';')?.trim()?.lowercase()
+    val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
+        ?.substringBefore(';')?.trim()?.lowercase()
     val extension = displayName.substringAfterLast('.', "").lowercase()
 
     val input = resolver.openInputStream(uri)
