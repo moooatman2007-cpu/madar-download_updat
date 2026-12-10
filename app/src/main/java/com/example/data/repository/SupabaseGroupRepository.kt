@@ -41,6 +41,10 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.JsonPrimitive
 
 class GroupDeletionBlockedException(message: String) : IllegalStateException(message)
 
@@ -56,6 +60,10 @@ interface GroupRemoteDataSource {
     suspend fun hasAttendanceInGroup(teacherId: String, groupId: String): Boolean
     suspend fun deleteGroupDays(teacherId: String, groupId: String)
     suspend fun insertGroupDays(days: List<GroupDay>)
+    suspend fun replaceGroupDaysAtomically(teacherId: String, groupId: String, days: List<GroupDay>) {
+        deleteGroupDays(teacherId, groupId)
+        insertGroupDays(days)
+    }
     suspend fun deleteGroupRow(teacherId: String, groupId: String)
     suspend fun fetchStudentById(teacherId: String, studentId: String): Student?
     suspend fun updateStudentGroup(teacherId: String, studentId: String, groupId: String?): Student
@@ -163,6 +171,23 @@ class SupabaseGroupRemoteDataSource(
             .map { it.toSupabaseDto() }
             .distinctBy { Triple(it.teacherId, it.groupId, it.dayOfWeek) }
         client.postgrest["group_days"].insert(dtos)
+    }
+
+    override suspend fun replaceGroupDaysAtomically(teacherId: String, groupId: String, days: List<GroupDay>) {
+        val canonicalDays = days
+            .filter { it.teacherId == teacherId && it.groupId == groupId }
+            .map { it.dayOfWeek }
+            .distinct()
+        client.postgrest.rpc(
+            "replace_group_days_atomic",
+            parameters = buildJsonObject {
+                put("p_teacher_id", teacherId)
+                put("p_group_id", groupId)
+                put("p_days", buildJsonArray {
+                    canonicalDays.forEach { add(JsonPrimitive(it)) }
+                })
+            }
+        )
     }
 
     override suspend fun deleteGroupRow(teacherId: String, groupId: String) {
@@ -440,8 +465,20 @@ class SupabaseGroupRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("SupabaseGroupRepo", "createGroup remote failed, Outbox remains PENDING: ${e.message}")
-            Result.success(group)
+            if (e.isScheduleConflict()) {
+                transactionRunner {
+                    groupDao.deleteGroupById(validTeacherId, group.id)
+                    outboxDao.deleteUnfinishedOperation(outboxId, validTeacherId, nowMillis)
+                }
+                val (ownerId, currentGroups) = _sessionGroups.value
+                if (ownerId == validTeacherId) {
+                    _sessionGroups.value = validTeacherId to currentGroups.filterNot { it.id == group.id }
+                }
+                Result.failure(e.toArabicScheduleConflictException())
+            } else {
+                Log.w("SupabaseGroupRepo", "createGroup remote failed, Outbox remains PENDING: ${e.message}")
+                Result.success(group)
+            }
         }
     }
 
@@ -454,6 +491,7 @@ class SupabaseGroupRepository(
         val outboxDao = outboxDaoProvider()
             ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
 
+        val previousGroup = groupDao.getGroupById(validTeacherId, group.id)?.toDomain()
         val nowMillis = System.currentTimeMillis()
         val outboxId = "GROUP_UPDATE_${validTeacherId}_${group.id}"
         val outboxOp = OutboxEntity(
@@ -496,8 +534,21 @@ class SupabaseGroupRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("SupabaseGroupRepo", "updateGroup remote failed, Outbox remains PENDING: ${e.message}")
-            Result.success(group)
+            if (e.isScheduleConflict()) {
+                transactionRunner {
+                    if (previousGroup != null) {
+                        groupDao.insertGroup(previousGroup.toEntity())
+                    }
+                    outboxDao.deleteUnfinishedOperation(outboxId, validTeacherId, nowMillis)
+                }
+                if (previousGroup != null) {
+                    upsertGroupInMemory(validTeacherId, previousGroup)
+                }
+                Result.failure(e.toArabicScheduleConflictException())
+            } else {
+                Log.w("SupabaseGroupRepo", "updateGroup remote failed, Outbox remains PENDING: ${e.message}")
+                Result.success(group)
+            }
         }
     }
 
@@ -828,6 +879,8 @@ class SupabaseGroupRepository(
             return@withContext Result.failure(SecurityException("غير مصرح بربط أيام بمجموعة معلم آخر."))
         }
 
+        val previousGroupDays = groupDayDao.getGroupDaysForGroupSync(validTeacherId, groupId)
+            .map { it.toDomain() }
         val newGroupDays = canonicalDays.map {
             GroupDay(teacherId = validTeacherId, groupId = groupId, dayOfWeek = it)
         }
@@ -856,10 +909,7 @@ class SupabaseGroupRepository(
         outboxScheduler()
 
         try {
-            remoteDataSource.deleteGroupDays(validTeacherId, groupId)
-            if (newGroupDays.isNotEmpty()) {
-                remoteDataSource.insertGroupDays(newGroupDays)
-            }
+            remoteDataSource.replaceGroupDaysAtomically(validTeacherId, groupId, newGroupDays)
             if (!sessionActiveChecker(validTeacherId) || teacherIdProvider() != validTeacherId) {
                 clearCache()
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ أيام المجموعة."))
@@ -872,8 +922,26 @@ class SupabaseGroupRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("SupabaseGroupRepo", "replaceGroupDays remote failed, Outbox remains PENDING: ${e.message}")
-            Result.success(Unit)
+            if (e.isScheduleConflict()) {
+                transactionRunner {
+                    groupDayDao.replaceGroupDaysForTeacher(
+                        validTeacherId,
+                        groupId,
+                        previousGroupDays.map { it.toEntity() }
+                    )
+                    outboxDao.deleteUnfinishedOperation(outboxId, validTeacherId, nowMillis)
+                }
+                val (cachedOwner, cachedDays) = _sessionGroupDays.value
+                if (cachedOwner == validTeacherId) {
+                    _sessionGroupDays.value = validTeacherId to (
+                        cachedDays.filterNot { it.groupId == groupId } + previousGroupDays
+                    )
+                }
+                Result.failure(e.toArabicScheduleConflictException())
+            } else {
+                Log.w("SupabaseGroupRepo", "replaceGroupDays remote failed, Outbox remains PENDING: ${e.message}")
+                Result.success(Unit)
+            }
         }
     }
 
