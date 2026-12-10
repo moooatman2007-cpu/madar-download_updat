@@ -971,14 +971,18 @@ private fun readImportFile(context: Context, uri: Uri): Pair<ByteArray, String> 
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "application/vnd.ms-excel.sheet.macroenabled.12"
     )
-    if (extension in setOf("xlsx", "xlsm") || mimeType in openXmlMimeTypes) {
+    val isOpenXmlMime = mimeType != null && mimeType in openXmlMimeTypes
+    val isExcelMime = mimeType != null && mimeType in excelMimeTypes
+    val isCsvMime = mimeType != null && mimeType in csvMimeTypes
+
+    if (extension in setOf("xlsx", "xlsm") || isOpenXmlMime) {
         require(isZip) { "ملف Excel غير مكتمل أو تالف. أعد حفظه بصيغة XLSX." }
     } else if (isZip) {
-        require(extension.isBlank() || extension in setOf("xlsx", "xlsm") || mimeType in excelMimeTypes) {
+        require(extension.isBlank() || extension in setOf("xlsx", "xlsm") || isExcelMime) {
             "الملف المضغوط المحدد ليس ملف Excel مدعومًا. اختر XLSX أو CSV."
         }
     } else {
-        require(extension.isBlank() || extension == "csv" || mimeType in csvMimeTypes) {
+        require(extension.isBlank() || extension == "csv" || isCsvMime) {
             "نوع الملف غير مدعوم. استخدم Excel بصيغة XLSX أو ملف CSV."
         }
     }
