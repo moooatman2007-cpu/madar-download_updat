@@ -1,5 +1,6 @@
 package com.example.ui.students
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -136,6 +137,12 @@ fun StudentListScreen(
         if (uri != null) {
             selectionMode = false
             selectedStudentIds = emptySet()
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             viewModel.importFromUri(context, uri)
         }
     }
@@ -146,6 +153,12 @@ fun StudentListScreen(
         if (uri != null) {
             selectionMode = false
             selectedStudentIds = emptySet()
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
             viewModel.importFromUri(context, uri)
         }
     }
