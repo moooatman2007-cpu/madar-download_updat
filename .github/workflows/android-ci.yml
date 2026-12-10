@@ -35,6 +35,44 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      # This repository intentionally does not store google-services.json.
+      # Unit tests and lint never contact Firebase; provide an ephemeral CI-only config
+      # so the Google Services Gradle plugin can generate the required resources.
+      - name: Create CI-only Firebase configuration
+        run: |
+          mkdir -p app
+          cat > app/google-services.json <<'EOF'
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "madar-ci-only",
+              "storage_bucket": "madar-ci-only.invalid"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:000000000000000000000000",
+                  "android_client_info": {
+                    "package_name": "com.aistudio.studentmanager.xpseeg"
+                  }
+                },
+                "oauth_client": [],
+                "api_key": [
+                  {
+                    "current_key": "CI_ONLY_NOT_A_REAL_FIREBASE_API_KEY"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": []
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
+
       # Unit tests and lint must still execute when repository secrets are not set.
       # verifySupabaseConfig is a separate conditional gate to avoid masking test results.
       - name: Android unit tests
