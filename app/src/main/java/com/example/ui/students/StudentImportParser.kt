@@ -212,6 +212,7 @@ object StudentImportParser {
 
     private fun toStudentRows(rows: List<List<String>>): List<StudentImportRawRow> {
         if (rows.size < 2) throw IllegalArgumentException("الملف لا يحتوي على صفوف طلاب بعد صف العناوين.")
+        require(rows.size <= 5_001) { "الحد الأقصى للاستيراد 5000 طالب في الدفعة الواحدة. قسّم الملف إلى ملفات أصغر." }
         val headers = rows.first().map(::normalizeHeader)
         val nameIndex = findHeader(headers, setOf("الاسم", "اسمالطالب", "اسم", "studentname", "fullname", "name"))
             ?: throw IllegalArgumentException("أضف عمودًا بعنوان «اسم الطالب» أو «Student Name».")
