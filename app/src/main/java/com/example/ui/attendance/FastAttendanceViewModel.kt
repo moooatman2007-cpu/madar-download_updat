@@ -230,7 +230,6 @@ class FastAttendanceViewModel(
                 currentMonth = date.monthValue
             )
         }
-        loadExistingAttendance()
         loadMonthlyPayments()
     }
 
