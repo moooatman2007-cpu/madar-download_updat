@@ -4,6 +4,7 @@ import com.example.core.model.Group
 import com.example.core.model.GroupDay
 import com.example.core.model.LessonCalendarEngine
 import com.example.core.model.LessonSession
+import com.example.core.model.RecurringScheduleIssueType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
