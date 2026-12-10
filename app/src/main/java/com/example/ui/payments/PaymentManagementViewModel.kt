@@ -170,7 +170,11 @@ class PaymentManagementViewModel(
         _uiState.update { it.copy(selectedGroupId = groupId) }
     }
 
-    fun toggleOverdueOnly() {\n        _uiState.update { it.copy(showOverdueOnly = !it.showOverdueOnly) }\n    }\n\n    fun clearMessage() {
+    fun toggleOverdueOnly() {
+        _uiState.update { it.copy(showOverdueOnly = !it.showOverdueOnly) }
+    }
+
+    fun clearMessage() {
         _uiState.update { it.copy(message = null, error = null) }
     }
 

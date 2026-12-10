@@ -99,6 +99,16 @@ fun PaymentManagementScreen(onNavigateBack: () -> Unit, viewModel: PaymentManage
                 }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = state.showOverdueOnly,
+                            onClick = viewModel::toggleOverdueOnly,
+                            label = { Text("المتأخرين فقط") },
+                            modifier = Modifier.testTag("payments_overdue_filter")
+                        )
+                    }
+                }
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Box(Modifier.weight(1f)) {
                             OutlinedButton(onClick = { gradeMenu = true }, modifier = Modifier.fillMaxWidth()) {
                                 Text(state.grades.firstOrNull { it.id == state.selectedGradeId }?.name ?: "كل الصفوف", maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -133,7 +143,9 @@ fun PaymentManagementScreen(onNavigateBack: () -> Unit, viewModel: PaymentManage
                     val busy = state.processingGroupId == (groupId ?: "__ungrouped__")
                     Card(shape = RoundedCornerShape(14.dp)) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(groupTitle, fontWeight = FontWeight.Bold)\n                            Text(members.firstOrNull()?.gradeName ?: "صف غير محدد", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(groupTitle, fontWeight = FontWeight.Bold)
+                            Text(group.second.firstOrNull()?.gradeName ?: "صف غير محدد", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(members.firstOrNull()?.gradeName ?: "صف غير محدد", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("الطلاب: " + group.second.size + " • المستحق: " + money(groupDue) + " ج.م", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("المحصّل " + money(groupPaid), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
