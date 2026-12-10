@@ -558,9 +558,11 @@ class StudentsAndGroupsOfflinePersistenceTest {
 
         val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
             .filter { it.entityType == "STUDENT" }
-        assertEquals(1, pending.size)
-        assertEquals("RESTORE", pending.single().operationType)
-        assertTrue(pending.single().id.contains("STUDENT_ARCHIVE_STATE_"))
+        assertEquals(2, pending.size)
+        assertEquals(listOf("DELETE", "RESTORE"), pending.sortedBy { it.createdAt }.map { it.operationType })
+        assertTrue(pending.all { it.entityId == student.studentId })
+        assertTrue(pending.all { it.id.startsWith(if (it.operationType == "DELETE") "STUDENT_DELETE_" else "STUDENT_RESTORE_") })
+        assertTrue(pending.last().createdAt > pending.first().createdAt)
     }
 
     @Test
