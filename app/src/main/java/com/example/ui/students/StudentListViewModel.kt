@@ -314,7 +314,7 @@ class StudentListViewModel(
                         normalizeText(it.name) == normalizeText(raw.gradeName)
                     }
                     val matchingGroups = raw.groupName?.let { requested ->
-                        groups.filter { normalizeText(it.name) == normalizeText(requested) }
+                        groups.filter { it.active && normalizeText(it.name) == normalizeText(requested) }
                     }.orEmpty()
                     val group = matchingGroups.firstOrNull { it.gradeId == grade?.id }
 
