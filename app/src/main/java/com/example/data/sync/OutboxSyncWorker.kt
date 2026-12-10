@@ -136,7 +136,7 @@ class OutboxSyncWorker(
                     "STUDENT" -> 17
                     "GROUP_DAYS" -> 18
                     "GROUP" -> 19
-                    "GRADE" -> 19
+                    "GRADE" -> 20
                     else -> 20
                 }
             }
