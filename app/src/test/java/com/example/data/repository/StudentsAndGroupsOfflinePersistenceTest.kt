@@ -490,6 +490,80 @@ class StudentsAndGroupsOfflinePersistenceTest {
     }
 
     @Test
+    fun test21_bulkImportPersistsWholeBatchAndQueuesOneInsertPerStudent() = runBlocking {
+        val repo = buildStudentRepo(FakeStudentRemote(shouldFail = true))
+        val drafts = listOf(
+            Student(fullName = "أحمد", gradeId = "g1", parentPhone = "010", groupId = "group-1"),
+            Student(fullName = "مريم", gradeId = "g1", parentPhone = "011")
+        )
+
+        val result = repo.addStudentsBulk(drafts)
+
+        assertTrue(result.isSuccess)
+        assertEquals(2, result.getOrThrow())
+        val saved = db.studentDao().getAllStudentsSync("teacher-A")
+        assertEquals(2, saved.size)
+        assertEquals("group-1", saved.first { it.fullName == "أحمد" }.groupId)
+        val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
+            .filter { it.entityType == "STUDENT" }
+        assertEquals(2, pending.size)
+        assertTrue(pending.all { it.operationType == "INSERT" })
+    }
+
+    @Test
+    fun test22_bulkUpdateChangesSelectedStudentsAndQueuesUpdates() = runBlocking {
+        val original = listOf(
+            Student(studentId = "bulk-1", studentCode = "ST-1", teacherId = "teacher-A", gradeId = "g1", fullName = "أحمد", parentPhone = "010"),
+            Student(studentId = "bulk-2", studentCode = "ST-2", teacherId = "teacher-A", gradeId = "g1", fullName = "مريم", parentPhone = "011")
+        )
+        db.studentDao().upsertStudents(original.map { it.toEntity() })
+        val repo = buildStudentRepo(FakeStudentRemote(shouldFail = true))
+
+        val result = repo.updateStudentsBulk(
+            original.map { it.copy(gradeId = "g2", groupId = null) }
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(2, result.getOrThrow())
+        assertTrue(db.studentDao().getAllStudentsSync("teacher-A").all { it.gradeId == "g2" })
+        val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
+            .filter { it.entityType == "STUDENT" }
+        assertEquals(2, pending.size)
+        assertTrue(pending.all { it.operationType == "UPDATE" })
+    }
+
+    @Test
+    fun test23_archiveThenRestoreCoalescesToLatestStudentState() = runBlocking {
+        val student = Student(
+            studentId = "archive-1",
+            studentCode = "ST-ARCHIVE",
+            teacherId = "teacher-A",
+            gradeId = "g1",
+            fullName = "طالب تجريبي",
+            parentPhone = "010"
+        )
+        db.studentDao().upsertStudent(student.toEntity())
+        val repo = buildStudentRepo(FakeStudentRemote(shouldFail = true))
+
+        val archived = repo.archiveStudentsBulk(listOf(student.studentId))
+        assertTrue(archived.isSuccess)
+        assertEquals(1, archived.getOrThrow())
+        assertTrue(db.studentDao().getAllStudentsSync("teacher-A").isEmpty())
+        assertEquals(1, db.studentDao().getArchivedStudentsSync("teacher-A").size)
+
+        val restored = repo.restoreStudent(student.studentId)
+        assertTrue(restored.isSuccess)
+        assertEquals(1, db.studentDao().getAllStudentsSync("teacher-A").size)
+        assertTrue(db.studentDao().getArchivedStudentsSync("teacher-A").isEmpty())
+
+        val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
+            .filter { it.entityType == "STUDENT" }
+        assertEquals(1, pending.size)
+        assertEquals("RESTORE", pending.single().operationType)
+        assertTrue(pending.single().id.contains("STUDENT_ARCHIVE_STATE_"))
+    }
+
+    @Test
     fun test20_newerLocalEditCannotBeOverwrittenByOlderRemoteResponse() = runBlocking {
         val remote = FakeStudentRemote(shouldFail = true)
         val repo = buildStudentRepo(remote)
