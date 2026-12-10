@@ -495,7 +495,6 @@ class SupabaseGroupRepository(
             ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
 
         val previousGroup = groupDao.getGroupById(validTeacherId, group.id)?.toDomain()
-        val previousGroup = groupDao.getGroupById(validTeacherId, group.id)?.toDomain()
         val localScheduleConflict = recurringScheduleConflictMessage(validTeacherId, group)
         if (localScheduleConflict != null) {
             return@withContext Result.failure(IllegalArgumentException(localScheduleConflict))
