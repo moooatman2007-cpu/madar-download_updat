@@ -104,8 +104,9 @@ class OutboxSyncWorker(
             val isDelete = op.operationType.equals("DELETE", ignoreCase = true)
             val isRestore = op.operationType.equals("RESTORE", ignoreCase = true)
             val entity = op.entityType.uppercase()
-            // Restore must follow a pending archive for the same student.
-            if (isRestore && entity == "STUDENT") return 17
+            // Keep archive and restore events at one priority so createdAt preserves
+            // the teacher's actual sequence of state changes for each student.
+            if (entity == "STUDENT" && (isDelete || isRestore)) return 16
             return if (!isDelete) {
                 when (entity) {
                     "GRADE" -> 1
