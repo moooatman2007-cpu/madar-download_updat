@@ -263,8 +263,11 @@ object StudentImportParser {
             }
         }.filter { it.isDigit() }.joinToString("")
         // Excel may drop the leading zero when an Egyptian mobile is stored as a number.
-        return if (digits.length == 10 && digits.matches(Regex("1[0125]\\d{8}"))) "0$digits"
-        else value.trim()
+        return when {
+            digits.length == 10 && digits.matches(Regex("1[0125]\\d{8}")) -> "0$digits"
+            digits.isNotEmpty() -> (if (value.trim().startsWith("+")) "+" else "") + digits
+            else -> value.trim()
+        }
     }
 
     private fun parseBoolean(value: String, default: Boolean): Boolean {
