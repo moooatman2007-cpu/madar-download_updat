@@ -5,6 +5,8 @@ import androidx.room.withTransaction
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
 import com.example.core.model.GroupDayMapper
+import com.example.core.model.LessonCalendarEngine
+import com.example.core.model.RecurringScheduleIssueType
 import com.example.core.model.Student
 import com.example.core.model.SupabaseGroupDayDto
 import com.example.core.model.SupabaseGroupDto
@@ -35,6 +37,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
@@ -492,6 +495,12 @@ class SupabaseGroupRepository(
             ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
 
         val previousGroup = groupDao.getGroupById(validTeacherId, group.id)?.toDomain()
+        val previousGroup = groupDao.getGroupById(validTeacherId, group.id)?.toDomain()
+        val localScheduleConflict = recurringScheduleConflictMessage(validTeacherId, group)
+        if (localScheduleConflict != null) {
+            return@withContext Result.failure(IllegalArgumentException(localScheduleConflict))
+        }
+
         val nowMillis = System.currentTimeMillis()
         val outboxId = "GROUP_UPDATE_${validTeacherId}_${group.id}"
         val outboxOp = OutboxEntity(
@@ -538,6 +547,8 @@ class SupabaseGroupRepository(
                 transactionRunner {
                     if (previousGroup != null) {
                         groupDao.insertGroup(previousGroup.toEntity())
+                    } else {
+                        groupDao.deleteGroupById(validTeacherId, group.id)
                     }
                     outboxDao.deleteUnfinishedOperation(outboxId, validTeacherId, nowMillis)
                 }
@@ -885,6 +896,15 @@ class SupabaseGroupRepository(
             GroupDay(teacherId = validTeacherId, groupId = groupId, dayOfWeek = it)
         }
 
+        val localScheduleConflict = recurringScheduleConflictMessage(
+            teacherId = validTeacherId,
+            candidateGroup = associatedGroup,
+            candidateDays = newGroupDays
+        )
+        if (localScheduleConflict != null) {
+            return@withContext Result.failure(IllegalArgumentException(localScheduleConflict))
+        }
+
         val nowMillis = System.currentTimeMillis()
         val outboxId = "GROUP_DAYS_REPLACE_${validTeacherId}_${groupId}"
         val outboxOp = OutboxEntity(
@@ -943,6 +963,43 @@ class SupabaseGroupRepository(
                 Result.success(Unit)
             }
         }
+    }
+
+    private suspend fun recurringScheduleConflictMessage(
+        teacherId: String,
+        candidateGroup: Group,
+        candidateDays: List<GroupDay>? = null
+    ): String? {
+        val localGroups = groupDaoProvider()?.observeGroupsByTeacher(teacherId)?.first()
+            ?.map { it.toDomain() }
+            ?: return null
+        val localGroupDays = groupDayDaoProvider()?.getGroupDaysByTeacher(teacherId)
+            ?.map { GroupDay(it.teacherId, it.groupId, it.dayOfWeek) }
+            ?: return null
+
+        val candidateGroups = localGroups.filterNot { it.id == candidateGroup.id } + candidateGroup
+        val effectiveDays = if (candidateDays == null) {
+            localGroupDays
+        } else {
+            localGroupDays.filterNot { it.groupId == candidateGroup.id } + candidateDays
+        }
+        val issue = LessonCalendarEngine.recurringScheduleIssues(
+            groups = candidateGroups,
+            groupDays = effectiveDays,
+            teacherId = teacherId
+        ).firstOrNull {
+            it.type == RecurringScheduleIssueType.TIME_OVERLAP &&
+                (it.groupId == candidateGroup.id || it.otherGroupId == candidateGroup.id)
+        } ?: return null
+
+        val day = GroupDayMapper.toArabicDisplayOrNull(issue.dayOfWeek)
+            ?: issue.dayOfWeek.orEmpty()
+        val otherGroup = if (issue.groupId == candidateGroup.id) {
+            issue.otherGroupName
+        } else {
+            issue.groupName
+        }
+        return "موعد المجموعة يتعارض يوم $day مع مجموعة ${otherGroup.orEmpty()}؛ اختر وقتًا آخر."
     }
 
     private fun upsertGroupInMemory(teacherId: String, group: Group) {
