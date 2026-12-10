@@ -298,7 +298,7 @@ class StudentListViewModel(
                     val refreshedGroups = groupRepository.observeGroups(teacherId).first()
                     _uiState.update { it.copy(groups = refreshedGroups) }
                 }
-                val groups = _uiState.value.groups
+                val groups = _uiState.value.groups.filter { it.active }
                 val activeStudents = studentRepository.getStudents().first()
                 val archivedStudents = studentRepository.getArchivedStudents().first()
 
@@ -321,7 +321,7 @@ class StudentListViewModel(
                     } else if (grade == null) {
                         error = "الصف «${raw.gradeName}» غير موجود في حسابك."
                     } else if (raw.groupName != null && group == null) {
-                        error = "المجموعة «${raw.groupName}» غير موجودة."
+                        error = "المجموعة «${raw.groupName}» غير موجودة أو غير نشطة."
                     } else if (group != null && grade != null && group.gradeId != grade.id) {
                         error = "المجموعة المختارة لا تتبع الصف المحدد."
                     }
@@ -439,7 +439,7 @@ class StudentListViewModel(
             runBulkAction {
                 val current = studentRepository.getStudents().first()
                 val selected = current.filter { it.studentId in studentIds }
-                val group = groupId?.let { id -> _uiState.value.groups.firstOrNull { it.id == id } }
+                val group = groupId?.let { id -> _uiState.value.groups.firstOrNull { it.id == id && it.active } }
                 if (groupId != null && group == null) {
                     Result.failure(IllegalArgumentException("المجموعة المحددة غير متاحة."))
                 } else if (group != null && selected.any { it.gradeId != group.gradeId }) {
