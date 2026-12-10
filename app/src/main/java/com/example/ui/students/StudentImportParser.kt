@@ -159,7 +159,7 @@ object StudentImportParser {
                 (char == '\n' || char == '\r') && !insideQuotes -> {
                     row.add(cell.toString())
                     cell.setLength(0)
-                    if (row.any { it.isNotBlank() }) rows.add(row.toList())
+                    rows.add(row.toList())
                     row.clear()
                     if (char == '\r' && i + 1 < content.length && content[i + 1] == '\n') i++
                 }
@@ -171,8 +171,10 @@ object StudentImportParser {
         require(!insideQuotes) {
             "تنسيق CSV غير صحيح: يوجد نص بين علامتي اقتباس غير مغلقتين."
         }
-        row.add(cell.toString())
-        if (row.any { it.isNotBlank() }) rows.add(row.toList())
+        if (row.isNotEmpty() || cell.isNotEmpty()) {
+            row.add(cell.toString())
+            rows.add(row.toList())
+        }
         return rows
     }
 
@@ -424,24 +426,27 @@ object StudentImportParser {
             "المجموعة", "اسمالمجموعة", "المجموعه", "group", "groupname"
         ))
 
-        val dataRows = rows.drop(headerRowIndex + 1)
+        val dataRows = rows.withIndex()
+            .drop(headerRowIndex + 1)
+            .filter { (_, cells) -> cells.any { it.isNotBlank() } }
         require(dataRows.size <= 5_000) {
             "الحد الأقصى للاستيراد 5000 طالب في الدفعة الواحدة. قسّم الملف إلى ملفات أصغر."
         }
-        if (dataRows.none { row -> row.any { it.isNotBlank() } }) {
+        if (dataRows.isEmpty()) {
             throw IllegalArgumentException("لم أجد أي بيانات طلاب أسفل صف العناوين.")
         }
 
-        return dataRows.mapIndexedNotNull { index, cells ->
+        return dataRows.map { indexedRow ->
+            val sourceIndex = indexedRow.index
+            val cells = indexedRow.value
             val name = cells.getOrNull(nameIndex).orEmpty().trim()
             val grade = cells.getOrNull(gradeIndex).orEmpty().trim()
-            if (cells.all { it.isBlank() }) return@mapIndexedNotNull null
 
             val phone = normalizeEgyptianMobile(cells.getOrNull(phoneIndex ?: -1).orEmpty())
             val whatsAppRaw = cells.getOrNull(whatsAppIndex ?: -1).orEmpty().trim()
             val hasWhatsApp = if (phone.isBlank()) false else parseBoolean(whatsAppRaw, default = true)
             StudentImportRawRow(
-                sourceRow = headerRowIndex + index + 2,
+                sourceRow = sourceIndex + 1,
                 fullName = name,
                 gradeName = grade,
                 parentPhone = phone,
