@@ -219,6 +219,23 @@ class MockStudentRepository(
         return Result.success(SyncResult(restored, BatchSyncStatus.SAVED_TO_CLOUD))
     }
 
+    override suspend fun restoreStudentsBulk(studentIds: List<String>): Result<Int> {
+        val ids = studentIds.distinct()
+        val archivedById = _archivedStudents.value.associateBy { it.studentId }
+        val missing = ids.filterNot { archivedById.containsKey(it) }
+        if (missing.isNotEmpty()) {
+            return Result.failure(NoSuchElementException("Some students were not found in archive"))
+        }
+        val now = java.time.OffsetDateTime.now().toString()
+        val restored = ids.mapNotNull { archivedById[it] }
+            .map { it.copy(deletedAt = null, updatedAtRaw = now) }
+        val restoredIds = restored.map { it.studentId }.toSet()
+        _archivedStudents.update { current -> current.filterNot { it.studentId in restoredIds } }
+        _students.update { current -> restored + current.filterNot { it.studentId in restoredIds } }
+        syncGradeCounts()
+        return Result.success(restored.size)
+    }
+
     override fun searchStudents(query: String, gradeId: String?): Flow<List<Student>> {
         return _students.map { list ->
             val filteredByGrade = if (gradeId.isNullOrBlank() || gradeId == "all") {
