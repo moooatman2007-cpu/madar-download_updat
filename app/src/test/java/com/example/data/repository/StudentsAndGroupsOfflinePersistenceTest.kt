@@ -566,6 +566,36 @@ class StudentsAndGroupsOfflinePersistenceTest {
     }
 
     @Test
+    fun test24_restoreStudentsBulkRestoresBatchAndQueuesOneOperationPerStudent() = runBlocking {
+        val students = listOf(
+            Student(studentId = "restore-batch-1", teacherId = "teacher-A", gradeId = "g1", fullName = "أحمد"),
+            Student(studentId = "restore-batch-2", teacherId = "teacher-A", gradeId = "g1", fullName = "مريم")
+        )
+        db.studentDao().upsertStudents(students.map { it.toEntity() })
+        val repo = buildStudentRepo(FakeStudentRemote(shouldFail = true))
+
+        val archived = repo.archiveStudentsBulk(students.map { it.studentId })
+        assertTrue(archived.isSuccess)
+        assertEquals(2, archived.getOrThrow())
+
+        val restored = repo.restoreStudentsBulk(students.map { it.studentId })
+
+        assertTrue(restored.isSuccess)
+        assertEquals(2, restored.getOrThrow())
+        assertEquals(2, db.studentDao().getAllStudentsSync("teacher-A").size)
+        assertTrue(db.studentDao().getArchivedStudentsSync("teacher-A").isEmpty())
+
+        val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
+            .filter { it.entityType == "STUDENT" }
+        assertEquals(4, pending.size)
+        students.forEach { student ->
+            val studentOperations = pending.filter { it.entityId == student.studentId }.sortedBy { it.createdAt }
+            assertEquals(listOf("DELETE", "RESTORE"), studentOperations.map { it.operationType })
+            assertTrue(studentOperations[1].createdAt > studentOperations[0].createdAt)
+        }
+    }
+
+    @Test
     fun test20_newerLocalEditCannotBeOverwrittenByOlderRemoteResponse() = runBlocking {
         val remote = FakeStudentRemote(shouldFail = true)
         val repo = buildStudentRepo(remote)
