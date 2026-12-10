@@ -22,6 +22,9 @@ interface OutboxDao {
     @Query("SELECT * FROM outbox_operations WHERE id = :id LIMIT 1")
     suspend fun getOperationById(id: String): OutboxEntity?
 
+    @Query("DELETE FROM outbox_operations WHERE id = :id AND teacherId = :teacherId AND createdAt = :createdAt AND status != 'SYNCED'")
+    suspend fun deleteUnfinishedOperation(id: String, teacherId: String, createdAt: Long): Int
+
     @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status = 'PENDING' ORDER BY createdAt ASC")
     suspend fun getPendingOperationsForTeacher(teacherId: String): List<OutboxEntity>
 

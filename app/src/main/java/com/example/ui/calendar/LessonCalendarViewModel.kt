@@ -2,14 +2,20 @@ package com.example.ui.calendar
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.model.Attendance
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
 import com.example.core.model.LessonCalendarEngine
 import com.example.core.model.LessonSession
+import com.example.core.model.RecurringScheduleIssue
+import com.example.core.model.RecurringScheduleIssueType
+import com.example.core.model.Student
 import com.example.data.SupabaseClientProvider
+import com.example.data.repository.AttendanceRepository
 import com.example.data.repository.GroupRepository
 import com.example.data.repository.LessonSessionRepository
 import com.example.data.repository.RepositoryProvider
+import com.example.data.repository.StudentRepository
 import com.example.data.repository.TeacherRepository
 import com.example.notifications.LessonReminderScheduler
 import io.github.jan.supabase.auth.auth
@@ -31,7 +37,9 @@ data class LessonCalendarItem(
     val session: LessonSession,
     val groupName: String,
     val hasConflict: Boolean,
-    val needsData: Boolean
+    val needsData: Boolean,
+    val missingAttendanceCount: Int = 0,
+    val needsStatusConfirmation: Boolean = false
 )
 
 data class LessonCalendarUiState(
@@ -43,6 +51,8 @@ data class LessonCalendarUiState(
     val cancelledCount: Int = 0,
     val missingDataCount: Int = 0,
     val conflictCount: Int = 0,
+    val needsStatusConfirmationCount: Int = 0,
+    val scheduleIssues: List<RecurringScheduleIssue> = emptyList(),
     val errorMessage: String? = null,
     val actionMessage: String? = null
 )
@@ -50,7 +60,9 @@ data class LessonCalendarUiState(
 class LessonCalendarViewModel(
     private val groupRepository: GroupRepository = RepositoryProvider.groupRepository,
     private val lessonRepository: LessonSessionRepository = LessonSessionRepository(),
-    private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository
+    private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository,
+    private val attendanceRepository: AttendanceRepository = RepositoryProvider.attendanceRepository,
+    private val studentRepository: StudentRepository = RepositoryProvider.studentRepository
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(LessonCalendarUiState())
     val uiState: StateFlow<LessonCalendarUiState> = _uiState.asStateFlow()
@@ -58,6 +70,8 @@ class LessonCalendarViewModel(
     private val groups = MutableStateFlow<List<Group>>(emptyList())
     private val days = MutableStateFlow<List<GroupDay>>(emptyList())
     private val savedSessions = MutableStateFlow<List<LessonSession>>(emptyList())
+    private val attendanceRecords = MutableStateFlow<List<Attendance>>(emptyList())
+    private val students = MutableStateFlow<List<Student>>(emptyList())
     private val selectedDate = MutableStateFlow(LocalDate.now(ZoneId.of("Africa/Cairo")))
     private val mode = MutableStateFlow(LessonCalendarMode.DAY)
     private var teacherId: String? = null
@@ -84,9 +98,19 @@ class LessonCalendarViewModel(
                 launch { groupRepository.observeGroups(id).collect { groups.value = it } }
                 launch { groupRepository.observeAllGroupDays(id).collect { days.value = it } }
                 launch { lessonRepository.observeSessions(id).collect { savedSessions.value = it } }
+                launch { attendanceRepository.getAllAttendanceForTeacher().collect { attendanceRecords.value = it } }
+                launch { studentRepository.getStudents().collect { students.value = it } }
+                launch { runCatching { attendanceRepository.refreshAllAttendanceForTeacher() } }
+                launch { runCatching { studentRepository.refreshStudents() } }
+                val calendarData = combine(groups, days, savedSessions) { g, d, saved ->
+                    Triple(g, d, saved)
+                }
+                val attendanceData = combine(attendanceRecords, students) { attendance, roster ->
+                    attendance to roster
+                }
                 launch {
-                    combine(groups, days, savedSessions, selectedDate, mode) { g, d, saved, date, view ->
-                        buildState(id, g, d, saved, date, view)
+                    combine(calendarData, attendanceData, selectedDate, mode) { calendar, activity, date, view ->
+                        buildState(id, calendar.first, calendar.second, calendar.third, activity.first, activity.second, date, view)
                     }.collect { _uiState.value = it }
                 }
                 LessonReminderScheduler.scheduleForTeacher(id)
@@ -102,6 +126,8 @@ class LessonCalendarViewModel(
         groups: List<Group>,
         days: List<GroupDay>,
         saved: List<LessonSession>,
+        attendance: List<Attendance>,
+        students: List<Student>,
         date: LocalDate,
         view: LessonCalendarMode
     ): LessonCalendarUiState {
@@ -112,17 +138,29 @@ class LessonCalendarViewModel(
             .filter { it.sessionDate >= from.toString() && it.sessionDate <= to.toString() }
             .sortedWith(compareBy<LessonSession> { it.sessionDate }.thenBy { it.startTime })
         val conflicts = LessonCalendarEngine.conflictingSessionIds(sessions)
+        val recurringIssues = LessonCalendarEngine.recurringScheduleIssues(groups, days, teacherId)
+        val studentsByGroup = students.asSequence()
+            .filter { it.teacherId == teacherId && it.deletedAt == null && !it.groupId.isNullOrBlank() }
+            .groupBy { it.groupId.orEmpty() }
+            .mapValues { (_, roster) -> roster.mapTo(mutableSetOf()) { it.studentId } }
         val now = LocalDateTime.now(ZoneId.of("Africa/Cairo"))
         val items = sessions.map { session ->
             val groupName = groups.firstOrNull { it.id == session.groupId }?.name ?: "مجموعة محذوفة"
             val end = runCatching {
                 LocalDate.parse(session.sessionDate).atTime(LessonCalendarEngine.normalizeTime(session.endTime)!!)
             }.getOrNull()
+            val missingAttendance = LessonCalendarEngine.missingAttendanceCount(
+                session = session,
+                expectedStudentIds = studentsByGroup[session.groupId].orEmpty(),
+                attendanceRecords = attendance
+            )
             LessonCalendarItem(
                 session = session,
                 groupName = groupName,
                 hasConflict = session.id in conflicts,
-                needsData = session.status == LessonSession.STATUS_SCHEDULED && end?.isBefore(now) == true
+                needsData = missingAttendance > 0,
+                missingAttendanceCount = missingAttendance,
+                needsStatusConfirmation = session.status == LessonSession.STATUS_SCHEDULED && end?.isBefore(now) == true
             )
         }
         return LessonCalendarUiState(
@@ -133,7 +171,9 @@ class LessonCalendarViewModel(
             completedCount = sessions.count { it.status == LessonSession.STATUS_COMPLETED },
             cancelledCount = sessions.count { it.status == LessonSession.STATUS_CANCELLED },
             missingDataCount = items.count { it.needsData },
-            conflictCount = conflicts.size
+            conflictCount = recurringIssues.count { it.type == RecurringScheduleIssueType.TIME_OVERLAP }.coerceAtLeast(conflicts.size),
+            needsStatusConfirmationCount = items.count { it.needsStatusConfirmation },
+            scheduleIssues = recurringIssues
         )
     }
 

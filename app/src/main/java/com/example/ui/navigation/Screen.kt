@@ -33,8 +33,13 @@ sealed class Screen(val route: String) {
     data object StudentDetail : Screen("student_detail/{studentId}") {
         fun createRoute(studentId: String): String = "student_detail/$studentId"
     }
-    data object FastAttendance : Screen("fast_attendance?gradeId={gradeId}&groupId={groupId}&groupName={groupName}") {
-        fun createRoute(gradeId: String? = null, groupId: String? = null, groupName: String? = null): String {
+    data object FastAttendance : Screen("fast_attendance?gradeId={gradeId}&groupId={groupId}&groupName={groupName}&sessionDate={sessionDate}") {
+        fun createRoute(
+            gradeId: String? = null,
+            groupId: String? = null,
+            groupName: String? = null,
+            sessionDate: String? = null
+        ): String {
             val params = mutableListOf<String>()
             if (gradeId != null) params.add("gradeId=$gradeId")
             if (groupId != null) params.add("groupId=$groupId")
@@ -42,6 +47,7 @@ sealed class Screen(val route: String) {
                 val encodedName = java.net.URLEncoder.encode(groupName, "UTF-8")
                 params.add("groupName=$encodedName")
             }
+            if (sessionDate != null) params.add("sessionDate=$sessionDate")
             return if (params.isEmpty()) "fast_attendance" else "fast_attendance?" + params.joinToString("&")
         }
     }

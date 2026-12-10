@@ -56,7 +56,10 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.model.GroupDayMapper
 import com.example.core.model.LessonSession
+import com.example.core.model.RecurringScheduleIssue
+import com.example.core.model.RecurringScheduleIssueType
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -66,7 +69,7 @@ import java.util.Locale
 @Composable
 fun LessonCalendarScreen(
     onNavigateBack: () -> Unit,
-    onRecordAttendance: (String) -> Unit,
+    onRecordAttendance: (String, String) -> Unit,
     viewModel: LessonCalendarViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -144,6 +147,7 @@ fun LessonCalendarScreen(
                 }
             }
             SummaryStrip(state)
+            RecurringScheduleIssuesPanel(state.scheduleIssues)
             state.errorMessage?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(6.dp))
@@ -184,7 +188,7 @@ fun LessonCalendarScreen(
                                 makeupStart = item.session.startTime.take(5)
                                 makeupEnd = item.session.endTime.take(5)
                             },
-                            onRecordAttendance = { onRecordAttendance(item.session.groupId) }
+                            onRecordAttendance = { onRecordAttendance(item.session.groupId, item.session.sessionDate) }
                         )
                     }
                     item { Spacer(Modifier.height(16.dp)) }
@@ -271,20 +275,57 @@ private fun PeriodHeader(date: LocalDate, mode: LessonCalendarMode, onPrevious: 
 
 @Composable
 private fun SummaryStrip(state: LessonCalendarUiState) {
-    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
-        SummaryCell("الحصص", state.items.size.toString(), Modifier.weight(1f))
-        SummaryCell("تمت", state.completedCount.toString(), Modifier.weight(1f))
-        SummaryCell("ملغاة", state.cancelledCount.toString(), Modifier.weight(1f))
-        SummaryCell("بدون بيانات", state.missingDataCount.toString(), Modifier.weight(1f))
-        SummaryCell("تعارض", state.conflictCount.toString(), Modifier.weight(1f))
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            SummaryCell("الحصص", state.items.size.toString(), Modifier.weight(1f))
+            SummaryCell("تمت", state.completedCount.toString(), Modifier.weight(1f))
+            SummaryCell("ملغاة", state.cancelledCount.toString(), Modifier.weight(1f))
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.fillMaxWidth()) {
+            SummaryCell("ناقص حضور", state.missingDataCount.toString(), Modifier.weight(1f))
+            SummaryCell("تأكيد الحالة", state.needsStatusConfirmationCount.toString(), Modifier.weight(1f))
+            SummaryCell("تعارض", state.conflictCount.toString(), Modifier.weight(1f))
+        }
     }
     if (state.missingDataCount > 0) {
         Text(
-            "هناك ${state.missingDataCount} حصة انتهى موعدها ولم تُسجّل كمنفذة أو ملغاة أو مؤجلة.",
+            "هناك ${state.missingDataCount} حصة تم تنفيذها ولم يكتمل تسجيل حضور جميع طلاب مجموعتها.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.padding(top = 6.dp)
         )
+    }
+    if (state.needsStatusConfirmationCount > 0) {
+        Text(
+            "هناك ${state.needsStatusConfirmationCount} حصة انتهى موعدها وتحتاج إلى تأكيد حالتها.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.tertiary,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun RecurringScheduleIssuesPanel(issues: List<RecurringScheduleIssue>) {
+    if (issues.isEmpty()) return
+    Card(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("مراجعة مواعيد المجموعات", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onErrorContainer)
+            issues.forEach { issue ->
+                val message = when (issue.type) {
+                    RecurringScheduleIssueType.MISSING_WEEKDAY ->
+                        "المجموعة ${issue.groupName} ليس لها يوم أسبوعي محدد."
+                    RecurringScheduleIssueType.TIME_OVERLAP -> {
+                        val day = GroupDayMapper.toArabicDisplayOrNull(issue.dayOfWeek) ?: issue.dayOfWeek.orEmpty()
+                        "تعارض يوم $day: ${issue.groupName} ${issue.startTime.take(5)}-${issue.endTime.take(5)} مع ${issue.otherGroupName.orEmpty()} ${issue.otherStartTime.orEmpty().take(5)}-${issue.otherEndTime.orEmpty().take(5)}."
+                    }
+                }
+                Text(message, color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodySmall)
+            }
+        }
     }
 }
 
@@ -383,7 +424,18 @@ private fun LessonSessionCard(
                 Text("تعارض في موعد الحصة مع مجموعة أخرى", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
             }
             if (item.needsData) {
-                Text("لم تُسجّل بيانات هذه الحصة بعد", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    "ناقص حضور ${item.missingAttendanceCount} طالبًا في هذه الحصة.",
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            if (item.needsStatusConfirmation) {
+                Text(
+                    "انتهى موعد الحصة؛ أكّد هل تمت أم أُلغيت أو أُجلت.",
+                    color = MaterialTheme.colorScheme.tertiary,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
             if (session.status == LessonSession.STATUS_SCHEDULED) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
@@ -403,6 +455,11 @@ private fun LessonSessionCard(
                     },
                     style = MaterialTheme.typography.bodySmall
                 )
+                if (session.status == LessonSession.STATUS_COMPLETED && item.needsData) {
+                    Button(onClick = onRecordAttendance, modifier = Modifier.fillMaxWidth()) {
+                        Text("استكمال حضور هذه الحصة")
+                    }
+                }
             }
         }
     }

@@ -1,6 +1,8 @@
 package com.example.data.repository
 
 import androidx.room.withTransaction
+import com.example.core.model.GroupDay
+import com.example.core.model.GroupDayMapper
 import com.example.core.model.LessonCalendarEngine
 import com.example.core.model.LessonSession
 import com.example.data.SupabaseClientProvider
@@ -15,6 +17,7 @@ import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -92,6 +95,8 @@ class LessonSessionRepository(
                         updatedAt = now
                     )
                 }
+                validateScheduleLocally(db, authorizedTeacherId, normalized)
+
                 val baseTimestamp = System.currentTimeMillis()
                 db.withTransaction {
                     db.lessonSessionDao().upsertAll(normalized.map { it.toEntity() })
@@ -116,7 +121,7 @@ class LessonSessionRepository(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                Result.failure(e)
+                Result.failure(if (e.isScheduleConflict()) e.toArabicScheduleConflictException() else e)
             }
         }
 
@@ -145,6 +150,56 @@ class LessonSessionRepository(
                 Result.failure(e)
             }
         }
+
+    private suspend fun validateScheduleLocally(
+        db: AppDatabase,
+        teacherId: String,
+        incoming: List<LessonSession>
+    ) {
+        val activeGroups = db.groupDao().observeGroupsByTeacher(teacherId).first()
+            .map { it.toDomain() }
+            .filter { it.teacherId == teacherId && it.active }
+        val groupDays = db.groupDayDao().getGroupDaysByTeacher(teacherId)
+            .filter { it.teacherId == teacherId }
+            .map { GroupDay(it.teacherId, it.groupId, it.dayOfWeek) }
+        val daysByGroup = groupDays.groupBy { it.groupId }
+        val incomingIds = incoming.mapTo(mutableSetOf()) { it.id }
+        val fromDate = incoming.minOf { it.sessionDate }
+        val toDate = incoming.maxOf { it.sessionDate }
+        val existing = db.lessonSessionDao().getForDateRange(teacherId, fromDate, toDate)
+            .map { it.toDomain() }
+            .filterNot { it.id in incomingIds }
+
+        incoming.filter { it.status == LessonSession.STATUS_SCHEDULED }.forEach { session ->
+            val day = LocalDate.parse(session.sessionDate).dayOfWeek.name
+            val start = LessonCalendarEngine.normalizeTime(session.startTime)
+                ?: throw IllegalArgumentException("وقت بداية الحصة غير صحيح.")
+            val end = LessonCalendarEngine.normalizeTime(session.endTime)
+                ?: throw IllegalArgumentException("وقت نهاية الحصة غير صحيح.")
+
+            val recurringConflict = activeGroups.firstOrNull { group ->
+                (session.sessionType == LessonSession.TYPE_MAKEUP || group.id != session.groupId) &&
+                    daysByGroup[group.id].orEmpty().any { GroupDayMapper.toCanonicalEnglishOrNull(it.dayOfWeek) == day } &&
+                    (LessonCalendarEngine.normalizeTime(group.startTime)?.let { groupStart ->
+                        LessonCalendarEngine.normalizeTime(group.endTime)?.let { groupEnd ->
+                            start < groupEnd && groupStart < end
+                        }
+                    } == true)
+            }
+            if (recurringConflict != null) {
+                throw IllegalArgumentException(
+                    "موعد الحصة يتعارض مع مجموعة ${recurringConflict.name} يوم ${com.example.core.model.GroupDayMapper.toArabicDisplayOrNull(day) ?: day}."
+                )
+            }
+
+            val sameDay = existing.filter { it.sessionDate == session.sessionDate } +
+                incoming.filter { it.sessionDate == session.sessionDate }
+            val conflicts = LessonCalendarEngine.conflictingSessionIds(sameDay)
+            if (session.id in conflicts) {
+                throw IllegalArgumentException("يوجد تعارض مع حصة أخرى في نفس التاريخ والوقت.")
+            }
+        }
+    }
 
     private fun resolveTeacher(requestedTeacherId: String): String? {
         if (requestedTeacherId.isBlank()) return null
