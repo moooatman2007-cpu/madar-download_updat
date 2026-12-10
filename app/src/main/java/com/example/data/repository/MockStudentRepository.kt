@@ -114,6 +114,7 @@ class MockStudentRepository(
     )
 
     private val _students = MutableStateFlow(initialStudents)
+    private val _archivedStudents = MutableStateFlow<List<Student>>(emptyList())
 
     init {
         syncGradeCounts()
@@ -125,6 +126,8 @@ class MockStudentRepository(
     }
 
     override fun getStudents(): Flow<List<Student>> = _students.asStateFlow()
+
+    override fun getArchivedStudents(): Flow<List<Student>> = _archivedStudents.asStateFlow()
 
     override fun getStudentsByGrade(gradeId: String): Flow<List<Student>> {
         return _students.map { list ->
@@ -197,11 +200,40 @@ class MockStudentRepository(
     }
 
     override suspend fun deleteStudent(studentId: String): Result<SyncResult<Unit>> {
-        _students.update { current ->
-            current.filterNot { it.studentId == studentId }
-        }
+        val removed = _students.value.firstOrNull { it.studentId == studentId }
+            ?: return Result.failure(NoSuchElementException("Student not found"))
+        val archived = removed.copy(deletedAt = java.time.OffsetDateTime.now().toString())
+        _students.update { current -> current.filterNot { it.studentId == studentId } }
+        _archivedStudents.update { current -> listOf(archived) + current.filterNot { it.studentId == studentId } }
         syncGradeCounts()
         return Result.success(SyncResult(Unit, BatchSyncStatus.SAVED_TO_CLOUD))
+    }
+
+    override suspend fun restoreStudent(studentId: String): Result<SyncResult<Student>> {
+        val archived = _archivedStudents.value.firstOrNull { it.studentId == studentId }
+            ?: return Result.failure(NoSuchElementException("Student not found in archive"))
+        val restored = archived.copy(deletedAt = null, updatedAtRaw = java.time.OffsetDateTime.now().toString())
+        _archivedStudents.update { current -> current.filterNot { it.studentId == studentId } }
+        _students.update { current -> listOf(restored) + current.filterNot { it.studentId == studentId } }
+        syncGradeCounts()
+        return Result.success(SyncResult(restored, BatchSyncStatus.SAVED_TO_CLOUD))
+    }
+
+    override suspend fun restoreStudentsBulk(studentIds: List<String>): Result<Int> {
+        val ids = studentIds.distinct()
+        val archivedById = _archivedStudents.value.associateBy { it.studentId }
+        val missing = ids.filterNot { archivedById.containsKey(it) }
+        if (missing.isNotEmpty()) {
+            return Result.failure(NoSuchElementException("Some students were not found in archive"))
+        }
+        val now = java.time.OffsetDateTime.now().toString()
+        val restored = ids.mapNotNull { archivedById[it] }
+            .map { it.copy(deletedAt = null, updatedAtRaw = now) }
+        val restoredIds = restored.map { it.studentId }.toSet()
+        _archivedStudents.update { current -> current.filterNot { it.studentId in restoredIds } }
+        _students.update { current -> restored + current.filterNot { it.studentId in restoredIds } }
+        syncGradeCounts()
+        return Result.success(restored.size)
     }
 
     override fun searchStudents(query: String, gradeId: String?): Flow<List<Student>> {

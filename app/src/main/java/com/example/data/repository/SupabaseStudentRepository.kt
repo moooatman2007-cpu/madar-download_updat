@@ -5,6 +5,7 @@ import androidx.room.withTransaction
 import com.example.core.model.BatchSyncStatus
 import com.example.core.model.InsertStudentRequest
 import com.example.core.model.SoftDeleteStudentRequest
+import com.example.core.model.RestoreStudentRequest
 import com.example.core.model.Student
 import com.example.core.model.SupabaseStudentInsertDto
 import com.example.core.model.SyncResult
@@ -46,6 +47,9 @@ interface StudentRemoteDataSource {
     suspend fun insertStudent(dto: SupabaseStudentInsertDto): Student
     suspend fun updateStudent(teacherId: String, studentId: String, request: UpdateStudentOnlineDto): Student
     suspend fun softDeleteStudent(teacherId: String, studentId: String, deletedAtIso: String)
+    suspend fun restoreStudent(teacherId: String, studentId: String) {
+        throw UnsupportedOperationException("Restore is not supported by this remote data source.")
+    }
 }
 
 class SupabaseStudentRemoteDataSource(
@@ -56,7 +60,6 @@ class SupabaseStudentRemoteDataSource(
             .select {
                 filter {
                     eq("teacher_id", teacherId)
-                    exact("deleted_at", null)
                 }
                 order("created_at", order = Order.DESCENDING)
             }
@@ -115,6 +118,16 @@ class SupabaseStudentRemoteDataSource(
     override suspend fun softDeleteStudent(teacherId: String, studentId: String, deletedAtIso: String) {
         client.postgrest["students"]
             .update(SoftDeleteStudentRequest(deletedAt = deletedAtIso)) {
+                filter {
+                    eq("id", studentId)
+                    eq("teacher_id", teacherId)
+                }
+            }
+    }
+
+    override suspend fun restoreStudent(teacherId: String, studentId: String) {
+        client.postgrest["students"]
+            .update(RestoreStudentRequest()) {
                 filter {
                     eq("id", studentId)
                     eq("teacher_id", teacherId)
@@ -206,8 +219,8 @@ class SupabaseStudentRepository(
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب بيانات الطلاب."))
             }
 
-            val activeStudents = fetched.filter {
-                it.deletedAt == null && (it.teacherId.isNullOrBlank() || it.teacherId == teacherId)
+            val teacherStudents = fetched.filter {
+                it.teacherId.isNullOrBlank() || it.teacherId == teacherId
             }
             val pendingIds = outboxDaoProvider()
                 ?.getUnsyncedOperationsForTeacher(teacherId)
@@ -216,14 +229,16 @@ class SupabaseStudentRepository(
                 ?.toSet()
                 ?: emptySet()
 
-            val safeRemoteList = activeStudents.filterNot { it.studentId in pendingIds }
-            if (safeRemoteList.isNotEmpty()) {
-                studentDaoProvider()?.upsertStudents(safeRemoteList.map { it.toEntity() })
+            // Cache both active and archived remote rows locally. Pending local operations always win.
+            val safeRemoteAll = teacherStudents.filterNot { it.studentId in pendingIds }
+            if (safeRemoteAll.isNotEmpty()) {
+                studentDaoProvider()?.upsertStudents(safeRemoteAll.map { it.toEntity() })
             }
+            val safeRemoteList = safeRemoteAll.filter { it.deletedAt == null }
 
             val (currentOwner, currentList) = _sessionStudents.value
             val pendingLocal = if (currentOwner == teacherId) {
-                currentList.filter { it.studentId in pendingIds }
+                currentList.filter { it.studentId in pendingIds && it.deletedAt == null }
             } else {
                 emptyList()
             }
@@ -271,6 +286,26 @@ class SupabaseStudentRepository(
                 }
                 .collect { send(it) }
         }
+    }.flowOn(ioDispatcher)
+
+    override fun getArchivedStudents(): Flow<List<Student>> = channelFlow {
+        val teacherId = resolveActiveTeacherId()
+        if (teacherId == null) {
+            send(emptyList())
+            return@channelFlow
+        }
+        val dao = studentDaoProvider()
+        if (dao == null) {
+            send(emptyList())
+            return@channelFlow
+        }
+        dao.getArchivedStudents(teacherId)
+            .map { entities ->
+                val activeTeacher = resolveActiveTeacherId()
+                if (activeTeacher == null || activeTeacher != teacherId) emptyList()
+                else entities.map { it.toDomain() }
+            }
+            .collect { send(it) }
     }.flowOn(ioDispatcher)
 
     override fun getStudentsByGrade(gradeId: String): Flow<List<Student>> {
@@ -550,55 +585,358 @@ class SupabaseStudentRepository(
     override suspend fun deleteStudent(studentId: String): Result<SyncResult<Unit>> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        val archived = archiveStudentsBulk(listOf(studentId)).getOrElse {
+            return@withContext Result.failure(it)
+        }
+        if (archived != 1) {
+            return@withContext Result.failure(NoSuchElementException("لم يتم العثور على الطالب المطلوب أرشفته."))
+        }
 
-        val studentDao = studentDaoProvider()
-            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية لحذف الطالب."))
         val outboxDao = outboxDaoProvider()
-            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+        val operation = outboxDao?.getUnsyncedOperationsForTeacher(teacherId)
+            ?.filter {
+                it.entityType.equals("STUDENT", ignoreCase = true) &&
+                    it.entityId == studentId &&
+                    it.operationType.equals("DELETE", ignoreCase = true)
+            }
+            ?.maxByOrNull { it.createdAt }
 
-        val nowIso = OffsetDateTime.now().toString()
-        val nowMillis = System.currentTimeMillis()
-        val outboxId = "STUDENT_DELETE_${teacherId}_${studentId}"
-        val outboxOp = OutboxEntity(
-            id = outboxId,
-            operationType = "DELETE",
-            entityType = "STUDENT",
-            entityId = studentId,
-            payload = Json.encodeToString(SoftDeleteStudentRequest(deletedAt = nowIso)),
-            createdAt = nowMillis,
-            status = "PENDING",
-            teacherId = teacherId
-        )
-
-        transactionRunner {
-            studentDao.deleteStudentById(teacherId, studentId)
-            outboxDao.insertOperation(outboxOp)
+        // Keep the existing immediate path when the queued operation is still pending.
+        // If WorkManager already claimed or completed it, let that worker own delivery.
+        if (operation == null || operation.status == "SYNCED") {
+            return@withContext Result.success(SyncResult(Unit, BatchSyncStatus.SAVED_TO_CLOUD))
         }
-        val (currentOwner, currentList) = _sessionStudents.value
-        if (currentOwner == teacherId) {
-            _sessionStudents.value = teacherId to currentList.filterNot { it.studentId == studentId }
+        if (operation.status != "PENDING") {
+            return@withContext Result.success(SyncResult(Unit, BatchSyncStatus.QUEUED_OFFLINE))
         }
-        outboxScheduler()
 
         try {
-            remoteDataSource.softDeleteStudent(teacherId, studentId, nowIso)
-
-            if (!sessionActiveChecker(teacherId) || teacherIdProvider() != teacherId) {
-                clearCache()
-                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حذف الطالب."))
+            val student = studentDaoProvider()?.getArchivedStudentsSync(teacherId)
+                ?.firstOrNull { it.studentId == studentId }
+            val deletedAt = student?.deletedAt ?: OffsetDateTime.now().toString()
+            remoteDataSource.softDeleteStudent(teacherId, studentId, deletedAt)
+            val latest = outboxDao.getOperationById(operation.id)
+            if (latest != null && latest.status == "PENDING") {
+                outboxDao.updateOperation(latest.copy(status = "SYNCED", lastError = null))
             }
-
-            val latestOutbox = outboxDao.getOperationById(outboxId)
-            if (latestOutbox != null && latestOutbox.createdAt == nowMillis) {
-                outboxDao.updateOperation(latestOutbox.copy(status = "SYNCED", lastError = null))
-            }
-
             Result.success(SyncResult(Unit, BatchSyncStatus.SAVED_TO_CLOUD))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("SupabaseStudentRepo", "deleteStudent remote failed, Outbox remains PENDING: ${e.message}")
+            Log.w("SupabaseStudentRepo", "deleteStudent remote failed, Outbox remains pending: ${e.message}")
             Result.success(SyncResult(Unit, BatchSyncStatus.QUEUED_OFFLINE))
+        }
+    }
+
+    override suspend fun addStudentsBulk(students: List<Student>): Result<Int> = withContext(ioDispatcher) {
+        if (students.isEmpty()) return@withContext Result.success(0)
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        if (students.any { it.fullName.isBlank() || it.gradeId.isBlank() }) {
+            return@withContext Result.failure(IllegalArgumentException("اسم الطالب والصف الدراسي مطلوبان لكل صف في ملف الاستيراد."))
+        }
+
+        val studentDao = studentDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val now = OffsetDateTime.now().toString()
+        val nowMillis = System.currentTimeMillis()
+        val prepared = students.map { draft ->
+            draft.copy(
+                studentId = UUID.randomUUID().toString(),
+                studentCode = "",
+                teacherId = teacherId,
+                fullName = draft.fullName.trim(),
+                gradeId = draft.gradeId.trim(),
+                parentPhone = draft.parentPhone.trim(),
+                alternativePhone = draft.alternativePhone?.trim()?.ifBlank { null },
+                createdAtRaw = now,
+                updatedAtRaw = now,
+                deletedAt = null
+            )
+        }
+        val operations = prepared.mapIndexed { index, student ->
+            val request = InsertStudentRequest(
+                id = student.studentId,
+                teacherId = teacherId,
+                gradeId = student.gradeId,
+                fullName = student.fullName,
+                parentPhone = student.parentPhone,
+                hasWhatsApp = student.hasWhatsApp,
+                alternativePhone = student.alternativePhone,
+                groupId = student.groupId
+            )
+            OutboxEntity(
+                id = "STUDENT_INSERT_${teacherId}_${student.studentId}",
+                operationType = "INSERT",
+                entityType = "STUDENT",
+                entityId = student.studentId,
+                payload = Json.encodeToString(request),
+                createdAt = nowMillis + index,
+                status = "PENDING",
+                teacherId = teacherId
+            )
+        }
+
+        try {
+            transactionRunner {
+                studentDao.upsertStudents(prepared.map { it.toEntity() })
+                outboxDao.insertOperations(operations)
+            }
+            val (owner, current) = _sessionStudents.value
+            val base = if (owner == teacherId) current else emptyList()
+            _sessionStudents.value = teacherId to (prepared + base.filterNot { old -> prepared.any { it.studentId == old.studentId } })
+            outboxScheduler()
+            Result.success(prepared.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseStudentRepo", "Bulk student import failed: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateStudentsBulk(students: List<Student>): Result<Int> = withContext(ioDispatcher) {
+        if (students.isEmpty()) return@withContext Result.success(0)
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        if (students.any { !it.teacherId.isNullOrBlank() && it.teacherId != teacherId }) {
+            return@withContext Result.failure(SecurityException("تتضمن العملية طالبًا لا يتبع حسابك."))
+        }
+
+        val studentDao = studentDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+        val currentById = studentDao.getAllStudentsSync(teacherId).associateBy { it.studentId }
+        val missing = students.filter { it.studentId !in currentById }
+        if (missing.isNotEmpty()) {
+            return@withContext Result.failure(NoSuchElementException("بعض الطلاب لم يعودوا ضمن القائمة النشطة. حدّث القائمة وحاول مرة أخرى."))
+        }
+
+        val now = OffsetDateTime.now().toString()
+        val nowMillis = System.currentTimeMillis()
+        val prepared = students.distinctBy { it.studentId }.map { draft ->
+            val current = currentById.getValue(draft.studentId)
+            draft.copy(
+                teacherId = teacherId,
+                studentCode = current.studentCode,
+                createdAtRaw = current.createdAtRaw,
+                updatedAtRaw = now
+            )
+        }
+        val operations = prepared.mapIndexed { index, student ->
+            val request = UpdateStudentRequest(
+                gradeId = student.gradeId,
+                fullName = student.fullName.trim(),
+                parentPhone = student.parentPhone.trim(),
+                hasWhatsApp = student.hasWhatsApp,
+                alternativePhone = student.alternativePhone?.trim()?.ifBlank { null },
+                groupId = student.groupId
+            )
+            OutboxEntity(
+                id = "STUDENT_UPDATE_${teacherId}_${student.studentId}",
+                operationType = "UPDATE",
+                entityType = "STUDENT",
+                entityId = student.studentId,
+                payload = Json.encodeToString(request),
+                createdAt = nowMillis + index,
+                status = "PENDING",
+                teacherId = teacherId
+            )
+        }
+
+        try {
+            transactionRunner {
+                studentDao.upsertStudents(prepared.map { it.toEntity() })
+                outboxDao.insertOperations(operations)
+            }
+            val (owner, current) = _sessionStudents.value
+            if (owner == teacherId) {
+                val byId = prepared.associateBy { it.studentId }
+                _sessionStudents.value = teacherId to current.map { byId[it.studentId] ?: it }
+            }
+            outboxScheduler()
+            Result.success(prepared.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseStudentRepo", "Bulk student update failed: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun archiveStudentsBulk(studentIds: List<String>): Result<Int> = withContext(ioDispatcher) {
+        val uniqueIds = studentIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return@withContext Result.success(0)
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        val studentDao = studentDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val activeById = studentDao.getAllStudentsSync(teacherId).associateBy { it.studentId }
+        val toArchive = uniqueIds.mapNotNull { activeById[it] }.map { it.toDomain() }
+        if (toArchive.isEmpty()) return@withContext Result.success(0)
+
+        val deletedAt = OffsetDateTime.now().toString()
+        val nowMillis = System.currentTimeMillis()
+        val pendingStateOperations = outboxDao.getUnsyncedOperationsForTeacher(teacherId)
+            .filter {
+                it.entityType.equals("STUDENT", ignoreCase = true) &&
+                    it.entityId in toArchive.map { student -> student.studentId } &&
+                    (it.operationType.equals("DELETE", ignoreCase = true) ||
+                        it.operationType.equals("RESTORE", ignoreCase = true))
+            }
+            .groupBy { it.entityId }
+            .mapValues { (_, operations) -> operations.maxOf { it.createdAt } }
+        val archived = toArchive.map { it.copy(deletedAt = deletedAt, updatedAtRaw = deletedAt) }
+        val operations = archived.mapIndexed { index, student ->
+            val createdAt = maxOf(
+                nowMillis + index,
+                (pendingStateOperations[student.studentId] ?: 0L) + 1L
+            )
+            OutboxEntity(
+                id = "STUDENT_DELETE_${teacherId}_${student.studentId}_${UUID.randomUUID()}",
+                operationType = "DELETE",
+                entityType = "STUDENT",
+                entityId = student.studentId,
+                payload = Json.encodeToString(SoftDeleteStudentRequest(deletedAt)),
+                createdAt = createdAt,
+                status = "PENDING",
+                teacherId = teacherId
+            )
+        }
+
+        try {
+            transactionRunner {
+                studentDao.upsertStudents(archived.map { it.toEntity() })
+                outboxDao.insertOperations(operations)
+            }
+            val (owner, current) = _sessionStudents.value
+            if (owner == teacherId) {
+                val archivedIds = archived.map { it.studentId }.toSet()
+                _sessionStudents.value = teacherId to current.filterNot { it.studentId in archivedIds }
+            }
+            outboxScheduler()
+            Result.success(archived.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseStudentRepo", "Bulk student archive failed: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun restoreStudentsBulk(studentIds: List<String>): Result<Int> = withContext(ioDispatcher) {
+        val uniqueIds = studentIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) return@withContext Result.success(0)
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        val studentDao = studentDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+
+        val archivedById = studentDao.getArchivedStudentsSync(teacherId).associateBy { it.studentId }
+        val missingIds = uniqueIds.filterNot { archivedById.containsKey(it) }
+        if (missingIds.isNotEmpty()) {
+            return@withContext Result.failure(
+                NoSuchElementException("لم يتم العثور على بعض الطلاب في الأرشيف. حدّث القائمة وحاول مرة أخرى.")
+            )
+        }
+
+        val previousStateAt = outboxDao.getUnsyncedOperationsForTeacher(teacherId)
+            .filter {
+                it.entityType.equals("STUDENT", ignoreCase = true) &&
+                    it.entityId in uniqueIds &&
+                    (it.operationType.equals("DELETE", ignoreCase = true) ||
+                        it.operationType.equals("RESTORE", ignoreCase = true))
+            }
+            .groupBy { it.entityId }
+            .mapValues { (_, operations) -> operations.maxOf { it.createdAt } }
+
+        val now = OffsetDateTime.now().toString()
+        val nowMillis = System.currentTimeMillis()
+        val restored = uniqueIds.map { id ->
+            archivedById.getValue(id).toDomain().copy(deletedAt = null, updatedAtRaw = now)
+        }
+        val operations = restored.mapIndexed { index, student ->
+            OutboxEntity(
+                id = "STUDENT_RESTORE_${teacherId}_${student.studentId}_${UUID.randomUUID()}",
+                operationType = "RESTORE",
+                entityType = "STUDENT",
+                entityId = student.studentId,
+                payload = Json.encodeToString(RestoreStudentRequest()),
+                createdAt = maxOf(nowMillis + index, (previousStateAt[student.studentId] ?: 0L) + 1L),
+                status = "PENDING",
+                teacherId = teacherId
+            )
+        }
+
+        try {
+            transactionRunner {
+                studentDao.upsertStudents(restored.map { it.toEntity() })
+                outboxDao.insertOperations(operations)
+            }
+            restored.forEach(::updateStudentInMemory)
+            outboxScheduler()
+            Result.success(restored.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseStudentRepo", "Bulk student restore failed: ${e.message}", e)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun restoreStudent(studentId: String): Result<SyncResult<Student>> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        val studentDao = studentDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى قاعدة البيانات المحلية."))
+        val outboxDao = outboxDaoProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+        val archived = studentDao.getArchivedStudentsSync(teacherId).firstOrNull { it.studentId == studentId }
+            ?: return@withContext Result.failure(NoSuchElementException("لم يتم العثور على الطالب في الأرشيف."))
+
+        val now = OffsetDateTime.now().toString()
+        val restored = archived.toDomain().copy(deletedAt = null, updatedAtRaw = now)
+        val previousStateAt = outboxDao.getUnsyncedOperationsForTeacher(teacherId)
+            .filter {
+                it.entityType.equals("STUDENT", ignoreCase = true) &&
+                    it.entityId == studentId &&
+                    (it.operationType.equals("DELETE", ignoreCase = true) ||
+                        it.operationType.equals("RESTORE", ignoreCase = true))
+            }
+            .maxOfOrNull { it.createdAt } ?: 0L
+        val operation = OutboxEntity(
+            id = "STUDENT_RESTORE_${teacherId}_${studentId}_${UUID.randomUUID()}",
+            operationType = "RESTORE",
+            entityType = "STUDENT",
+            entityId = studentId,
+            payload = Json.encodeToString(RestoreStudentRequest()),
+            createdAt = maxOf(System.currentTimeMillis(), previousStateAt + 1L),
+            status = "PENDING",
+            teacherId = teacherId
+        )
+
+        try {
+            transactionRunner {
+                studentDao.upsertStudent(restored.toEntity())
+                outboxDao.insertOperation(operation)
+            }
+            updateStudentInMemory(restored)
+            outboxScheduler()
+            Result.success(SyncResult(restored, BatchSyncStatus.QUEUED_OFFLINE))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseStudentRepo", "Student restore failed: ${e.message}", e)
+            Result.failure(e)
         }
     }
 

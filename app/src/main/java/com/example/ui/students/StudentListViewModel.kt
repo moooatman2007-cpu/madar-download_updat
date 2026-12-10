@@ -4,11 +4,15 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.Grade
+import com.example.core.model.Group
 import com.example.core.model.OnlineLoadState
 import com.example.core.model.Student
+import com.example.data.SupabaseClientProvider
 import com.example.data.repository.GradeRepository
+import com.example.data.repository.GroupRepository
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.StudentRepository
+import com.example.data.repository.TeacherRepository
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -18,16 +22,47 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.text.Normalizer
+
+data class StudentImportPreviewRow(
+    val sourceRow: Int,
+    val fullName: String,
+    val gradeName: String,
+    val parentPhone: String,
+    val groupName: String?,
+    val student: Student?,
+    val error: String? = null,
+    val duplicateReason: String? = null
+) {
+    val canImport: Boolean
+        get() = student != null && error == null && duplicateReason == null
+}
+
+data class StudentImportPreview(
+    val fileName: String,
+    val rows: List<StudentImportPreviewRow>
+) {
+    val validCount: Int get() = rows.count { it.canImport }
+    val duplicateCount: Int get() = rows.count { it.duplicateReason != null }
+    val errorCount: Int get() = rows.count { it.error != null }
+}
 
 data class StudentListUiState(
     val searchQuery: String = "",
     val selectedGradeId: String? = null,
     val grades: List<Grade> = emptyList(),
     val gradeMap: Map<String, String> = emptyMap(),
+    val groups: List<Group> = emptyList(),
     val students: List<Student> = emptyList(),
+    val archivedStudents: List<Student> = emptyList(),
+    val isArchiveMode: Boolean = false,
+    val importPreview: StudentImportPreview? = null,
+    val isBulkProcessing: Boolean = false,
+    val bulkMessage: String? = null,
     val isLoading: Boolean = true,
     val totalCount: Int = 0,
     val loadState: OnlineLoadState<List<Student>> = OnlineLoadState.Loading,
@@ -40,6 +75,8 @@ class StudentListViewModel(
     savedStateHandle: SavedStateHandle? = null,
     private val studentRepository: StudentRepository = RepositoryProvider.studentRepository,
     private val gradeRepository: GradeRepository = RepositoryProvider.gradeRepository,
+    private val groupRepository: GroupRepository = RepositoryProvider.groupRepository,
+    private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository,
     private val defaultDispatcher: kotlinx.coroutines.CoroutineDispatcher = com.example.util.AppDispatchers.default
 ) : ViewModel() {
 
@@ -62,12 +99,11 @@ class StudentListViewModel(
 
     init {
         observeStreams()
+        observeGroups()
         refresh()
     }
 
-    fun retry() {
-        refresh()
-    }
+    fun retry() = refresh()
 
     fun refresh() {
         viewModelScope.launch {
@@ -112,6 +148,19 @@ class StudentListViewModel(
         }
     }
 
+    private fun observeGroups() {
+        viewModelScope.launch {
+            val teacher = teacherRepository.fetchCurrentTeacher()
+            val teacherId = teacher?.id?.takeIf { it.isNotBlank() }
+                ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
+                ?: return@launch
+            groupRepository.refreshGroups(teacherId)
+            groupRepository.observeGroups(teacherId).collect { groups ->
+                _uiState.update { it.copy(groups = groups) }
+            }
+        }
+    }
+
     private fun observeStreams() {
         viewModelScope.launch {
             combine(
@@ -122,14 +171,11 @@ class StudentListViewModel(
                 val countsByGrade = activeStudents.groupBy { it.gradeId }.mapValues { it.value.size }
                 val currentGradeMap = gradesList.associate { it.id to it.name }.toMutableMap()
 
-                val missingGradeIds = activeStudents.map { it.gradeId }.toSet().filterNot { currentGradeMap.containsKey(it) }
+                val missingGradeIds = activeStudents.map { it.gradeId }.toSet()
+                    .filterNot { currentGradeMap.containsKey(it) }
                 for (legacyGradeId in missingGradeIds) {
                     val legacyGrade = gradeRepository.getGradeById(legacyGradeId)
-                    if (legacyGrade != null) {
-                        currentGradeMap[legacyGradeId] = "${legacyGrade.name} — مرحلة سابقة"
-                    } else {
-                        currentGradeMap[legacyGradeId] = "مرحلة سابقة"
-                    }
+                    currentGradeMap[legacyGradeId] = legacyGrade?.let { "${it.name} — مرحلة سابقة" } ?: "مرحلة سابقة"
                 }
 
                 val sortedGrades = gradesList.map { grade ->
@@ -138,35 +184,21 @@ class StudentListViewModel(
 
                 Pair(sortedGrades, currentGradeMap)
             }.collect { (updatedGrades, fullGradeMap) ->
-                _uiState.update {
-                    it.copy(
-                        grades = updatedGrades,
-                        gradeMap = fullGradeMap
-                    )
-                }
+                _uiState.update { it.copy(grades = updatedGrades, gradeMap = fullGradeMap) }
             }
         }
 
-        viewModelScope.launch {
-            val debouncedSearchQuery = _searchQuery.debounce { query ->
-                if (query.isEmpty()) 0L else 100L
-            }
+        val debouncedSearchQuery = _searchQuery.debounce { query ->
+            if (query.isEmpty()) 0L else 100L
+        }
 
+        viewModelScope.launch {
             combine(
                 debouncedSearchQuery,
                 _selectedGradeId,
                 studentRepository.getStudents()
             ) { query, gradeId, allStudents ->
-                val q = query.trim().lowercase()
-                allStudents.filter { student ->
-                    if (student.deletedAt != null) return@filter false
-                    val matchesGrade = gradeId == null || student.gradeId == gradeId
-                    val matchesQuery = q.isEmpty() ||
-                        student.fullName.lowercase().contains(q) ||
-                        student.studentCode.lowercase().contains(q) ||
-                        student.parentPhone.contains(q)
-                    matchesGrade && matchesQuery
-                }
+                filterStudents(allStudents, query, gradeId, archived = false)
             }
                 .flowOn(defaultDispatcher)
                 .collect { studentsList ->
@@ -184,6 +216,42 @@ class StudentListViewModel(
                         )
                     }
                 }
+        }
+
+        viewModelScope.launch {
+            combine(
+                debouncedSearchQuery,
+                _selectedGradeId,
+                studentRepository.getArchivedStudents()
+            ) { query, gradeId, archived ->
+                filterStudents(archived, query, gradeId, archived = true)
+            }
+                .flowOn(defaultDispatcher)
+                .collect { archivedList ->
+                    _uiState.update { it.copy(archivedStudents = archivedList) }
+                }
+        }
+    }
+
+    private fun filterStudents(
+        source: List<Student>,
+        query: String,
+        gradeId: String?,
+        archived: Boolean
+    ): List<Student> {
+        val q = normalizeText(query)
+        return source.filter { student ->
+            if (archived != (student.deletedAt != null)) return@filter false
+            val matchesGrade = gradeId == null || student.gradeId == gradeId
+            val queryDigits = normalizeDigits(query)
+            val matchesPhone = queryDigits.isNotEmpty() &&
+                (normalizeDigits(student.parentPhone).contains(queryDigits) ||
+                    normalizeDigits(student.alternativePhone.orEmpty()).contains(queryDigits))
+            val matchesQuery = q.isEmpty() ||
+                normalizeText(student.fullName).contains(q) ||
+                normalizeText(student.studentCode).contains(q) ||
+                matchesPhone
+            matchesGrade && matchesQuery
         }
     }
 
@@ -203,4 +271,253 @@ class StudentListViewModel(
             _uiState.update { it.copy(selectedGradeId = gradeId) }
         }
     }
+
+    fun setArchiveMode(enabled: Boolean) {
+        _uiState.update { it.copy(isArchiveMode = enabled, bulkMessage = null) }
+    }
+
+    fun clearBulkMessage() {
+        _uiState.update { it.copy(bulkMessage = null) }
+    }
+
+    fun reportImportError(message: String) {
+        _uiState.update { it.copy(bulkMessage = message) }
+    }
+
+    fun dismissImportPreview() {
+        _uiState.update { it.copy(importPreview = null) }
+    }
+
+    fun previewImport(bytes: ByteArray, fileName: String = "ملف الطلاب") {
+        viewModelScope.launch(defaultDispatcher) {
+            _uiState.update { it.copy(isBulkProcessing = true, bulkMessage = null) }
+            try {
+                val rawRows = StudentImportParser.parse(bytes)
+                val grades = gradeRepository.getGrades().first()
+                val teacherId = teacherRepository.fetchCurrentTeacher()?.id
+                    ?.takeIf { it.isNotBlank() }
+                    ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
+                if (!teacherId.isNullOrBlank()) {
+                    groupRepository.refreshGroups(teacherId)
+                    val refreshedGroups = groupRepository.observeGroups(teacherId).first()
+                    _uiState.update { it.copy(groups = refreshedGroups) }
+                }
+                val groups = _uiState.value.groups.filter { it.active }
+                val activeStudents = studentRepository.getStudents().first()
+                val archivedStudents = studentRepository.getArchivedStudents().first()
+
+                val previewRows = mutableListOf<StudentImportPreviewRow>()
+                val seenKeys = mutableSetOf<String>()
+
+                rawRows.forEach { raw ->
+                    val grade = grades.firstOrNull {
+                        normalizeText(it.name) == normalizeText(raw.gradeName)
+                    }
+                    val matchingGroups = raw.groupName?.let { requested ->
+                        groups.filter { it.active && normalizeText(it.name) == normalizeText(requested) }
+                    }.orEmpty()
+                    val group = matchingGroups.firstOrNull { it.gradeId == grade?.id }
+
+                    var error: String? = null
+                    if (raw.fullName.isBlank()) {
+                        error = "اسم الطالب فارغ."
+                    } else if (raw.gradeName.isBlank()) {
+                        error = "الصف الدراسي غير محدد."
+                    } else if (grade == null) {
+                        error = "الصف «${raw.gradeName}» غير موجود في حسابك."
+                    } else if (raw.groupName != null && matchingGroups.isEmpty()) {
+                        error = "المجموعة «${raw.groupName}» غير موجودة أو غير نشطة."
+                    } else if (raw.groupName != null && group == null) {
+                        error = "المجموعة «${raw.groupName}» موجودة، لكنها لا تتبع الصف «${raw.gradeName}»."
+                    }
+
+                    val normalizedName = normalizeText(raw.fullName)
+                    val nameGradeKey = "${normalizedName}|${grade?.id.orEmpty()}"
+                    val activeDuplicate = if (grade == null || normalizedName.isBlank()) null else
+                        activeStudents.firstOrNull {
+                            normalizeText(it.fullName) == normalizedName && it.gradeId == grade.id
+                        }
+                    val archivedDuplicate = if (grade == null || normalizedName.isBlank()) null else
+                        archivedStudents.firstOrNull {
+                            normalizeText(it.fullName) == normalizedName && it.gradeId == grade.id
+                        }
+                    val duplicateWithinFile = error == null && nameGradeKey in seenKeys
+                    if (
+                        error == null &&
+                        normalizedName.isNotBlank() &&
+                        grade != null &&
+                        activeDuplicate == null &&
+                        archivedDuplicate == null
+                    ) {
+                        seenKeys.add(nameGradeKey)
+                    }
+
+                    val duplicateReason = when {
+                        error != null -> null
+                        activeDuplicate != null -> "الطالب موجود بالفعل في القائمة النشطة."
+                        archivedDuplicate != null -> "الطالب موجود في الأرشيف؛ استرجعه بدل إنشاء نسخة جديدة."
+                        duplicateWithinFile -> "هذا الاسم والصف مكرران داخل الملف."
+                        else -> null
+                    }
+
+                    val student = if (error == null && grade != null) {
+                        Student(
+                            fullName = raw.fullName.trim(),
+                            gradeId = grade.id,
+                            parentPhone = raw.parentPhone.trim(),
+                            hasWhatsApp = raw.hasWhatsApp && raw.parentPhone.isNotBlank(),
+                            alternativePhone = raw.alternativePhone,
+                            groupId = group?.id
+                        )
+                    } else null
+
+                    previewRows.add(
+                        StudentImportPreviewRow(
+                            sourceRow = raw.sourceRow,
+                            fullName = raw.fullName,
+                            gradeName = raw.gradeName,
+                            parentPhone = raw.parentPhone,
+                            groupName = raw.groupName,
+                            student = student,
+                            error = error,
+                            duplicateReason = duplicateReason
+                        )
+                    )
+                }
+
+                _uiState.update {
+                    it.copy(
+                        importPreview = StudentImportPreview(fileName, previewRows),
+                        isBulkProcessing = false
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(
+                        isBulkProcessing = false,
+                        bulkMessage = e.message ?: "تعذر قراءة الملف. تأكد أنه CSV أو Excel بصيغة XLSX."
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmImport() {
+        val preview = _uiState.value.importPreview ?: return
+        val candidates = preview.rows.filter { it.canImport }.mapNotNull { it.student }
+        if (candidates.isEmpty()) {
+            _uiState.update { it.copy(bulkMessage = "لا توجد صفوف صالحة جديدة للاستيراد.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBulkProcessing = true, bulkMessage = null) }
+            val result = studentRepository.addStudentsBulk(candidates)
+            _uiState.update { current ->
+                current.copy(
+                    isBulkProcessing = false,
+                    importPreview = null,
+                    bulkMessage = result.fold(
+                        onSuccess = { count -> "تم حفظ $count طالب محليًا. ستتم مزامنة البيانات تلقائيًا عند توفر الإنترنت." },
+                        onFailure = { error -> error.toArabicErrorMessage() }
+                    )
+                )
+            }
+            if (result.isSuccess) refresh()
+        }
+    }
+
+    fun bulkChangeGrade(studentIds: Set<String>, newGradeId: String) {
+        if (studentIds.isEmpty()) return
+        val grade = _uiState.value.grades.firstOrNull { it.id == newGradeId } ?: return
+        viewModelScope.launch {
+            runBulkAction {
+                val current = studentRepository.getStudents().first()
+                val selected = current.filter { it.studentId in studentIds }
+                val groupsById = _uiState.value.groups.associateBy { it.id }
+                val updated = selected.map { student ->
+                    val existingGroup = student.groupId?.let(groupsById::get)
+                    student.copy(
+                        gradeId = grade.id,
+                        groupId = existingGroup?.takeIf { it.gradeId == grade.id }?.id
+                    )
+                }
+                studentRepository.updateStudentsBulk(updated).map { "تم نقل $it طالب إلى ${grade.name}. وتم فك ارتباط أي مجموعة لا تتبع الصف الجديد." }
+            }
+        }
+    }
+
+    fun bulkAssignGroup(studentIds: Set<String>, groupId: String?) {
+        if (studentIds.isEmpty()) return
+        viewModelScope.launch {
+            runBulkAction {
+                val current = studentRepository.getStudents().first()
+                val selected = current.filter { it.studentId in studentIds }
+                val group = groupId?.let { id -> _uiState.value.groups.firstOrNull { it.id == id && it.active } }
+                if (groupId != null && group == null) {
+                    Result.failure(IllegalArgumentException("المجموعة المحددة غير متاحة."))
+                } else if (group != null && selected.any { it.gradeId != group.gradeId }) {
+                    Result.failure(IllegalArgumentException("لا يمكن ضم طلاب من صفوف مختلفة إلى هذه المجموعة. اختر طلاب الصف ${_uiState.value.grades.firstOrNull { it.id == group.gradeId }?.name ?: ""} فقط."))
+                } else {
+                    val updated = selected.map { it.copy(groupId = groupId) }
+                    studentRepository.updateStudentsBulk(updated).map { count ->
+                        if (group == null) "تم فك ارتباط المجموعة عن $count طالب."
+                        else "تم ضم $count طالب إلى مجموعة «${group.name}»."
+                    }
+                }
+            }
+        }
+    }
+
+    fun archiveSelectedStudents(studentIds: Set<String>) {
+        if (studentIds.isEmpty()) return
+        viewModelScope.launch {
+            runBulkAction {
+                studentRepository.archiveStudentsBulk(studentIds.toList()).map { "تمت أرشفة $it طالب. يمكنك استرجاعهم من الأرشيف في أي وقت." }
+            }
+        }
+    }
+
+    fun restoreArchivedStudents(studentIds: Set<String>) {
+        if (studentIds.isEmpty()) return
+        viewModelScope.launch {
+            runBulkAction {
+                studentRepository.restoreStudentsBulk(studentIds.toList()).map {
+                    "تم استرجاع $it طالب من الأرشيف."
+                }
+            }
+        }
+    }
+
+    private suspend fun runBulkAction(action: suspend () -> Result<String>) {
+        _uiState.update { it.copy(isBulkProcessing = true, bulkMessage = null) }
+        val result = runCatching { action().getOrThrow() }
+        _uiState.update {
+            it.copy(
+                isBulkProcessing = false,
+                bulkMessage = result.fold(
+                    onSuccess = { message -> message },
+                    onFailure = { error -> error.toArabicErrorMessage() }
+                )
+            )
+        }
+    }
+
+    private fun normalizeText(value: String): String {
+        val normalized = Normalizer.normalize(value.trim().lowercase(), Normalizer.Form.NFD)
+        return normalized
+            .replace(Regex("[\\u064B-\\u065F\\u0670\\u0640]"), "")
+            .replace("أ", "ا")
+            .replace("إ", "ا")
+            .replace("آ", "ا")
+            .replace("ى", "ي")
+            .filter { it.isLetterOrDigit() }
+    }
+
+    private fun normalizeDigits(value: String): String = value.map { char ->
+        when (char) {
+            in '٠'..'٩' -> ('0'.code + (char - '٠')).toChar()
+            in '۰'..'۹' -> ('0'.code + (char - '۰')).toChar()
+            else -> char
+        }
+    }.filter { it.isDigit() }.joinToString("")
 }

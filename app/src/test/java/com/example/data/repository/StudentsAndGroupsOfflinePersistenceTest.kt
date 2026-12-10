@@ -20,6 +20,7 @@ import org.junit.Assert.assertTrue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -487,6 +488,120 @@ class StudentsAndGroupsOfflinePersistenceTest {
         repo.updateStudent(s.copy(fullName = "حسن 2"))
         assertThat(remote.remoteStudents).hasSize(1)
         assertThat(remote.remoteStudents[0].fullName).isEqualTo("حسن 2")
+    }
+
+    @Test
+    fun restoreStudentPayloadExplicitlySendsDeletedAtNull() {
+        val payload = kotlinx.serialization.json.Json.encodeToString(
+            com.example.core.model.RestoreStudentRequest()
+        )
+        assertEquals("""{"deleted_at":null}""", payload)
+    }
+
+    @Test
+    fun test21_bulkImportPersistsWholeBatchAndQueuesOneInsertPerStudent() = runBlocking {
+        val repo = buildStudentRepo(FakeStudentRemote(shouldFail = true))
+        val drafts = listOf(
+            Student(fullName = "أحمد", gradeId = "g1", parentPhone = "010", groupId = "group-1"),
+            Student(fullName = "مريم", gradeId = "g1", parentPhone = "011")
+        )
+
+        val result = repo.addStudentsBulk(drafts)
+
+        assertTrue(result.isSuccess)
+        assertEquals(2, result.getOrThrow())
+        val saved = db.studentDao().getAllStudentsSync("teacher-A")
+        assertEquals(2, saved.size)
+        assertEquals("group-1", saved.first { it.fullName == "أحمد" }.groupId)
+        val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
+            .filter { it.entityType == "STUDENT" }
+        assertEquals(2, pending.size)
+        assertTrue(pending.all { it.operationType == "INSERT" })
+    }
+
+    @Test
+    fun test22_bulkUpdateChangesSelectedStudentsAndQueuesUpdates() = runBlocking {
+        val original = listOf(
+            Student(studentId = "bulk-1", studentCode = "ST-1", teacherId = "teacher-A", gradeId = "g1", fullName = "أحمد", parentPhone = "010"),
+            Student(studentId = "bulk-2", studentCode = "ST-2", teacherId = "teacher-A", gradeId = "g1", fullName = "مريم", parentPhone = "011")
+        )
+        db.studentDao().upsertStudents(original.map { it.toEntity() })
+        val repo = buildStudentRepo(FakeStudentRemote(shouldFail = true))
+
+        val result = repo.updateStudentsBulk(
+            original.map { it.copy(gradeId = "g2", groupId = null) }
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(2, result.getOrThrow())
+        assertTrue(db.studentDao().getAllStudentsSync("teacher-A").all { it.gradeId == "g2" })
+        val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
+            .filter { it.entityType == "STUDENT" }
+        assertEquals(2, pending.size)
+        assertTrue(pending.all { it.operationType == "UPDATE" })
+    }
+
+    @Test
+    fun test23_archiveThenRestoreCoalescesToLatestStudentState() = runBlocking {
+        val student = Student(
+            studentId = "archive-1",
+            studentCode = "ST-ARCHIVE",
+            teacherId = "teacher-A",
+            gradeId = "g1",
+            fullName = "طالب تجريبي",
+            parentPhone = "010"
+        )
+        db.studentDao().upsertStudent(student.toEntity())
+        val repo = buildStudentRepo(FakeStudentRemote(shouldFail = true))
+
+        val archived = repo.archiveStudentsBulk(listOf(student.studentId))
+        assertTrue(archived.isSuccess)
+        assertEquals(1, archived.getOrThrow())
+        assertTrue(db.studentDao().getAllStudentsSync("teacher-A").isEmpty())
+        assertEquals(1, db.studentDao().getArchivedStudentsSync("teacher-A").size)
+
+        val restored = repo.restoreStudent(student.studentId)
+        assertTrue(restored.isSuccess)
+        assertEquals(1, db.studentDao().getAllStudentsSync("teacher-A").size)
+        assertTrue(db.studentDao().getArchivedStudentsSync("teacher-A").isEmpty())
+
+        val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
+            .filter { it.entityType == "STUDENT" }
+        assertEquals(2, pending.size)
+        assertEquals(listOf("DELETE", "RESTORE"), pending.sortedBy { it.createdAt }.map { it.operationType })
+        assertTrue(pending.all { it.entityId == student.studentId })
+        assertTrue(pending.all { it.id.startsWith(if (it.operationType == "DELETE") "STUDENT_DELETE_" else "STUDENT_RESTORE_") })
+        assertTrue(pending.last().createdAt > pending.first().createdAt)
+    }
+
+    @Test
+    fun test24_restoreStudentsBulkRestoresBatchAndQueuesOneOperationPerStudent() = runBlocking {
+        val students = listOf(
+            Student(studentId = "restore-batch-1", teacherId = "teacher-A", gradeId = "g1", fullName = "أحمد"),
+            Student(studentId = "restore-batch-2", teacherId = "teacher-A", gradeId = "g1", fullName = "مريم")
+        )
+        db.studentDao().upsertStudents(students.map { it.toEntity() })
+        val repo = buildStudentRepo(FakeStudentRemote(shouldFail = true))
+
+        val archived = repo.archiveStudentsBulk(students.map { it.studentId })
+        assertTrue(archived.isSuccess)
+        assertEquals(2, archived.getOrThrow())
+
+        val restored = repo.restoreStudentsBulk(students.map { it.studentId })
+
+        assertTrue(restored.isSuccess)
+        assertEquals(2, restored.getOrThrow())
+        assertEquals(2, db.studentDao().getAllStudentsSync("teacher-A").size)
+        assertTrue(db.studentDao().getArchivedStudentsSync("teacher-A").isEmpty())
+
+        val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-A")
+            .filter { it.entityType == "STUDENT" }
+        assertEquals(4, pending.size)
+        students.forEach { student ->
+            val studentOperations = pending.filter { it.entityId == student.studentId }.sortedBy { it.createdAt }
+            assertEquals(listOf("DELETE", "RESTORE"), studentOperations.map { it.operationType })
+            assertTrue(studentOperations[1].createdAt > studentOperations[0].createdAt)
+        }
     }
 
     @Test
