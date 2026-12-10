@@ -274,6 +274,33 @@ class PaymentPersistenceAuditTests {
         assertEquals(1, paymentDao.getTransactionsByMonthSync(teacherId, 2026, 11).size)
     }
 
+    // 8b. Multiple partial receipts update the same monthly balance and remain separate.
+    @Test
+    fun test08b_acceptsMultiplePartialPaymentsUntilMonthlyBalanceIsPaid() = runBlocking {
+        val repo = buildRepo(OfflineRemote())
+
+        val first = repo.recordPayment("s-1", 2026, 11, 100.0, 35.0, "cash", "الدفعة الأولى")
+        assertTrue(first.isSuccess)
+
+        val second = repo.recordPayment("s-1", 2026, 11, 100.0, 65.0, "mobile_wallet", "تكملة الاشتراك")
+        assertTrue(second.isSuccess)
+
+        val monthly = paymentDao.getPaymentForStudentSync(teacherId, "s-1", 2026, 11)
+        assertNotNull(monthly)
+        assertTrue(monthly!!.isPaid)
+        assertEquals(100.0, monthly.paidAmount, 0.001)
+        assertEquals(0.0, monthly.amount - monthly.paidAmount, 0.001)
+
+        val receipts = paymentDao.getTransactionsByMonthSync(teacherId, 2026, 11)
+        assertEquals(2, receipts.size)
+        assertEquals(100.0, receipts.sumOf { it.amount }, 0.001)
+        assertEquals(2, receipts.map { it.idempotencyKey }.distinct().size)
+        assertEquals(2, outboxDao.getPendingOperationsForTeacher(teacherId).size)
+
+        val extra = repo.recordPayment("s-1", 2026, 11, 100.0, 1.0, "cash", null)
+        assertTrue("A fully paid monthly balance must reject further collection", extra.isFailure)
+    }
+
     // 9. Paid state cannot be reversed and a repeated toggle cannot duplicate the ledger
     @Test
     fun test09_paymentCannotBeReversedOrDuplicatedByToggle() = runBlocking {
