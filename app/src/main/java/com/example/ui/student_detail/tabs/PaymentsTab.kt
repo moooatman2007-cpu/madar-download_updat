@@ -94,7 +94,7 @@ fun PaymentsTab(
         if (selectedYearFilter == null) paymentHistory else paymentHistory.filter { it.year == selectedYearFilter }
     }
     val paidHistory = remember(filteredHistory) { filteredHistory.filter { it.isPaid } }
-    val totalPaidAmount = remember(paidHistory) { paidHistory.sumOf { it.amount } }
+    val totalPaidAmount = remember(paidHistory) { paidHistory.sumOf { if (it.paidAmount > 0.0) it.paidAmount else if (it.isPaid) it.amount else 0.0 } }
     val displayedMonthAmount = monthlyPayment?.amount?.takeIf { it > 0.0 } ?: defaultMonthlyFee
 
     Column(
@@ -178,7 +178,11 @@ fun PaymentsTab(
                 Spacer(modifier = Modifier.height(Dimens.Spacing16))
 
                 Text(
-                    text = if (isPaid) "تم دفع الاشتراك الشهري" else "لم يتم دفع الاشتراك الشهري",
+                    text = when {
+                        isPaid -> "تم دفع الاشتراك بالكامل"
+                        monthlyPayment?.isPartiallyPaid == true -> "تم دفع جزء من الاشتراك"
+                        else -> "لم يتم دفع الاشتراك الشهري"
+                    },
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = if (isPaid) Color(0xFF047857) else DangerRed,
                     textAlign = TextAlign.Center,
@@ -231,9 +235,9 @@ fun PaymentsTab(
                 // Primary Toggle Action Button
                 Button(
                     onClick = onTogglePayment,
-                    enabled = !isToggling,
+                    enabled = !isToggling && !isPaid,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isPaid) DangerRed else EmeraldGreen,
+                        containerColor = EmeraldGreen,
                         contentColor = Color.White
                     ),
                     shape = RoundedCornerShape(Dimens.Radius16),
@@ -259,7 +263,7 @@ fun PaymentsTab(
                             )
                             Spacer(modifier = Modifier.width(Dimens.Spacing8))
                             Text(
-                                text = if (isPaid) "تغيير الحالة إلى: غير مدفوع" else "تغيير الحالة إلى: مدفوع",
+                                text = if (isPaid) "تم السداد بالكامل" else if (monthlyPayment?.isPartiallyPaid == true) "تسجيل دفعة أخرى" else "تسجيل دفعة",
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
                             )
                         }

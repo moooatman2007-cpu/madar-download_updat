@@ -92,41 +92,16 @@ class MockPaymentRepository(
         isPaid: Boolean,
         amount: Double
     ): Result<LessonPayment> {
-        var updatedPayment: LessonPayment? = null
-        payments.update { currentList ->
-            val existingIndex = currentList.indexOfFirst {
-                it.studentId == studentId && it.year == year && it.month == month
-            }
-            val mutableList = currentList.toMutableList()
-            if (existingIndex >= 0) {
-                val old = mutableList[existingIndex]
-                val updated = old.copy(
-                    isPaid = isPaid,
-                    amount = if (amount > 0) amount else old.amount,
-                    paidAt = if (isPaid) java.time.OffsetDateTime.now().toString() else null,
-                    updatedAt = System.currentTimeMillis()
-                )
-                mutableList[existingIndex] = updated
-                updatedPayment = updated
-            } else {
-                val newPayment = LessonPayment(
-                    paymentId = UUID.randomUUID().toString(),
-                    studentId = studentId,
-                    teacherId = "mock-teacher-id",
-                    year = year,
-                    month = month,
-                    amount = amount,
-                    isPaid = isPaid,
-                    paidAt = if (isPaid) java.time.OffsetDateTime.now().toString() else null,
-                    createdAt = System.currentTimeMillis(),
-                    updatedAt = System.currentTimeMillis()
-                )
-                mutableList.add(newPayment)
-                updatedPayment = newPayment
-            }
-            mutableList
-        }
-        return Result.success(updatedPayment!!)
+        val current = getPaymentForStudent(studentId, year, month)
+        val due = amount.takeIf { it > 0.0 } ?: (current?.amount ?: 0.0)
+        if (due <= 0.0) return Result.failure(IllegalArgumentException("حدد قيمة الاشتراك أولاً."))
+        val dueResult = updateMonthlyDue(studentId, year, month, due)
+        if (dueResult.isFailure || !isPaid) return dueResult
+        val refreshed = getPaymentForStudent(studentId, year, month) ?: dueResult.getOrThrow()
+        val remaining = (refreshed.amount - refreshed.paidAmount).coerceAtLeast(0.0)
+        if (remaining <= 0.0001) return Result.success(refreshed)
+        return recordPayment(studentId, year, month, due, remaining, "cash", "تحصيل من شاشة بيانات الطالب")
+            .map { it.payment }
     }
 
     override suspend fun togglePaymentStatus(
@@ -135,8 +110,12 @@ class MockPaymentRepository(
         month: Int,
         amount: Double
     ): Result<LessonPayment> {
-        val existing = getPaymentForStudent(studentId, year, month)
-        val newStatus = !(existing?.isPaid ?: false)
-        return setPaymentStatus(studentId, year, month, newStatus, amount)
+        val current = getPaymentForStudent(studentId, year, month)
+        if (current?.isPaid == true) {
+            return Result.failure(IllegalStateException("لا يمكن إلغاء دفعة مسجلة."))
+        }
+        val due = amount.takeIf { it > 0.0 } ?: (current?.amount ?: 0.0)
+        return setPaymentStatus(studentId, year, month, true, due)
     }
+
 }

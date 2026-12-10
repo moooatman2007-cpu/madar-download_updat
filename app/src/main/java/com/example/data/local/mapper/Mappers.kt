@@ -139,6 +139,7 @@ fun PaymentEntity.toDomain(): LessonPayment = LessonPayment(
     year = year,
     month = month,
     amount = amount,
+    paidAmount = paidAmount,
     isPaid = isPaid,
     paidAt = paidAt,
     createdAt = createdAt,
