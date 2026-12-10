@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.data.local.DatabaseProvider
+import com.example.data.auth.AccountSessionManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -19,6 +20,10 @@ class LessonReminderWorker(
         val startTime = inputData.getString(KEY_START_TIME).orEmpty()
         val sessionDate = inputData.getString(KEY_SESSION_DATE).orEmpty()
         if (teacherId.isBlank() || groupId.isBlank() || sessionId.isBlank()) return@withContext Result.success()
+        val activeTeacherId = AccountSessionManager.getActiveTeacherId()
+        if (activeTeacherId != teacherId || !AccountSessionManager.isSessionActive(teacherId)) {
+            return@withContext Result.success()
+        }
 
         try {
             DatabaseProvider.init(applicationContext)

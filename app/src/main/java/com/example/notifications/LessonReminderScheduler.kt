@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.work.Data
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.WorkManager
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
@@ -32,6 +34,14 @@ object LessonReminderScheduler {
 
     fun init(context: Context) {
         appContext = context.applicationContext
+        val refreshRequest = PeriodicWorkRequestBuilder<LessonReminderRefreshWorker>(
+            12, TimeUnit.HOURS
+        ).build()
+        WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
+            "lesson_reminder_refresh",
+            ExistingPeriodicWorkPolicy.KEEP,
+            refreshRequest
+        )
     }
 
     fun scheduleForTeacher(teacherId: String) {
