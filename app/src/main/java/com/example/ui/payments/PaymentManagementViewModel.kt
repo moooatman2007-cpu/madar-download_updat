@@ -45,6 +45,7 @@ data class PaymentManagementUiState(
     val defaultMonthlyFee: Double = 0.0,
     val selectedGradeId: String? = null,
     val selectedGroupId: String? = null,
+    val showOverdueOnly: Boolean = false,
     val isLoading: Boolean = true,
     val isProcessing: Boolean = false,
     val processingGroupId: String? = null,
@@ -169,7 +170,7 @@ class PaymentManagementViewModel(
         _uiState.update { it.copy(selectedGroupId = groupId) }
     }
 
-    fun clearMessage() {
+    fun toggleOverdueOnly() {\n        _uiState.update { it.copy(showOverdueOnly = !it.showOverdueOnly) }\n    }\n\n    fun clearMessage() {
         _uiState.update { it.copy(message = null, error = null) }
     }
 

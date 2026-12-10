@@ -40,10 +40,11 @@ fun PaymentManagementScreen(onNavigateBack: () -> Unit, viewModel: PaymentManage
     var gradeMenu by remember { mutableStateOf(false) }
     var groupMenu by remember { mutableStateOf(false) }
 
-    val rows = state.rows.filter { row ->
+    val filteredByScope = state.rows.filter { row ->
         (state.selectedGradeId == null || row.student.gradeId == state.selectedGradeId) &&
             (state.selectedGroupId == null || row.groupId == state.selectedGroupId)
     }
+    val rows = if (state.showOverdueOnly) filteredByScope.filter { it.dueAmount > 0.0 && it.remainingAmount > 0.0001 } else filteredByScope
     val grouped = rows.groupBy { it.groupId ?: "__no_group__" }.toList().sortedBy { it.second.firstOrNull()?.groupName.orEmpty() }
     val totalDue = rows.sumOf { it.dueAmount }
     val totalPaid = rows.sumOf { it.paidAmount }
@@ -132,7 +133,7 @@ fun PaymentManagementScreen(onNavigateBack: () -> Unit, viewModel: PaymentManage
                     val busy = state.processingGroupId == (groupId ?: "__ungrouped__")
                     Card(shape = RoundedCornerShape(14.dp)) {
                         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(groupTitle, fontWeight = FontWeight.Bold)
+                            Text(groupTitle, fontWeight = FontWeight.Bold)\n                            Text(members.firstOrNull()?.gradeName ?: "صف غير محدد", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("الطلاب: " + group.second.size + " • المستحق: " + money(groupDue) + " ج.م", style = MaterialTheme.typography.bodySmall)
                             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Text("المحصّل " + money(groupPaid), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)

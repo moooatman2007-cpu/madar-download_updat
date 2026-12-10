@@ -113,13 +113,13 @@ BEGIN
        OR p_teacher_id IS NULL OR p_student_id IS NULL THEN
         RAISE EXCEPTION 'بيانات عملية التحصيل غير مكتملة.' USING ERRCODE = '22023';
     END IF;
-    IF p_year < 2020 OR p_month NOT BETWEEN 1 AND 12 THEN
+    IF p_year IS NULL OR p_month IS NULL OR p_year < 2020 OR p_month NOT BETWEEN 1 AND 12 THEN
         RAISE EXCEPTION 'الفترة المالية غير صحيحة.' USING ERRCODE = '22023';
     END IF;
-    IF p_due_amount <= 0 OR p_amount <= 0 THEN
+    IF p_due_amount IS NULL OR p_amount IS NULL OR p_due_amount <= 0 OR p_amount <= 0 THEN
         RAISE EXCEPTION 'قيمة الاشتراك والدفعة يجب أن تكون أكبر من صفر.' USING ERRCODE = '22023';
     END IF;
-    IF p_payment_method NOT IN ('cash', 'bank_transfer', 'mobile_wallet', 'other') THEN
+    IF p_payment_method IS NULL OR p_payment_method NOT IN ('cash', 'bank_transfer', 'mobile_wallet', 'other') THEN
         RAISE EXCEPTION 'طريقة الدفع غير مدعومة.' USING ERRCODE = '22023';
     END IF;
     IF p_note IS NOT NULL AND length(p_note) > 500 THEN
@@ -157,6 +157,13 @@ BEGIN
      LIMIT 1;
 
     IF FOUND THEN
+        IF v_transaction.student_id <> p_student_id
+           OR v_transaction.year <> p_year
+           OR v_transaction.month <> p_month
+           OR v_transaction.amount <> p_amount
+           OR v_transaction.payment_method <> p_payment_method THEN
+            RAISE EXCEPTION 'مفتاح منع التكرار مستخدم لعملية مختلفة.' USING ERRCODE = '22023';
+        END IF;
         SELECT lp.* INTO v_payment
           FROM public.lesson_payments AS lp
          WHERE lp.id = v_transaction.monthly_payment_id;

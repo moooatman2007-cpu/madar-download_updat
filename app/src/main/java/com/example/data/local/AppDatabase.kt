@@ -180,6 +180,21 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_lesson_payment_transactions_teacherId_year_month_paidAt ON lesson_payment_transactions (teacherId, year, month, paidAt)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_lesson_payment_transactions_teacherId_studentId_year_month ON lesson_payment_transactions (teacherId, studentId, year, month)")
                 db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_lesson_payment_transactions_idempotencyKey ON lesson_payment_transactions (idempotencyKey)")
+                db.execSQL("""
+                    INSERT OR IGNORE INTO lesson_payment_transactions (
+                        transactionId, teacherId, studentId, monthlyPaymentId,
+                        year, month, amount, paymentMethod, note,
+                        idempotencyKey, paidAt, createdAt
+                    )
+                    SELECT
+                        'legacy-' || paymentId, teacherId, studentId, paymentId,
+                        year, month, amount, 'other', 'سجل مدفوع قديم',
+                        'legacy-' || paymentId,
+                        COALESCE(paidAt, datetime(createdAt / 1000, 'unixepoch')),
+                        createdAt
+                    FROM lesson_payments
+                    WHERE isPaid = 1 AND amount > 0
+                """.trimIndent())
             }
         }
 

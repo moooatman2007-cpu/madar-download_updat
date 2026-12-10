@@ -93,7 +93,7 @@ fun PaymentsTab(
     val filteredHistory = remember(paymentHistory, selectedYearFilter) {
         if (selectedYearFilter == null) paymentHistory else paymentHistory.filter { it.year == selectedYearFilter }
     }
-    val paidHistory = remember(filteredHistory) { filteredHistory.filter { it.isPaid } }
+    val paidHistory = remember(filteredHistory) { filteredHistory.filter { it.paidAmount > 0.0 || it.isPaid } }
     val totalPaidAmount = remember(paidHistory) { paidHistory.sumOf { if (it.paidAmount > 0.0) it.paidAmount else if (it.isPaid) it.amount else 0.0 } }
     val displayedMonthAmount = monthlyPayment?.amount?.takeIf { it > 0.0 } ?: defaultMonthlyFee
 
