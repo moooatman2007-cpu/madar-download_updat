@@ -132,7 +132,7 @@ class StudentImportViewModelTest {
         val vm = buildViewModel()
         val teacherFetchesBefore = teacherRepo.fetchCurrentTeacherCalls
         val groupRefreshesBefore = groupRepo.refreshCalls
-        val csv = "اسم الطالب,الصف,رقم ولي الأمر\\nسيف أحمد,الصف الأول الابتدائي,01012345678"
+        val csv = "اسم الطالب,الصف,رقم ولي الأمر\nسيف أحمد,الصف الأول الابتدائي,01012345678"
 
         vm.previewImport(csv.toByteArray(StandardCharsets.UTF_8), "students.csv")
         testDispatcher.scheduler.advanceUntilIdle()
