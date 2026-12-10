@@ -280,6 +280,10 @@ class StudentListViewModel(
         _uiState.update { it.copy(bulkMessage = null) }
     }
 
+    fun reportImportError(message: String) {
+        _uiState.update { it.copy(bulkMessage = message) }
+    }
+
     fun dismissImportPreview() {
         _uiState.update { it.copy(importPreview = null) }
     }
