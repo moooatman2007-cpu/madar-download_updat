@@ -1,8 +1,6 @@
 package com.example.ui.students
 
-import android.content.Context
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -60,7 +58,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,9 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.core.model.Group
 import com.example.core.model.OnlineLoadState
-import com.example.core.model.Student
 import com.example.ui.components.EmptyStateView
 import com.example.ui.components.GradeCard
 import com.example.ui.components.OnlineInlineErrorBanner
@@ -90,10 +85,6 @@ import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.PrimaryIndigo
 import com.example.ui.theme.PrimaryIndigoLight
 import com.example.ui.theme.VioletPurple
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 
 private enum class StudentBulkDialog {
     CHANGE_GRADE,
@@ -114,7 +105,6 @@ fun StudentListScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var selectedStudentIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectionMode by remember { mutableStateOf(false) }
     var activeDialog by remember { mutableStateOf<StudentBulkDialog?>(null) }
@@ -140,22 +130,23 @@ fun StudentListScreen(
     val shownStudents = if (uiState.isArchiveMode) uiState.archivedStudents else uiState.students
     val showStudentRows = uiState.isArchiveMode || selectionMode || isGradeSelected || isSearching
 
-    val filePicker = rememberLauncherForActivityResult(
+    val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            scope.launch {
-                try {
-                    val (bytes, name) = withContext(Dispatchers.IO) {
-                        readImportFile(context, uri)
-                    }
-                    viewModel.previewImport(bytes, name)
-                    selectionMode = false
-                    selectedStudentIds = emptySet()
-                } catch (error: Exception) {
-                    viewModel.reportImportError(error.message ?: "تعذر فتح الملف.")
-                }
-            }
+            selectionMode = false
+            selectedStudentIds = emptySet()
+            viewModel.importFromUri(context, uri)
+        }
+    }
+
+    val getContentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            selectionMode = false
+            selectedStudentIds = emptySet()
+            viewModel.importFromUri(context, uri)
         }
     }
 
@@ -324,12 +315,16 @@ fun StudentListScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    onClick = { openDocumentLauncher.launch(arrayOf("*/*")) },
                     enabled = !uiState.isBulkProcessing && !uiState.isArchiveMode,
                     modifier = Modifier.weight(1f).testTag("students_import_file_button"),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
                 ) {
-                    Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    if (uiState.isBulkProcessing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
                     Spacer(Modifier.width(6.dp))
                     Text("استيراد ملف", maxLines = 1)
                 }
@@ -403,19 +398,30 @@ fun StudentListScreen(
 
             if (uiState.isBulkProcessing) {
                 androidx.compose.material3.LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("students_bulk_loading_indicator"),
                     color = PrimaryIndigo
                 )
             }
 
             uiState.bulkMessage?.let { message ->
                 Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    color = if (uiState.isBulkError) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    },
+                    contentColor = if (uiState.isBulkError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = Dimens.Spacing20, vertical = 4.dp)
+                        .testTag("students_bulk_message_banner")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
@@ -667,10 +673,26 @@ fun StudentListScreen(
         null -> Unit
     }
 
+    uiState.importErrorMessage?.let { errorMsg ->
+        StudentImportErrorDialog(
+            message = errorMsg,
+            onRetryDocumentPicker = {
+                viewModel.dismissImportError()
+                openDocumentLauncher.launch(arrayOf("*/*"))
+            },
+            onRetryContentPicker = {
+                viewModel.dismissImportError()
+                getContentLauncher.launch("*/*")
+            },
+            onDismiss = viewModel::dismissImportError
+        )
+    }
+
     uiState.importPreview?.let { preview ->
         StudentImportPreviewDialog(
             preview = preview,
             processing = uiState.isBulkProcessing,
+            errorMessage = if (uiState.isBulkError) uiState.bulkMessage else null,
             onDismiss = viewModel::dismissImportPreview,
             onConfirm = viewModel::confirmImport
         )
@@ -812,185 +834,4 @@ private fun StudentBulkActionPanel(
             }
         }
     }
-}
-
-@Composable
-private fun StudentImportPreviewDialog(
-    preview: StudentImportPreview,
-    processing: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = { if (!processing) onDismiss() },
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("مراجعة استيراد الطلاب", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    preview.fileName,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ImportCountPill("جاهز: ${preview.validCount}", MaterialTheme.colorScheme.primaryContainer)
-                    ImportCountPill("مكرر: ${preview.duplicateCount}", MaterialTheme.colorScheme.tertiaryContainer)
-                    ImportCountPill("خطأ: ${preview.errorCount}", MaterialTheme.colorScheme.errorContainer)
-                }
-                Text(
-                    "لن يتم استيراد المكرر أو الصفوف التي تحتوي على أخطاء. راجع البيانات قبل الاعتماد.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Divider()
-                LazyColumn(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 340.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(preview.rows, key = { it.sourceRow }) { row ->
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("#${row.sourceRow}", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    row.fullName.ifBlank { "اسم غير محدد" },
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            Text(
-                                "${row.gradeName} • ${row.parentPhone.ifBlank { "بدون هاتف" }}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            val issue = row.error ?: row.duplicateReason
-                            if (issue != null) {
-                                Text(
-                                    issue,
-                                    color = if (row.error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.tertiary,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            } else {
-                                Text(
-                                    "جاهز للإضافة${row.groupName?.let { " • $it" }.orEmpty()}",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            }
-                            Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onConfirm,
-                enabled = !processing && preview.validCount > 0
-            ) {
-                if (processing) CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                else Text("استيراد ${preview.validCount} طالب")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !processing) { Text("إلغاء") }
-        }
-    )
-}
-
-@Composable
-private fun ImportCountPill(label: String, background: Color) {
-    Surface(color = background, shape = RoundedCornerShape(20.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp))
-    }
-}
-
-private fun readImportFile(context: Context, uri: Uri): Pair<ByteArray, String> {
-    val resolver = context.contentResolver
-    val displayName = runCatching {
-        resolver.query(uri, null, null, null, null)?.use { cursor ->
-            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-            if (nameIndex >= 0 && cursor.moveToFirst()) cursor.getString(nameIndex) else null
-        }
-    }.getOrNull()?.takeIf { it.isNotBlank() }
-        ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
-        ?: "ملف الطلاب"
-
-    val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
-        ?.substringBefore(';')?.trim()?.lowercase()
-    val extension = displayName.substringAfterLast('.', "").lowercase()
-
-    val input = resolver.openInputStream(uri)
-        ?: throw IllegalArgumentException("تعذر فتح الملف المحدد.")
-    val output = ByteArrayOutputStream()
-    input.use { stream ->
-        val buffer = ByteArray(8 * 1024)
-        var total = 0
-        while (true) {
-            val read = stream.read(buffer)
-            if (read < 0) break
-            total += read
-            require(total <= 10 * 1024 * 1024) { "حجم الملف أكبر من 10 ميجابايت." }
-            output.write(buffer, 0, read)
-        }
-    }
-
-    val bytes = output.toByteArray()
-    require(bytes.isNotEmpty()) { "الملف فارغ." }
-    val isZip = bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
-    val legacyXlsSignature = byteArrayOf(
-        0xD0.toByte(), 0xCF.toByte(), 0x11.toByte(), 0xE0.toByte(),
-        0xA1.toByte(), 0xB1.toByte(), 0x1A.toByte(), 0xE1.toByte()
-    )
-    val isLegacyXls = bytes.size >= legacyXlsSignature.size &&
-        legacyXlsSignature.indices.all { index -> bytes[index] == legacyXlsSignature[index] }
-
-    require(extension != "xls" && !isLegacyXls) {
-        "الملف بصيغة Excel القديمة XLS. افتحه واحفظه بصيغة XLSX أو CSV ثم أعد الاستيراد."
-    }
-
-    val excelMimeTypes = setOf(
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "application/vnd.ms-excel.sheet.macroenabled.12",
-        "application/vnd.ms-excel"
-    )
-    val csvMimeTypes = setOf(
-        "text/csv",
-        "application/csv",
-        "text/comma-separated-values",
-        "text/plain",
-        "application/vnd.ms-excel",
-        "application/octet-stream"
-    )
-
-    val openXmlMimeTypes = setOf(
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        "application/vnd.ms-excel.sheet.macroenabled.12"
-    )
-    val isOpenXmlMime = mimeType != null && mimeType in openXmlMimeTypes
-    val isExcelMime = mimeType != null && mimeType in excelMimeTypes
-    val isCsvMime = mimeType != null && mimeType in csvMimeTypes
-
-    if (extension in setOf("xlsx", "xlsm") || isOpenXmlMime) {
-        require(isZip) { "ملف Excel غير مكتمل أو تالف. أعد حفظه بصيغة XLSX." }
-    } else if (isZip) {
-        require(extension.isBlank() || extension in setOf("xlsx", "xlsm") || isExcelMime) {
-            "الملف المضغوط المحدد ليس ملف Excel مدعومًا. اختر XLSX أو CSV."
-        }
-    } else {
-        require(extension.isBlank() || extension == "csv" || isCsvMime) {
-            "نوع الملف غير مدعوم. استخدم Excel بصيغة XLSX أو ملف CSV."
-        }
-    }
-
-    val resolvedName = when {
-        extension.isNotBlank() -> displayName
-        isZip -> "$displayName.xlsx"
-        else -> "$displayName.csv"
-    }
-    return bytes to resolvedName
 }

@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.Normalizer
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class StudentImportPreviewRow(
     val sourceRow: Int,
@@ -50,6 +51,7 @@ data class StudentImportPreview(
     val fileName: String,
     val rows: List<StudentImportPreviewRow>
 ) {
+    val totalCount: Int get() = rows.size
     val validCount: Int get() = rows.count { it.canImport }
     val duplicateCount: Int get() = rows.count { it.duplicateReason != null }
     val errorCount: Int get() = rows.count { it.error != null }
@@ -103,6 +105,9 @@ class StudentListViewModel(
 
     @Volatile
     private var lastFetchSucceeded = false
+
+    private val importReadInFlight = AtomicBoolean(false)
+    private val confirmImportInFlight = AtomicBoolean(false)
 
     init {
         observeStreams()
@@ -307,6 +312,7 @@ class StudentListViewModel(
     }
 
     fun importFromUri(context: Context, uri: Uri) {
+        if (_uiState.value.isBulkProcessing || !importReadInFlight.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         viewModelScope.launch {
             _uiState.update {
@@ -344,11 +350,14 @@ class StudentListViewModel(
                         importErrorMessage = message
                     )
                 }
+            } finally {
+                importReadInFlight.set(false)
             }
         }
     }
 
     fun previewImport(bytes: ByteArray, fileName: String = "ملف الطلاب") {
+        if (_uiState.value.isBulkProcessing || !importReadInFlight.compareAndSet(false, true)) return
         viewModelScope.launch(defaultDispatcher) {
             _uiState.update {
                 it.copy(
@@ -380,6 +389,8 @@ class StudentListViewModel(
                         importErrorMessage = message
                     )
                 }
+            } finally {
+                importReadInFlight.set(false)
             }
         }
     }
@@ -390,127 +401,169 @@ class StudentListViewModel(
             runCatching { gradeRepository.refreshGrades() }
             grades = gradeRepository.getGrades().first()
         }
-        val selectedGradeName = _selectedGradeId.value?.let { selectedId ->
-            grades.firstOrNull { it.id == selectedId }?.name
+        val activeSelectedGrade = _selectedGradeId.value?.let { selectedId ->
+            grades.firstOrNull { it.id == selectedId }
         }
-        val rawRows = StudentImportParser.parse(bytes, defaultGradeName = selectedGradeName)
+        val rawRows = StudentImportParser.parse(
+            bytes = bytes,
+            defaultGradeName = activeSelectedGrade?.name
+        )
         require(rawRows.isNotEmpty()) { "الملف لا يحتوي على بيانات طلاب صالحة للاستيراد." }
         val teacherId = teacherRepository.fetchCurrentTeacher()?.id
-                    ?.takeIf { it.isNotBlank() }
-                    ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
-                if (!teacherId.isNullOrBlank()) {
-                    runCatching {
-                        groupRepository.refreshGroups(teacherId)
-                        val refreshedGroups = groupRepository.observeGroups(teacherId).first()
-                        _uiState.update { it.copy(groups = refreshedGroups) }
-                    }
+            ?.takeIf { it.isNotBlank() }
+            ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
+        if (!teacherId.isNullOrBlank()) {
+            runCatching {
+                groupRepository.refreshGroups(teacherId)
+                val refreshedGroups = groupRepository.observeGroups(teacherId).first()
+                _uiState.update { it.copy(groups = refreshedGroups) }
+            }
+        }
+        val groups = _uiState.value.groups.filter { it.active }
+        val activeStudents = studentRepository.getStudents().first()
+        val archivedStudents = studentRepository.getArchivedStudents().first()
+
+        val previewRows = mutableListOf<StudentImportPreviewRow>()
+        val seenKeys = mutableSetOf<String>()
+
+        rawRows.forEach { raw ->
+            val grade = findMatchingGrade(grades, raw.gradeName)
+            val matchingGroups = raw.groupName?.let { requested ->
+                groups.filter { it.active && normalizeText(it.name) == normalizeText(requested) }
+            }.orEmpty()
+            val group = matchingGroups.firstOrNull { it.gradeId == grade?.id }
+
+            var error: String? = null
+            if (raw.fullName.isBlank()) {
+                error = "اسم الطالب فارغ."
+            } else if (raw.gradeName.isBlank()) {
+                error = "الصف الدراسي غير محدد."
+            } else if (grade == null) {
+                error = "الصف «${raw.gradeName}» غير موجود في حسابك."
+            } else if (raw.groupName != null && matchingGroups.isEmpty()) {
+                error = "المجموعة «${raw.groupName}» غير موجودة أو غير نشطة."
+            } else if (raw.groupName != null && group == null) {
+                error = "المجموعة «${raw.groupName}» موجودة، لكنها لا تتبع الصف «${raw.gradeName}»."
+            }
+
+            val normalizedName = normalizeText(raw.fullName)
+            val nameGradeKey = "${normalizedName}|${grade?.id.orEmpty()}"
+            val activeDuplicate = if (grade == null || normalizedName.isBlank()) null else
+                activeStudents.firstOrNull {
+                    normalizeText(it.fullName) == normalizedName && it.gradeId == grade.id
                 }
-                val groups = _uiState.value.groups.filter { it.active }
-                val activeStudents = studentRepository.getStudents().first()
-                val archivedStudents = studentRepository.getArchivedStudents().first()
-
-                val previewRows = mutableListOf<StudentImportPreviewRow>()
-                val seenKeys = mutableSetOf<String>()
-
-                rawRows.forEach { raw ->
-                    val grade = findMatchingGrade(grades, raw.gradeName)
-                    val matchingGroups = raw.groupName?.let { requested ->
-                        groups.filter { it.active && normalizeText(it.name) == normalizeText(requested) }
-                    }.orEmpty()
-                    val group = matchingGroups.firstOrNull { it.gradeId == grade?.id }
-
-                    var error: String? = null
-                    if (raw.fullName.isBlank()) {
-                        error = "اسم الطالب فارغ."
-                    } else if (raw.gradeName.isBlank()) {
-                        error = "الصف الدراسي غير محدد."
-                    } else if (grade == null) {
-                        error = "الصف «${raw.gradeName}» غير موجود في حسابك."
-                    } else if (raw.groupName != null && matchingGroups.isEmpty()) {
-                        error = "المجموعة «${raw.groupName}» غير موجودة أو غير نشطة."
-                    } else if (raw.groupName != null && group == null) {
-                        error = "المجموعة «${raw.groupName}» موجودة، لكنها لا تتبع الصف «${raw.gradeName}»."
-                    }
-
-                    val normalizedName = normalizeText(raw.fullName)
-                    val nameGradeKey = "${normalizedName}|${grade?.id.orEmpty()}"
-                    val activeDuplicate = if (grade == null || normalizedName.isBlank()) null else
-                        activeStudents.firstOrNull {
-                            normalizeText(it.fullName) == normalizedName && it.gradeId == grade.id
-                        }
-                    val archivedDuplicate = if (grade == null || normalizedName.isBlank()) null else
-                        archivedStudents.firstOrNull {
-                            normalizeText(it.fullName) == normalizedName && it.gradeId == grade.id
-                        }
-                    val duplicateWithinFile = error == null && nameGradeKey in seenKeys
-                    if (
-                        error == null &&
-                        normalizedName.isNotBlank() &&
-                        grade != null &&
-                        activeDuplicate == null &&
-                        archivedDuplicate == null
-                    ) {
-                        seenKeys.add(nameGradeKey)
-                    }
-
-                    val duplicateReason = when {
-                        error != null -> null
-                        activeDuplicate != null -> "الطالب موجود بالفعل في القائمة النشطة."
-                        archivedDuplicate != null -> "الطالب موجود في الأرشيف؛ استرجعه بدل إنشاء نسخة جديدة."
-                        duplicateWithinFile -> "هذا الاسم والصف مكرران داخل الملف."
-                        else -> null
-                    }
-
-                    val student = if (error == null && grade != null) {
-                        Student(
-                            fullName = raw.fullName.trim(),
-                            gradeId = grade.id,
-                            parentPhone = raw.parentPhone.trim(),
-                            hasWhatsApp = raw.hasWhatsApp && raw.parentPhone.isNotBlank(),
-                            alternativePhone = raw.alternativePhone,
-                            groupId = group?.id
-                        )
-                    } else null
-
-                    previewRows.add(
-                        StudentImportPreviewRow(
-                            sourceRow = raw.sourceRow,
-                            fullName = raw.fullName,
-                            gradeName = raw.gradeName,
-                            parentPhone = raw.parentPhone,
-                            groupName = raw.groupName,
-                            student = student,
-                            error = error,
-                            duplicateReason = duplicateReason
-                        )
-                    )
+            val archivedDuplicate = if (grade == null || normalizedName.isBlank()) null else
+                archivedStudents.firstOrNull {
+                    normalizeText(it.fullName) == normalizedName && it.gradeId == grade.id
                 }
+            val duplicateWithinFile = error == null && nameGradeKey in seenKeys
+            if (
+                error == null &&
+                normalizedName.isNotBlank() &&
+                grade != null &&
+                activeDuplicate == null &&
+                archivedDuplicate == null
+            ) {
+                seenKeys.add(nameGradeKey)
+            }
+
+            val duplicateReason = when {
+                error != null -> null
+                activeDuplicate != null -> "الطالب موجود بالفعل في القائمة النشطة."
+                archivedDuplicate != null -> "الطالب موجود في الأرشيف؛ استرجعه بدل إنشاء نسخة جديدة."
+                duplicateWithinFile -> "هذا الاسم والصف مكرران داخل الملف."
+                else -> null
+            }
+
+            val student = if (error == null && grade != null) {
+                Student(
+                    fullName = raw.fullName.trim(),
+                    gradeId = grade.id,
+                    parentPhone = raw.parentPhone.trim(),
+                    hasWhatsApp = raw.hasWhatsApp && raw.parentPhone.isNotBlank(),
+                    alternativePhone = raw.alternativePhone,
+                    groupId = group?.id
+                )
+            } else null
+
+            previewRows.add(
+                StudentImportPreviewRow(
+                    sourceRow = raw.sourceRow,
+                    fullName = raw.fullName,
+                    gradeName = raw.gradeName,
+                    parentPhone = raw.parentPhone,
+                    groupName = raw.groupName,
+                    student = student,
+                    error = error,
+                    duplicateReason = duplicateReason
+                )
+            )
+        }
 
         return StudentImportPreview(fileName, previewRows)
     }
 
     fun confirmImport() {
-        val preview = _uiState.value.importPreview ?: return
+        if (_uiState.value.isBulkProcessing || !confirmImportInFlight.compareAndSet(false, true)) return
+        val preview = _uiState.value.importPreview
+        if (preview == null) {
+            confirmImportInFlight.set(false)
+            return
+        }
         val candidates = preview.rows.filter { it.canImport }.mapNotNull { it.student }
         if (candidates.isEmpty()) {
+            confirmImportInFlight.set(false)
             _uiState.update { it.copy(bulkMessage = "لا توجد صفوف صالحة جديدة للاستيراد.", isBulkError = true) }
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isBulkProcessing = true, bulkMessage = null, isBulkError = false) }
-            val result = studentRepository.addStudentsBulk(candidates)
-            _uiState.update { current ->
-                current.copy(
-                    isBulkProcessing = false,
-                    importPreview = null,
-                    isBulkError = result.isFailure,
-                    bulkMessage = result.fold(
-                        onSuccess = { count -> "تم حفظ $count طالب محليًا. ستتم مزامنة البيانات تلقائيًا عند توفر الإنترنت." },
-                        onFailure = { error -> error.toArabicErrorMessage() }
+            try {
+                _uiState.update {
+                    it.copy(
+                        isBulkProcessing = true,
+                        bulkMessage = null,
+                        isBulkError = false,
+                        importErrorMessage = null
                     )
-                )
+                }
+                val result = studentRepository.addStudentsBulk(candidates)
+                if (result.isSuccess) {
+                    val count = result.getOrThrow()
+                    _uiState.update { current ->
+                        current.copy(
+                            isBulkProcessing = false,
+                            importPreview = null,
+                            importErrorMessage = null,
+                            isBulkError = false,
+                            bulkMessage = "تم حفظ $count طالب محليًا، وجارٍ مزامنتهم مع قاعدة البيانات عند توفر الإنترنت."
+                        )
+                    }
+                    refresh()
+                } else {
+                    val errorMsg = result.exceptionOrNull()?.toArabicErrorMessage()
+                        ?: "تعذر حفظ الطلاب المستوردين."
+                    _uiState.update { current ->
+                        current.copy(
+                            isBulkProcessing = false,
+                            isBulkError = true,
+                            bulkMessage = errorMsg
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                val errorMsg = t.toArabicErrorMessage()
+                _uiState.update { current ->
+                    current.copy(
+                        isBulkProcessing = false,
+                        isBulkError = true,
+                        bulkMessage = errorMsg
+                    )
+                }
+            } finally {
+                confirmImportInFlight.set(false)
             }
-            if (result.isSuccess) refresh()
         }
     }
 

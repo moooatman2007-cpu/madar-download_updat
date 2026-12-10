@@ -1,20 +1,42 @@
 package com.example
 
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.ProviderInfo
+import android.content.res.AssetFileDescriptor
+import android.database.Cursor
+import android.database.MatrixCursor
+import android.net.Uri
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
+import androidx.test.core.app.ApplicationProvider
+import com.example.ui.students.StudentImportFileReader
 import com.example.ui.students.StudentImportParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
 class StudentImportParserTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun parsesArabicCsvAndQuotedNames() {
@@ -194,6 +216,219 @@ class StudentImportParserTest {
 
         assertTrue(error?.message.orEmpty().contains("XLS"))
         assertTrue(error?.message.orEmpty().contains("XLSX"))
+    }
+
+    @Test
+    fun parsesTabDelimiterAndExcelSepDirectivePreservingLineNumbers() {
+        val sepCsv = listOf(
+            "sep=;",
+            "Student Name;Grade;Parent Phone;Group",
+            "خالد حسن;الصف الأول الإعدادي;01055556666;مجموعة السبت"
+        ).joinToString("\n")
+        val sepRow = StudentImportParser.parse(sepCsv.toByteArray(StandardCharsets.UTF_8)).single()
+        assertEquals("خالد حسن", sepRow.fullName)
+        assertEquals(3, sepRow.sourceRow)
+        assertEquals("مجموعة السبت", sepRow.groupName)
+
+        val tabCsv = "Full Name\tClass\tPhone\nسارة محمود\tالصف الأول الإعدادي\t01122334455"
+        val tabRow = StudentImportParser.parse(tabCsv.toByteArray(StandardCharsets.UTF_8)).single()
+        assertEquals("سارة محمود", tabRow.fullName)
+        assertEquals("01122334455", tabRow.parentPhone)
+    }
+
+    @Test
+    fun parsesUtf16BeCsvAndScientificOrDecimalPhoneNumbers() {
+        val csv = listOf(
+            "اسم الطالب,الصف,رقم ولي الأمر,رقم بديل",
+            "كريم طارق,الصف الثاني الابتدائي,1.012345678E+09,1198765432.0"
+        ).joinToString("\n")
+        val bytes = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + csv.toByteArray(StandardCharsets.UTF_16BE)
+
+        val row = StudentImportParser.parse(bytes).single()
+
+        assertEquals("كريم طارق", row.fullName)
+        assertEquals("01012345678", row.parentPhone)
+        assertEquals("01198765432", row.alternativePhone)
+    }
+
+    @Test
+    fun usesDefaultGradeNameOnlyWhenGradeColumnMissing() {
+        val csvWithoutGrade = "اسم الطالب,رقم ولي الأمر\nنور الهدى,01011112222"
+        val rows = StudentImportParser.parse(
+            bytes = csvWithoutGrade.toByteArray(StandardCharsets.UTF_8),
+            defaultGradeName = "الصف الثالث الإعدادي"
+        )
+        assertEquals("الصف الثالث الإعدادي", rows.single().gradeName)
+
+        // When grade column exists and cell is blank, it must NOT silently guess defaultGradeName.
+        val csvWithBlankGradeCell = "اسم الطالب,الصف,رقم ولي الأمر\nنور الهدى,,01011112222"
+        val rowsWithGradeCol = StudentImportParser.parse(
+            bytes = csvWithBlankGradeCell.toByteArray(StandardCharsets.UTF_8),
+            defaultGradeName = "الصف الثالث الإعدادي"
+        )
+        assertEquals("", rowsWithGradeCol.single().gradeName)
+    }
+
+    @Test
+    fun parsesNamespacedXlsxCustomSheetPathSkippingPhoneticAndReadingBooleanAndSequentialCells() {
+        val sharedStringsXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <x:sst xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <x:si><x:t>عمر شريف</x:t><x:rPh sb="0" eb="3"><x:t>EXTRA_PHONETIC</x:t></x:rPh></x:si>
+            </x:sst>
+        """.trimIndent()
+        val workbookXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <x:workbook xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+              xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <x:sheets>
+                <x:sheet name="Roster" sheetId="1" r:id="rId9"/>
+              </x:sheets>
+            </x:workbook>
+        """.trimIndent()
+        val relsXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rId9" Type="worksheet" Target="worksheets/students.xml"/>
+            </Relationships>
+        """.trimIndent()
+        val sheetXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+              <x:sheetData>
+                <x:row r="1">
+                  <x:c t="inlineStr"><x:is><x:t>اسم الطالب</x:t></x:is></x:c>
+                  <x:c t="inlineStr"><x:is><x:t>الصف</x:t></x:is></x:c>
+                  <x:c t="inlineStr"><x:is><x:t>رقم ولي الأمر</x:t></x:is></x:c>
+                  <x:c t="inlineStr"><x:is><x:t>واتساب</x:t></x:is></x:c>
+                </x:row>
+                <x:row r="2">
+                  <x:c t="s"><x:v>0</x:v></x:c>
+                  <x:c t="inlineStr"><x:is><x:t>الصف الأول الثانوي</x:t></x:is></x:c>
+                  <x:c><x:v>1044445555</x:v></x:c>
+                  <x:c t="b"><x:v>0</x:v></x:c>
+                </x:row>
+              </x:sheetData>
+            </x:worksheet>
+        """.trimIndent()
+
+        val bytes = zipOf(
+            "xl/sharedStrings.xml" to sharedStringsXml,
+            "xl/workbook.xml" to workbookXml,
+            "xl/_rels/workbook.xml.rels" to relsXml,
+            "xl/worksheets/students.xml" to sheetXml
+        )
+        val row = StudentImportParser.parse(bytes).single()
+
+        assertEquals("عمر شريف", row.fullName)
+        assertEquals("الصف الأول الثانوي", row.gradeName)
+        assertEquals("01044445555", row.parentPhone)
+        assertFalse(row.hasWhatsApp)
+    }
+
+    @Test
+    fun rejectsCorruptZipAndEncryptedWorkbookClearly() {
+        val corruptZip = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x00, 0x7F, 0x11)
+        val corruptErr = runCatching { StudentImportParser.parse(corruptZip) }.exceptionOrNull()
+        assertTrue(corruptErr != null && corruptErr.message.orEmpty().isNotBlank())
+
+        val encryptedBytes = zipOf("EncryptedPackage" to "locked", "EncryptionInfo" to "meta")
+        val encryptedErr = runCatching { StudentImportParser.parse(encryptedBytes) }.exceptionOrNull()
+        assertTrue(encryptedErr?.message.orEmpty().contains("كلمة مرور"))
+    }
+
+    @Test
+    fun keepsMalformedDataRowsWithExactSourceRowNumbers() {
+        val csv = listOf(
+            "اسم الطالب,الصف,رقم ولي الأمر",
+            ",الصف الأول الابتدائي,01012345678",
+            "أحمد كامل,,01112345678",
+            "",
+            "سلمى أيمن,الصف الأول الابتدائي,01212345678"
+        ).joinToString("\n")
+
+        val rows = StudentImportParser.parse(csv.toByteArray(StandardCharsets.UTF_8))
+        assertEquals(3, rows.size)
+        assertEquals(2, rows[0].sourceRow)
+        assertEquals("", rows[0].fullName)
+        assertEquals(3, rows[1].sourceRow)
+        assertEquals("", rows[1].gradeName)
+        assertEquals(5, rows[2].sourceRow)
+        assertEquals("سلمى أيمن", rows[2].fullName)
+    }
+
+    @Test
+    fun fileReaderReadsFileAndVirtualGoogleSheetsContentProvidersAndRejectsUnsupported() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val csvFile = tempFolder.newFile("roster.csv").apply {
+            writeText("اسم الطالب,الصف\nياسين,الصف الأول الابتدائي", StandardCharsets.UTF_8)
+        }
+        val (readBytes, readName) = StudentImportFileReader.read(context, Uri.fromFile(csvFile))
+        assertEquals("roster.csv", readName)
+        assertEquals("ياسين", StudentImportParser.parse(readBytes).single().fullName)
+
+        val pdfFile = tempFolder.newFile("notes.pdf").apply { writeBytes(byteArrayOf(0x25, 0x50, 0x44, 0x46)) }
+        val pdfErr = runCatching { StudentImportFileReader.read(context, Uri.fromFile(pdfFile)) }.exceptionOrNull()
+        assertTrue(pdfErr?.message.orEmpty().contains("غير مدعوم"))
+
+        val emptyFile = tempFolder.newFile("empty.csv").apply { writeBytes(ByteArray(0)) }
+        val emptyErr = runCatching { StudentImportFileReader.read(context, Uri.fromFile(emptyFile)) }.exceptionOrNull()
+        assertTrue(emptyErr?.message.orEmpty().contains("فارغ"))
+
+        // Virtual Drive spreadsheet provider exported via openTypedAssetFileDescriptor
+        val exportedFile = tempFolder.newFile("drive_export.csv").apply {
+            writeText("اسم الطالب,الصف\nملك خالد,الصف الثاني الإعدادي", StandardCharsets.UTF_8)
+        }
+        FakeVirtualDriveProvider.targetFile = exportedFile
+        val providerInfo = ProviderInfo().apply {
+            authority = "com.example.test.virtualdrive"
+            exported = false
+        }
+        Robolectric.buildContentProvider(FakeVirtualDriveProvider::class.java).create(providerInfo)
+
+        val virtualUri = Uri.parse("content://com.example.test.virtualdrive/document/sheet_1")
+        val (virtualBytes, virtualName) = StudentImportFileReader.read(context, virtualUri)
+        assertTrue(virtualName.endsWith(".csv"))
+        assertEquals("ملك خالد", StudentImportParser.parse(virtualBytes).single().fullName)
+    }
+
+    class FakeVirtualDriveProvider : ContentProvider() {
+        companion object {
+            var targetFile: File? = null
+        }
+
+        override fun onCreate(): Boolean = true
+
+        override fun query(
+            uri: Uri,
+            projection: Array<out String>?,
+            selection: String?,
+            selectionArgs: Array<out String>?,
+            sortOrder: String?
+        ): Cursor {
+            return MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply {
+                addRow(arrayOf("Google Sheet Export"))
+            }
+        }
+
+        override fun getType(uri: Uri): String = "application/vnd.google-apps.spreadsheet"
+
+        override fun getStreamTypes(uri: Uri, mimeTypeFilter: String): Array<String> =
+            arrayOf("text/csv")
+
+        override fun openTypedAssetFile(
+            uri: Uri,
+            mimeTypeFilter: String,
+            opts: Bundle?
+        ): AssetFileDescriptor {
+            val file = requireNotNull(targetFile)
+            val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+            return AssetFileDescriptor(pfd, 0, AssetFileDescriptor.UNKNOWN_LENGTH)
+        }
+
+        override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+        override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+        override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
     }
 
     private fun zipOf(vararg entries: Pair<String, String>): ByteArray {

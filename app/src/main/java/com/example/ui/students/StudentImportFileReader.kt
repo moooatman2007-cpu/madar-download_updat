@@ -21,6 +21,11 @@ object StudentImportFileReader {
         "text/plain"
     )
 
+    private val LEGACY_XLS_SIGNATURE = byteArrayOf(
+        0xD0.toByte(), 0xCF.toByte(), 0x11.toByte(), 0xE0.toByte(),
+        0xA1.toByte(), 0xB1.toByte(), 0x1A.toByte(), 0xE1.toByte()
+    )
+
     private val UNSUPPORTED_EXTENSIONS = listOf(
         ".pdf", ".doc", ".docx", ".ppt", ".pptx",
         ".jpg", ".jpeg", ".png", ".webp", ".gif",
@@ -37,11 +42,20 @@ object StudentImportFileReader {
         }.getOrNull()
 
         val rawName = queriedName?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.substringAfterLast(':')
+                ?.takeIf { it.isNotBlank() }
             ?: "ملف الطلاب"
 
-        val mimeType = runCatching { resolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+        val mimeType = runCatching { resolver.getType(uri) }
+            .getOrNull()
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase()
+            .orEmpty()
         val lowerName = rawName.lowercase()
+        val extension = lowerName.substringAfterLast('.', "")
 
         if (UNSUPPORTED_EXTENSIONS.any { lowerName.endsWith(it) } ||
             mimeType == "application/pdf" ||
@@ -52,12 +66,15 @@ object StudentImportFileReader {
             throw IllegalArgumentException("نوع الملف غير مدعوم. استخدم ملف Excel بصيغة XLSX أو CSV.")
         }
 
-        val (stream, resolvedName) = openStreamWithFallbacks(resolver, uri, rawName, mimeType)
-            ?: if (mimeType.startsWith("application/vnd.google-apps.")) {
-                throw IllegalArgumentException("الملف المختار من Google Drive بصيغة سحابية. نزّله أو صدّره بصيغة XLSX أو CSV ثم أعد المحاولة.")
-            } else {
-                throw IllegalArgumentException("تعذر فتح الملف المحدد. جرّب اختيار الملف من «التنزيلات» أو مدير الملفات.")
-            }
+        val (stream, candidateName) = try {
+            openStreamWithFallbacks(resolver, uri, rawName, mimeType)
+        } catch (se: SecurityException) {
+            throw IllegalArgumentException("تعذر الوصول إلى الملف بسبب انتهاء صلاحية الإذن. أعد اختيار الملف من الجهاز.", se)
+        } ?: if (mimeType.startsWith("application/vnd.google-apps.")) {
+            throw IllegalArgumentException("الملف المختار من Google Drive بصيغة سحابية. نزّله أو صدّره بصيغة XLSX أو CSV ثم أعد المحاولة.")
+        } else {
+            throw IllegalArgumentException("تعذر فتح الملف المحدد. جرّب اختيار الملف من «التنزيلات» أو مدير الملفات.")
+        }
 
         val bytes = stream.use { input ->
             val output = ByteArrayOutputStream()
@@ -74,6 +91,28 @@ object StudentImportFileReader {
         }
 
         require(bytes.isNotEmpty()) { "الملف المحدد فارغ." }
+
+        val isZip = bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
+        val isLegacyXls = bytes.size >= LEGACY_XLS_SIGNATURE.size &&
+            LEGACY_XLS_SIGNATURE.indices.all { idx -> bytes[idx] == LEGACY_XLS_SIGNATURE[idx] }
+
+        require(extension != "xls" && !isLegacyXls) {
+            "الملف بصيغة Excel القديمة XLS. افتحه في Excel أو Google Sheets واحفظه بصيغة XLSX أو CSV ثم أعد المحاولة."
+        }
+
+        val openXmlMimeTypes = setOf(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-excel.sheet.macroenabled.12"
+        )
+        if (extension in setOf("xlsx", "xlsm") || mimeType in openXmlMimeTypes) {
+            require(isZip) { "ملف Excel غير مكتمل أو تالف. أعد حفظه بصيغة XLSX." }
+        }
+
+        val resolvedName = when {
+            candidateName.contains('.') -> candidateName
+            isZip -> "$candidateName.xlsx"
+            else -> "$candidateName.csv"
+        }
         return bytes to resolvedName
     }
 
@@ -88,16 +127,42 @@ object StudentImportFileReader {
             openExportedVirtualStream(resolver, uri, rawName)?.let { return it }
         }
 
-        runCatching { resolver.openInputStream(uri) }.getOrNull()?.let { return it to rawName }
+        var securityFailure: SecurityException? = null
 
-        runCatching { resolver.openAssetFileDescriptor(uri, "r")?.createInputStream() }
-            .getOrNull()
-            ?.let { return it to rawName }
+        try {
+            resolver.openInputStream(uri)?.let { return it to rawName }
+        } catch (se: SecurityException) {
+            securityFailure = se
+        } catch (_: Throwable) {
+            // Try fallback descriptor strategies below.
+        }
 
-        runCatching {
-            val pfd: ParcelFileDescriptor = resolver.openFileDescriptor(uri, "r") ?: return@runCatching null
-            ParcelFileDescriptor.AutoCloseInputStream(pfd)
-        }.getOrNull()?.let { return it to rawName }
+        try {
+            val afd = resolver.openAssetFileDescriptor(uri, "r")
+            if (afd != null) {
+                return try {
+                    afd.createInputStream() to rawName
+                } catch (t: Throwable) {
+                    runCatching { afd.close() }
+                    throw t
+                }
+            }
+        } catch (se: SecurityException) {
+            securityFailure = securityFailure ?: se
+        } catch (_: Throwable) {
+            // Continue to next fallback.
+        }
+
+        try {
+            val pfd: ParcelFileDescriptor? = resolver.openFileDescriptor(uri, "r")
+            if (pfd != null) {
+                return ParcelFileDescriptor.AutoCloseInputStream(pfd) to rawName
+            }
+        } catch (se: SecurityException) {
+            securityFailure = securityFailure ?: se
+        } catch (_: Throwable) {
+            // Continue to next fallback.
+        }
 
         if (uri.scheme.equals("file", ignoreCase = true)) {
             val filePath = uri.path
@@ -110,6 +175,7 @@ object StudentImportFileReader {
         }
 
         openExportedVirtualStream(resolver, uri, rawName)?.let { return it }
+        if (securityFailure != null) throw securityFailure
         return null
     }
 
@@ -129,9 +195,16 @@ object StudentImportFileReader {
                 it.contains("csv", ignoreCase = true)
         } ?: return null
 
-        val stream = runCatching {
-            resolver.openTypedAssetFileDescriptor(uri, preferredMime, null)?.createInputStream()
+        val afd = runCatching {
+            resolver.openTypedAssetFileDescriptor(uri, preferredMime, null)
         }.getOrNull() ?: return null
+
+        val stream = try {
+            afd.createInputStream()
+        } catch (t: Throwable) {
+            runCatching { afd.close() }
+            return null
+        }
 
         val resolvedName = when {
             rawName.contains('.') -> rawName

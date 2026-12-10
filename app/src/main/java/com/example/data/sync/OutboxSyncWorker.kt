@@ -219,6 +219,14 @@ class OutboxSyncWorker(
             return e is SecurityException || e is IllegalArgumentException
         }
 
+        private fun isDuplicateKeyError(e: Exception): Boolean {
+            val message = e.message?.lowercase().orEmpty()
+            return message.contains("23505") ||
+                message.contains("duplicate key") ||
+                message.contains("already exists") ||
+                message.contains("409")
+        }
+
         private suspend fun dispatchOperation(
             op: OutboxEntity,
             db: AppDatabase,
@@ -319,7 +327,15 @@ class OutboxSyncWorker(
                             alternativePhone = req.alternativePhone,
                             groupId = req.groupId
                         )
-                        val created = remotes.studentRemote.insertStudent(insertDto)
+                        val created = try {
+                            remotes.studentRemote.insertStudent(insertDto)
+                        } catch (e: Exception) {
+                            if (isDuplicateKeyError(e)) {
+                                remotes.studentRemote.fetchStudentById(teacherId, insertDto.id) ?: throw e
+                            } else {
+                                throw e
+                            }
+                        }
                         val existingLocal = db.studentDao().getStudentByIdSync(teacherId, created.studentId)
                         val merged = if (created.groupId == null && existingLocal?.groupId != null) {
                             created.copy(groupId = existingLocal.groupId)

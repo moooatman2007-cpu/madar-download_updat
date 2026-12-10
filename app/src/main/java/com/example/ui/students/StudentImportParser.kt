@@ -4,16 +4,22 @@ import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import java.io.StringReader
+import java.math.BigDecimal
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
 import java.nio.charset.StandardCharsets
+import java.util.zip.ZipEntry
+import java.util.zip.ZipException
+import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
 
 /**
  * Dependency-free reader for Excel OpenXML (.xlsx/.xlsm) and CSV files.
- * It accepts UTF-8, UTF-16 and legacy Arabic Windows-1256 CSV exports.
+ * It accepts UTF-8, UTF-16LE/BE and legacy Arabic Windows-1256 CSV exports.
  * Formulas, formatting and macros are ignored; cached cell values are imported.
  */
 data class StudentImportRawRow(
@@ -29,7 +35,8 @@ data class StudentImportRawRow(
 object StudentImportParser {
     private const val MAX_IMPORT_BYTES = 10 * 1024 * 1024
     private const val MAX_EXPANDED_XLSX_BYTES = 20 * 1024 * 1024
-    private const val MAX_HEADER_SCAN_ROWS = 20
+    private const val MAX_HEADER_SCAN_ROWS = 25
+    private const val REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
     private val legacyXlsSignature = byteArrayOf(
         0xD0.toByte(), 0xCF.toByte(), 0x11.toByte(), 0xE0.toByte(),
@@ -38,17 +45,18 @@ object StudentImportParser {
 
     private val studentNameHeaders = setOf(
         "الاسم", "اسمالطالب", "اسم", "اسمالطالببالكامل", "الاسمبالكامل",
-        "اسم الطالب رباعي".let(::normalizeHeader), "studentname", "studentfullname",
-        "fullname", "student", "name"
+        "اسمالطالبثلاثي", "اسمالطالبررباعي", "اسمالطالبرباعي", "الاسمرباعي", "الاسمثلاثي",
+        "studentname", "studentfullname", "fullname", "student", "name"
     )
 
     private val gradeHeaders = setOf(
         "الصف", "الصفالدراسي", "الصفالحالي", "المرحلة", "المرحلةالدراسية",
-        "الصفالمستوى", "grade", "gradename", "gradelevel", "class", "classroom",
-        "schoolgrade"
+        "المرحله", "المرحلهالدراسيه", "الصفالمستوى", "المستوى", "المستوي",
+        "grade", "gradename", "gradelevel", "class", "classname", "classroom",
+        "schoolgrade", "level", "stage"
     )
 
-    fun parse(bytes: ByteArray): List<StudentImportRawRow> {
+    fun parse(bytes: ByteArray, defaultGradeName: String? = null): List<StudentImportRawRow> {
         require(bytes.isNotEmpty()) { "الملف فارغ." }
         require(bytes.size <= MAX_IMPORT_BYTES) { "حجم الملف أكبر من 10 ميجابايت." }
         require(!isLegacyXls(bytes)) {
@@ -60,7 +68,7 @@ object StudentImportParser {
         } else {
             parseCsv(decodeCsv(bytes))
         }
-        return toStudentRows(rows)
+        return toStudentRows(rows, defaultGradeName)
     }
 
     private fun isZipFile(bytes: ByteArray): Boolean =
@@ -87,7 +95,7 @@ object StudentImportParser {
             return String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE)
         }
 
-        // Some CSV providers omit the BOM even though Excel wrote UTF-16.
+        // Some CSV exporters write UTF-16 without a BOM.
         if (bytes.size >= 4 && bytes[1] == 0.toByte() && bytes[3] == 0.toByte()) {
             return String(bytes, StandardCharsets.UTF_16LE)
         }
@@ -107,6 +115,23 @@ object StudentImportParser {
             .onUnmappableCharacter(CodingErrorAction.REPLACE)
             .decode(ByteBuffer.wrap(bytes))
             .toString()).removePrefix("\uFEFF")
+    }
+
+    private fun extractExcelSepDirective(content: String): Pair<Char?, Int> {
+        val firstNewline = content.indexOfAny(charArrayOf('\n', '\r'))
+        val firstLine = (if (firstNewline >= 0) content.substring(0, firstNewline) else content)
+            .removePrefix("\uFEFF")
+            .trim()
+        val match = Regex("^sep=(.)$", RegexOption.IGNORE_CASE).matchEntire(firstLine)
+            ?: return null to 0
+        val delimiter = match.groupValues[1].firstOrNull() ?: return null to 0
+        var resumeIndex = if (firstNewline >= 0) firstNewline + 1 else content.length
+        if (firstNewline >= 0 && content[firstNewline] == '\r' &&
+            resumeIndex < content.length && content[resumeIndex] == '\n'
+        ) {
+            resumeIndex++
+        }
+        return delimiter to resumeIndex
     }
 
     private fun detectCsvDelimiter(content: String): Char {
@@ -137,17 +162,23 @@ object StudentImportParser {
     }
 
     private fun parseCsv(content: String): List<List<String>> {
-        val delimiter = detectCsvDelimiter(content)
+        val (explicitDelimiter, startOffset) = extractExcelSepDirective(content)
+        val body = if (startOffset > 0) content.substring(startOffset) else content
+        val delimiter = explicitDelimiter ?: detectCsvDelimiter(body)
         val rows = mutableListOf<List<String>>()
+        if (startOffset > 0) {
+            // Preserve 1-based physical file row numbers when sep= directive occupies line 1.
+            rows.add(emptyList())
+        }
         val row = mutableListOf<String>()
         val cell = StringBuilder()
         var insideQuotes = false
         var i = 0
 
-        while (i < content.length) {
-            val char = content[i]
+        while (i < body.length) {
+            val char = body[i]
             when {
-                char == '"' && insideQuotes && i + 1 < content.length && content[i + 1] == '"' -> {
+                char == '"' && insideQuotes && i + 1 < body.length && body[i + 1] == '"' -> {
                     cell.append('"')
                     i++
                 }
@@ -161,7 +192,7 @@ object StudentImportParser {
                     cell.setLength(0)
                     rows.add(row.toList())
                     row.clear()
-                    if (char == '\r' && i + 1 < content.length && content[i + 1] == '\n') i++
+                    if (char == '\r' && i + 1 < body.length && body[i + 1] == '\n') i++
                 }
                 else -> cell.append(char)
             }
@@ -179,34 +210,18 @@ object StudentImportParser {
     }
 
     private fun parseXlsx(bytes: ByteArray): List<List<String>> {
-        val entries = mutableMapOf<String, ByteArray>()
-        var expandedBytes = 0
-        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
-                val name = entry.name.replace('\\', '/')
-                val shouldRead = !entry.isDirectory && (
-                    name == "xl/sharedStrings.xml" ||
-                    name == "xl/workbook.xml" ||
-                    name == "xl/_rels/workbook.xml.rels" ||
-                    name.matches(Regex("xl/worksheets/sheet\\d+\\.xml"))
-                )
-                if (shouldRead) {
-                    val output = ByteArrayOutputStream()
-                    val buffer = ByteArray(8 * 1024)
-                    while (true) {
-                        val count = zip.read(buffer)
-                        if (count < 0) break
-                        expandedBytes += count
-                        require(expandedBytes <= MAX_EXPANDED_XLSX_BYTES) {
-                            "محتويات ملف Excel أكبر من الحد المسموح. قلّل حجم الملف أو قسّمه."
-                        }
-                        output.write(buffer, 0, count)
-                    }
-                    entries[name] = output.toByteArray()
-                }
-                zip.closeEntry()
-            }
+        val entries = try {
+            readZipViaCentralDirectory(bytes) ?: readZipViaStream(bytes)
+        } catch (e: ZipException) {
+            throw IllegalArgumentException("ملف Excel تالف أو غير مكتمل. أعد حفظه بصيغة XLSX أو CSV.", e)
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalArgumentException("تعذر فتح ملف Excel. تأكد أنه بصيغة XLSX غير تالفة.", e)
+        }
+
+        if (entries.containsKey("encryptioninfo") || entries.containsKey("encryptedpackage")) {
+            throw IllegalArgumentException("ملف Excel محمي بكلمة مرور. افتحه وأزل الحماية ثم أعد حفظه بصيغة XLSX.")
         }
 
         val worksheetPaths = resolveVisibleWorksheets(entries)
@@ -214,50 +229,152 @@ object StudentImportParser {
             throw IllegalArgumentException("لم أجد ورقة بيانات داخل ملف Excel. تأكد أن الملف بصيغة XLSX سليمة.")
         }
 
-        val sharedStrings = entries["xl/sharedStrings.xml"]
-            ?.let { parseSharedStrings(String(it, StandardCharsets.UTF_8)) }
+        val sharedStrings = entries["xl/sharedstrings.xml"]
+            ?.let { parseSharedStrings(decodeXmlBytes(it)) }
             .orEmpty()
         val parsedWorksheets = worksheetPaths.mapNotNull { sheetPath ->
-            entries[sheetPath]?.let { bytes ->
+            entries[sheetPath]?.let { sheetBytes ->
                 runCatching {
-                    parseWorksheet(String(bytes, StandardCharsets.UTF_8), sharedStrings)
+                    parseWorksheet(decodeXmlBytes(sheetBytes), sharedStrings)
                 }.getOrNull()
             }
         }
-        return parsedWorksheets.firstOrNull(::containsStudentHeaders)
-            ?: parsedWorksheets.firstOrNull()
-            ?: throw IllegalArgumentException("تعذر قراءة أوراق ملف Excel.")
+        return parsedWorksheets.firstOrNull { rows ->
+            containsStudentHeaders(rows)
+        } ?: parsedWorksheets.firstOrNull { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("تعذر قراءة أوراق ملف Excel أو أن الورقة فارغة.")
+    }
+
+    private fun normalizeZipEntryName(raw: String): String =
+        raw.replace('\\', '/').removePrefix("/").lowercase()
+
+    private fun isRelevantXlsxEntry(normalizedName: String): Boolean =
+        normalizedName == "encryptioninfo" ||
+            normalizedName == "encryptedpackage" ||
+            normalizedName == "xl/sharedstrings.xml" ||
+            normalizedName == "xl/workbook.xml" ||
+            normalizedName == "xl/_rels/workbook.xml.rels" ||
+            (normalizedName.startsWith("xl/worksheets/") && normalizedName.endsWith(".xml"))
+
+    private fun readZipViaCentralDirectory(bytes: ByteArray): Map<String, ByteArray>? {
+        val tempFile = runCatching { File.createTempFile("madar_import_", ".xlsx") }.getOrNull()
+            ?: return null
+        return try {
+            tempFile.writeBytes(bytes)
+            ZipFile(tempFile).use { zipFile ->
+                val entries = mutableMapOf<String, ByteArray>()
+                var expandedBytes = 0
+                val enumEntries = zipFile.entries()
+                while (enumEntries.hasMoreElements()) {
+                    val entry: ZipEntry = enumEntries.nextElement()
+                    val name = normalizeZipEntryName(entry.name)
+                    if (!entry.isDirectory && isRelevantXlsxEntry(name)) {
+                        zipFile.getInputStream(entry).use { input ->
+                            val (data, total) = readLimitedEntry(input, expandedBytes)
+                            expandedBytes = total
+                            entries[name] = data
+                        }
+                    }
+                }
+                entries.takeIf { it.isNotEmpty() }
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
+
+    private fun readZipViaStream(bytes: ByteArray): Map<String, ByteArray> {
+        val entries = mutableMapOf<String, ByteArray>()
+        var expandedBytes = 0
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                val name = normalizeZipEntryName(entry.name)
+                if (!entry.isDirectory && isRelevantXlsxEntry(name)) {
+                    val (data, total) = readLimitedEntry(zip, expandedBytes)
+                    expandedBytes = total
+                    entries[name] = data
+                }
+                zip.closeEntry()
+            }
+        }
+        return entries
+    }
+
+    private fun readLimitedEntry(input: InputStream, currentTotal: Int): Pair<ByteArray, Int> {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8 * 1024)
+        var total = currentTotal
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            total += count
+            require(total <= MAX_EXPANDED_XLSX_BYTES) {
+                "محتويات ملف Excel أكبر من الحد المسموح. قلّل حجم الملف أو قسّمه."
+            }
+            output.write(buffer, 0, count)
+        }
+        return output.toByteArray() to total
+    }
+
+    private fun decodeXmlBytes(bytes: ByteArray): String {
+        val raw = when {
+            bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+                String(bytes, 3, bytes.size - 3, StandardCharsets.UTF_8)
+            bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
+                String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16LE)
+            bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+                String(bytes, 2, bytes.size - 2, StandardCharsets.UTF_16BE)
+            else -> String(bytes, StandardCharsets.UTF_8)
+        }
+        return raw.removePrefix("\uFEFF")
+    }
+
+    private fun newXmlParser(xml: String): XmlPullParser {
+        val parser = Xml.newPullParser()
+        runCatching { parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true) }
+        parser.setInput(StringReader(xml.removePrefix("\uFEFF")))
+        return parser
     }
 
     private fun resolveVisibleWorksheets(entries: Map<String, ByteArray>): List<String> {
         val fallback = entries.keys
-            .filter { it.matches(Regex("xl/worksheets/sheet\\d+\\.xml")) }
-            .sortedBy { it.substringAfter("sheet").substringBefore(".xml").toIntOrNull() ?: Int.MAX_VALUE }
+            .filter { it.startsWith("xl/worksheets/") && it.endsWith(".xml") }
+            .sortedWith(
+                compareBy<String>(
+                    { path ->
+                        Regex("sheet(\\d+)\\.xml$").find(path)?.groupValues?.get(1)?.toIntOrNull()
+                            ?: Int.MAX_VALUE
+                    },
+                    { it }
+                )
+            )
 
-        val workbookXml = entries["xl/workbook.xml"]?.let { String(it, StandardCharsets.UTF_8) }
+        val workbookXml = entries["xl/workbook.xml"]?.let(::decodeXmlBytes)
             ?: return fallback
-        val relationshipsXml = entries["xl/_rels/workbook.xml.rels"]?.let { String(it, StandardCharsets.UTF_8) }
+        val relationshipsXml = entries["xl/_rels/workbook.xml.rels"]?.let(::decodeXmlBytes)
             ?: return fallback
         val relationshipIds = visibleSheetRelationshipIds(workbookXml)
         val ordered = relationshipIds.mapNotNull { relationshipId ->
             relationshipTarget(relationshipsXml, relationshipId)
                 ?.let(::normalizeWorksheetPath)
+                ?.lowercase()
                 ?.takeIf { entries.containsKey(it) }
         }
         return (ordered + fallback).distinct()
     }
 
     private fun visibleSheetRelationshipIds(workbookXml: String): List<String> {
-        val parser = Xml.newPullParser()
-        parser.setInput(StringReader(workbookXml))
+        val parser = newXmlParser(workbookXml)
         val ids = mutableListOf<String>()
         while (parser.eventType != XmlPullParser.END_DOCUMENT) {
             if (parser.eventType == XmlPullParser.START_TAG && parser.name == "sheet") {
                 val state = parser.getAttributeValue(null, "state")
                 if (state.isNullOrBlank() || state == "visible") {
-                    val relationshipId = parser.getAttributeValue(
-                        "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id"
-                    ) ?: parser.getAttributeValue(null, "r:id")
+                    val relationshipId = parser.getAttributeValue(REL_NS, "id")
+                        ?: parser.getAttributeValue(null, "r:id")
                         ?: parser.getAttributeValue(null, "id")
                     if (!relationshipId.isNullOrBlank()) ids.add(relationshipId)
                 }
@@ -268,8 +385,7 @@ object StudentImportParser {
     }
 
     private fun relationshipTarget(relationshipsXml: String, relationshipId: String): String? {
-        val parser = Xml.newPullParser()
-        parser.setInput(StringReader(relationshipsXml))
+        val parser = newXmlParser(relationshipsXml)
         while (parser.eventType != XmlPullParser.END_DOCUMENT) {
             if (parser.eventType == XmlPullParser.START_TAG && parser.name == "Relationship") {
                 val id = parser.getAttributeValue(null, "Id")
@@ -287,14 +403,18 @@ object StudentImportParser {
         rows.take(MAX_HEADER_SCAN_ROWS).any { row ->
             val headers = row.map(::normalizeHeader)
             findHeader(headers, studentNameHeaders) != null && findHeader(headers, gradeHeaders) != null
+        } || rows.take(MAX_HEADER_SCAN_ROWS).any { row ->
+            val headers = row.map(::normalizeHeader)
+            findHeader(headers, studentNameHeaders) != null
         }
 
     private fun normalizeWorksheetPath(target: String): String? {
         if (target.isBlank()) return null
-        val initialParts = if (target.startsWith("/")) {
-            target.removePrefix("/").split('/')
+        val cleaned = target.replace('\\', '/')
+        val initialParts = if (cleaned.startsWith("/")) {
+            cleaned.removePrefix("/").split('/')
         } else {
-            ("xl/" + target).split('/')
+            ("xl/" + cleaned).split('/')
         }
         val normalized = mutableListOf<String>()
         initialParts.forEach { part ->
@@ -304,15 +424,18 @@ object StudentImportParser {
                 else -> normalized.add(part)
             }
         }
-        return normalized.joinToString("/").takeIf { it.startsWith("xl/worksheets/") && it.endsWith(".xml") }
+        return normalized.joinToString("/").takeIf {
+            val lower = it.lowercase()
+            lower.startsWith("xl/worksheets/") && lower.endsWith(".xml")
+        }
     }
 
     private fun parseSharedStrings(xml: String): List<String> {
-        val parser = Xml.newPullParser()
-        parser.setInput(StringReader(xml))
+        val parser = newXmlParser(xml)
         val values = mutableListOf<String>()
         var inString = false
         var inText = false
+        var phoneticDepth = 0
         var current = StringBuilder()
 
         while (parser.eventType != XmlPullParser.END_DOCUMENT) {
@@ -320,17 +443,23 @@ object StudentImportParser {
                 XmlPullParser.START_TAG -> when (parser.name) {
                     "si" -> {
                         inString = true
+                        phoneticDepth = 0
                         current = StringBuilder()
                     }
-                    "t" -> if (inString) inText = true
+                    "rPh" -> if (inString) phoneticDepth++
+                    "t" -> if (inString && phoneticDepth == 0) inText = true
                 }
-                XmlPullParser.TEXT -> if (inString && inText) current.append(parser.text)
+                XmlPullParser.TEXT -> if (inString && inText && phoneticDepth == 0) {
+                    current.append(parser.text)
+                }
                 XmlPullParser.END_TAG -> when (parser.name) {
                     "t" -> inText = false
+                    "rPh" -> if (phoneticDepth > 0) phoneticDepth--
                     "si" -> {
                         values.add(current.toString())
                         inString = false
                         inText = false
+                        phoneticDepth = 0
                     }
                 }
             }
@@ -340,56 +469,91 @@ object StudentImportParser {
     }
 
     private fun parseWorksheet(xml: String, sharedStrings: List<String>): List<List<String>> {
-        val parser = Xml.newPullParser()
-        parser.setInput(StringReader(xml))
+        val parser = newXmlParser(xml)
         val rows = mutableListOf<List<String>>()
         var currentRow: MutableMap<Int, String>? = null
         var columnIndex = -1
+        var lastRowColumnIndex = -1
         var cellType: String? = null
         var value = StringBuilder()
         var inlineText = StringBuilder()
         var readingValue = false
         var readingInlineText = false
+        var inInlineString = false
+        var phoneticDepth = 0
 
         while (parser.eventType != XmlPullParser.END_DOCUMENT) {
             when (parser.eventType) {
                 XmlPullParser.START_TAG -> when (parser.name) {
-                    "row" -> currentRow = mutableMapOf()
+                    "row" -> {
+                        currentRow = mutableMapOf()
+                        lastRowColumnIndex = -1
+                    }
                     "c" -> {
-                        columnIndex = columnNumber(parser.getAttributeValue(null, "r").orEmpty())
+                        val ref = parser.getAttributeValue(null, "r").orEmpty()
+                        val resolvedIndex = columnNumber(ref)
+                        columnIndex = if (resolvedIndex >= 0) resolvedIndex else lastRowColumnIndex + 1
+                        lastRowColumnIndex = columnIndex
                         cellType = parser.getAttributeValue(null, "t")
                         value = StringBuilder()
                         inlineText = StringBuilder()
+                        inInlineString = false
+                        phoneticDepth = 0
                     }
+                    "is" -> inInlineString = true
+                    "rPh" -> if (inInlineString) phoneticDepth++
                     "v" -> readingValue = true
-                    "t" -> if (cellType == "inlineStr") readingInlineText = true
+                    "t" -> if ((inInlineString || cellType == "inlineStr") && phoneticDepth == 0) {
+                        readingInlineText = true
+                    }
                 }
                 XmlPullParser.TEXT -> {
                     if (readingValue) value.append(parser.text)
-                    if (readingInlineText) inlineText.append(parser.text)
+                    if (readingInlineText && phoneticDepth == 0) inlineText.append(parser.text)
                 }
                 XmlPullParser.END_TAG -> when (parser.name) {
                     "v" -> readingValue = false
                     "t" -> readingInlineText = false
+                    "rPh" -> if (phoneticDepth > 0) phoneticDepth--
+                    "is" -> {
+                        inInlineString = false
+                        phoneticDepth = 0
+                    }
                     "c" -> {
                         if (columnIndex >= 0) {
                             val resolved = when (cellType) {
-                                "s" -> sharedStrings.getOrNull(value.toString().toIntOrNull() ?: -1).orEmpty()
-                                "inlineStr", "str" -> inlineText.toString().ifBlank { value.toString() }
-                                else -> value.toString()
+                                "s" -> sharedStrings.getOrNull(value.toString().trim().toIntOrNull() ?: -1).orEmpty()
+                                "inlineStr" -> inlineText.toString().ifBlank { value.toString() }
+                                "str" -> inlineText.toString().ifBlank { value.toString() }
+                                "b" -> when (value.toString().trim()) {
+                                    "1" -> "نعم"
+                                    "0" -> "لا"
+                                    else -> value.toString()
+                                }
+                                else -> if (inInlineString || inlineText.isNotEmpty()) {
+                                    inlineText.toString()
+                                } else {
+                                    value.toString()
+                                }
                             }
                             currentRow?.set(columnIndex, resolved)
                         }
                         columnIndex = -1
                         cellType = null
+                        inInlineString = false
+                        phoneticDepth = 0
                     }
                     "row" -> {
                         val cells = currentRow.orEmpty()
                         val lastColumn = cells.keys.maxOrNull() ?: -1
                         if (lastColumn >= 0) {
                             rows.add((0..lastColumn).map { cells[it].orEmpty() })
+                        } else {
+                            // Keep empty row slot so sourceRow stays aligned with spreadsheet line numbers.
+                            rows.add(emptyList())
                         }
                         currentRow = null
+                        lastRowColumnIndex = -1
                     }
                 }
             }
@@ -408,42 +572,51 @@ object StudentImportParser {
         return result - 1
     }
 
-    private fun toStudentRows(rows: List<List<String>>): List<StudentImportRawRow> {
-        if (rows.size < 2) {
+    private fun toStudentRows(
+        rows: List<List<String>>,
+        defaultGradeName: String?
+    ): List<StudentImportRawRow> {
+        val nonEmptyRows = rows.count { row -> row.any { it.isNotBlank() } }
+        if (nonEmptyRows < 2) {
             throw IllegalArgumentException("الملف لا يحتوي على صفوف طلاب بعد صف العناوين.")
         }
 
         val headerCandidates = rows.take(MAX_HEADER_SCAN_ROWS).map { row -> row.map(::normalizeHeader) }
         val headerRowIndex = headerCandidates.indexOfFirst { headers ->
             findHeader(headers, studentNameHeaders) != null && findHeader(headers, gradeHeaders) != null
+        }.takeIf { it >= 0 } ?: headerCandidates.indexOfFirst { headers ->
+            findHeader(headers, studentNameHeaders) != null
         }
+
         if (headerRowIndex < 0) {
-            val firstHeaders = rows.first().map(::normalizeHeader)
-            if (findHeader(firstHeaders, studentNameHeaders) == null) {
-                throw IllegalArgumentException("لم أجد عمود اسم الطالب. استخدم عنوان «اسم الطالب» أو «Student Name».")
-            }
-            throw IllegalArgumentException("لم أجد عمود الصف الدراسي. استخدم عنوان «الصف» أو «Grade».")
+            throw IllegalArgumentException("لم أجد عمود اسم الطالب. استخدم عنوان «اسم الطالب» أو «Student Name».")
         }
 
         val headers = headerCandidates[headerRowIndex]
         val nameIndex = findHeader(headers, studentNameHeaders)
             ?: throw IllegalArgumentException("أضف عمودًا بعنوان «اسم الطالب» أو «Student Name».")
         val gradeIndex = findHeader(headers, gradeHeaders)
-            ?: throw IllegalArgumentException("أضف عمودًا بعنوان «الصف» أو «Grade».")
+        val resolvedDefaultGrade = defaultGradeName?.trim()?.takeIf { it.isNotBlank() }
+
+        if (gradeIndex == null && resolvedDefaultGrade == null) {
+            throw IllegalArgumentException("لم أجد عمود الصف الدراسي. استخدم عنوان «الصف» أو «Grade».")
+        }
+
         val phoneIndex = findHeader(headers, setOf(
-            "رقموليالامر", "موبايلوليالامر", "تليفونوليالامر", "هاتفوليالامر",
-            "رقمالهاتف", "رقمالموبايل", "الموبايل", "الهاتف", "التليفون",
-            "phone", "parentphone", "parentmobile", "mobile", "phonenumber"
+            "رقموليالامر", "موبايلوليالامر", "تليفونوليالامر", "هاتفوليالامر", "جوالوليالامر",
+            "رقمالهاتف", "رقمالموبايل", "رقمالجوال", "الموبايل", "الهاتف", "التليفون", "الجوال",
+            "تليفون", "هاتف", "موبايل", "تواصل", "رقمالتواصل",
+            "phone", "parentphone", "parentmobile", "mobile", "phonenumber", "contact", "tel"
         ))
         val alternativeIndex = findHeader(headers, setOf(
-            "رقمبديل", "هاتفبديل", "موبايلبديل", "رقمبديلوليالامر",
-            "alternativephone", "secondaryphone", "alternatephone"
+            "رقمبديل", "هاتفبديل", "موبايلبديل", "رقمبديلوليالامر", "تليفونبديل", "جوالبديل",
+            "alternativephone", "secondaryphone", "alternatephone", "altphone", "otherphone"
         ))
         val whatsAppIndex = findHeader(headers, setOf(
-            "واتساب", "رقممتاحعليواتساب", "هللديهواتساب", "whatsapp", "haswhatsapp", "whatsappenabled"
+            "واتساب", "واتس", "رقممتاحعليواتساب", "هللديهواتساب", "whatsapp", "haswhatsapp", "whatsappenabled"
         ))
         val groupIndex = findHeader(headers, setOf(
-            "المجموعة", "اسمالمجموعة", "المجموعه", "group", "groupname"
+            "المجموعة", "اسمالمجموعة", "المجموعه", "اسمالمجموعه", "مجموعة", "مجموعه", "group", "groupname"
         ))
 
         val dataRows = rows.withIndex()
@@ -460,7 +633,11 @@ object StudentImportParser {
             val sourceIndex = indexedRow.index
             val cells = indexedRow.value
             val name = cells.getOrNull(nameIndex).orEmpty().trim()
-            val grade = cells.getOrNull(gradeIndex).orEmpty().trim()
+            val grade = if (gradeIndex != null) {
+                cells.getOrNull(gradeIndex).orEmpty().trim()
+            } else {
+                resolvedDefaultGrade.orEmpty()
+            }
 
             val phone = normalizeEgyptianMobile(cells.getOrNull(phoneIndex ?: -1).orEmpty())
             val whatsAppRaw = cells.getOrNull(whatsAppIndex ?: -1).orEmpty().trim()
@@ -494,26 +671,42 @@ object StudentImportParser {
         .filter { it.isLetterOrDigit() }
 
     private fun normalizeEgyptianMobile(value: String): String {
-        val digits = value.map { char ->
+        val asciiDigitsValue = value.trim().map { char ->
             when (char) {
                 in '٠'..'٩' -> ('0'.code + (char - '٠')).toChar()
                 in '۰'..'۹' -> ('0'.code + (char - '۰')).toChar()
                 else -> char
             }
-        }.filter { it.isDigit() }.joinToString("")
+        }.joinToString("")
+
+        if (asciiDigitsValue.isBlank()) return ""
+
+        val expandedNumeric = when {
+            asciiDigitsValue.matches(Regex("^[+-]?\\d+(?:\\.\\d+)?[eE][+-]?\\d+$")) -> {
+                runCatching {
+                    BigDecimal(asciiDigitsValue).toPlainString().substringBefore('.')
+                }.getOrDefault(asciiDigitsValue)
+            }
+            asciiDigitsValue.matches(Regex("^\\+?\\d+\\.0+$")) -> {
+                asciiDigitsValue.substringBefore('.')
+            }
+            else -> asciiDigitsValue
+        }
+
+        val digits = expandedNumeric.filter { it.isDigit() }
         // Excel may drop the leading zero when an Egyptian mobile is stored as a number.
         return when {
             digits.length == 10 && digits.matches(Regex("1[0125]\\d{8}")) -> "0$digits"
-            digits.isNotEmpty() -> (if (value.trim().startsWith("+")) "+" else "") + digits
+            digits.isNotEmpty() -> (if (expandedNumeric.startsWith("+")) "+" else "") + digits
             else -> value.trim()
         }
     }
 
     private fun parseBoolean(value: String, default: Boolean): Boolean {
         if (value.isBlank()) return default
-        return when (value.trim().lowercase()) {
-            "1", "true", "yes", "y", "نعم", "متاح", "موجود" -> true
-            "0", "false", "no", "n", "لا", "غيرمتاح", "غيرموجود" -> false
+        return when (normalizeHeader(value)) {
+            "1", "true", "yes", "y", "نعم", "متاح", "موجود", "صح" -> true
+            "0", "false", "no", "n", "لا", "غيرمتاح", "غيرموجود", "خطا" -> false
             else -> default
         }
     }

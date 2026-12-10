@@ -632,6 +632,9 @@ class SupabaseStudentRepository(
         if (students.isEmpty()) return@withContext Result.success(0)
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        if (students.any { !it.teacherId.isNullOrBlank() && it.teacherId != teacherId }) {
+            return@withContext Result.failure(SecurityException("تتضمن العملية طالبًا لا يتبع حسابك."))
+        }
         if (students.any { it.fullName.isBlank() || it.gradeId.isBlank() }) {
             return@withContext Result.failure(IllegalArgumentException("اسم الطالب والصف الدراسي مطلوبان لكل صف في ملف الاستيراد."))
         }
@@ -645,7 +648,7 @@ class SupabaseStudentRepository(
         val nowMillis = System.currentTimeMillis()
         val prepared = students.map { draft ->
             draft.copy(
-                studentId = UUID.randomUUID().toString(),
+                studentId = draft.studentId.trim().ifBlank { UUID.randomUUID().toString() },
                 studentCode = "",
                 teacherId = teacherId,
                 fullName = draft.fullName.trim(),
