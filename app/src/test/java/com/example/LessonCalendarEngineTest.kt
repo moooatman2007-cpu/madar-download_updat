@@ -58,6 +58,28 @@ class LessonCalendarEngineTest {
     }
 
     @Test
+    fun acceptsExistingTwelveHourGroupTimes() {
+        assertEquals(java.time.LocalTime.of(15, 30), LessonCalendarEngine.normalizeTime("3:30 PM"))
+        assertEquals(java.time.LocalTime.of(9, 5), LessonCalendarEngine.normalizeTime("09:05"))
+        assertEquals(java.time.LocalTime.of(8, 45), LessonCalendarEngine.normalizeTime("8:45am"))
+    }
+
+    @Test
+    fun keepsHistoricalRegularOccurrencesAfterGroupScheduleChanges() {
+        val completed = LessonSession(
+            id = "old-completed", teacherId = teacherId, groupId = "g1",
+            sessionDate = "2026-12-07", startTime = "15:00", endTime = "16:00",
+            status = LessonSession.STATUS_COMPLETED
+        )
+        val current = LessonSession(
+            id = "current", teacherId = teacherId, groupId = "g1",
+            sessionDate = "2026-12-14", startTime = "15:00", endTime = "16:00"
+        )
+        val merged = LessonCalendarEngine.applySavedStatuses(listOf(current), listOf(completed))
+        assertTrue(merged.any { it.id == "old-completed" })
+    }
+
+    @Test
     fun savedOccurrenceOverridesGeneratedStatusAndMakeupsAreRetained() {
         val generated = LessonSession(
             id = "regular", teacherId = teacherId, groupId = "g1",

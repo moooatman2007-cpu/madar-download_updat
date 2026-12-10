@@ -407,6 +407,7 @@ class GroupsViewModel(
         viewModelScope.launch {
             val result = groupRepository.deleteGroup(tId, group.id)
             if (result.isSuccess) {
+                LessonReminderScheduler.scheduleForTeacher(tId)
                 _uiState.update {
                     it.copy(
                         isDeleting = false,
@@ -447,6 +448,7 @@ class GroupsViewModel(
         viewModelScope.launch {
             val result = groupRepository.deactivateGroup(tId, group.id)
             if (result.isSuccess) {
+                LessonReminderScheduler.scheduleForTeacher(tId)
                 _uiState.update {
                     it.copy(
                         isDeleting = false,

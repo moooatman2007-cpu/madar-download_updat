@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import java.util.UUID
 
 object LessonCalendarEngine {
@@ -53,7 +54,10 @@ object LessonCalendarEngine {
         val scheduledIds = scheduled.mapTo(mutableSetOf()) { it.id }
         val savedById = saved.associateBy { it.id }
         return scheduled.map { savedById[it.id] ?: it } +
-            saved.filter { it.sessionType == LessonSession.TYPE_MAKEUP && it.id !in scheduledIds }
+            saved.filter {
+                it.id !in scheduledIds &&
+                    (it.sessionType == LessonSession.TYPE_MAKEUP || it.status != LessonSession.STATUS_SCHEDULED)
+            }
     }
 
     fun conflictingSessionIds(sessions: List<LessonSession>): Set<String> {
@@ -80,14 +84,20 @@ object LessonCalendarEngine {
         return conflicts
     }
 
-    fun normalizeTime(raw: String): LocalTime? = runCatching {
-        val value = raw.trim()
-        when {
-            value.matches(Regex("\\d{2}:\\d{2}")) -> LocalTime.parse(value)
-            value.matches(Regex("\\d{2}:\\d{2}:\\d{2}")) -> LocalTime.parse(value)
-            else -> null
+    fun normalizeTime(raw: String): LocalTime? {
+        val value = raw.trim().uppercase(Locale.ENGLISH)
+        val formats = listOf(
+            DateTimeFormatter.ofPattern("HH:mm", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("h:mm a", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("hh:mm a", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("h:mma", Locale.ENGLISH),
+            DateTimeFormatter.ofPattern("hh:mma", Locale.ENGLISH)
+        )
+        return formats.firstNotNullOfOrNull { formatter ->
+            runCatching { LocalTime.parse(value, formatter) }.getOrNull()
         }
-    }.getOrNull()
+    }
 
     fun dayOffsetForCalendar(date: LocalDate): Int = (date.dayOfWeek.value % 7) + 1
 }

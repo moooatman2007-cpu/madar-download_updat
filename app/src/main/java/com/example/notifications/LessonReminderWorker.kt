@@ -32,7 +32,7 @@ class LessonReminderWorker(
             MadarNotificationHelper.show(
                 context = applicationContext,
                 title = "تذكير بموعد الحصة",
-                body = "موعد مجموعة $groupName اليوم $sessionDate الساعة $startTime. افتح مدار لتسجيل بيانات الحصة.",
+                body = "موعد مجموعة $groupName يوم $sessionDate الساعة $startTime. افتح مدار لتسجيل بيانات الحصة.",
                 notificationId = sessionId.hashCode(),
                 data = mapOf("screen" to "lesson_calendar", "session_id" to sessionId)
             )
