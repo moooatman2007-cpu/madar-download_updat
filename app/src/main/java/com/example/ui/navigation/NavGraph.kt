@@ -389,8 +389,8 @@ fun MainAppNavigation(
             composable(Screen.LessonCalendar.route) {
                 LessonCalendarScreen(
                     onNavigateBack = { navController.popBackStack() },
-                    onRecordAttendance = { groupId ->
-                        navController.navigate(Screen.FastAttendance.createRoute(null, groupId))
+                    onRecordAttendance = { groupId, sessionDate ->
+                        navController.navigate(Screen.FastAttendance.createRoute(null, groupId, sessionDate = sessionDate))
                     }
                 )
             }
@@ -446,6 +446,11 @@ fun MainAppNavigation(
                         type = NavType.StringType
                         nullable = true
                         defaultValue = null
+                    },
+                    navArgument("sessionDate") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
                     }
                 ),
                 enterTransition = {
@@ -463,6 +468,7 @@ fun MainAppNavigation(
             ) { backStackEntry ->
                 val gradeIdArg = backStackEntry.arguments?.getString("gradeId")
                 val groupIdArg = backStackEntry.arguments?.getString("groupId")
+                val sessionDateArg = backStackEntry.arguments?.getString("sessionDate")
                 val rawGroupName = backStackEntry.arguments?.getString("groupName")
                 val groupNameArg = rawGroupName?.let {
                     try { java.net.URLDecoder.decode(it, "UTF-8") } catch (_: Exception) { it }
@@ -471,6 +477,7 @@ fun MainAppNavigation(
                     gradeIdArg = gradeIdArg,
                     groupIdArg = groupIdArg,
                     groupNameArg = groupNameArg,
+                    sessionDateArg = sessionDateArg,
                     onNavigateBack = { navController.popBackStack() }
                 )
             }
