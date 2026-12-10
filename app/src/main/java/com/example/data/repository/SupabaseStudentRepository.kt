@@ -592,25 +592,34 @@ class SupabaseStudentRepository(
             return@withContext Result.failure(NoSuchElementException("لم يتم العثور على الطالب المطلوب أرشفته."))
         }
 
-        // Preserve the existing single-delete fast path: try the server immediately,
-        // while leaving the Outbox operation available for retry if the request fails.
-        val operationId = "STUDENT_ARCHIVE_STATE_${teacherId}_${studentId}"
         val outboxDao = outboxDaoProvider()
-        try {
-            val operation = outboxDao?.getOperationById(operationId)
-            if (operation?.status != "SYNCING") {
-                val student = studentDaoProvider()?.getArchivedStudentsSync(teacherId)
-                    ?.firstOrNull { it.studentId == studentId }
-                val deletedAt = student?.deletedAt ?: OffsetDateTime.now().toString()
-                remoteDataSource.softDeleteStudent(teacherId, studentId, deletedAt)
-                val latest = outboxDao?.getOperationById(operationId)
-                if (latest != null && latest.status == "PENDING") {
-                    outboxDao.updateOperation(latest.copy(status = "SYNCED", lastError = null))
-                }
-                Result.success(SyncResult(Unit, BatchSyncStatus.SAVED_TO_CLOUD))
-            } else {
-                Result.success(SyncResult(Unit, BatchSyncStatus.QUEUED_OFFLINE))
+        val operation = outboxDao?.getUnsyncedOperationsForTeacher(teacherId)
+            ?.filter {
+                it.entityType.equals("STUDENT", ignoreCase = true) &&
+                    it.entityId == studentId &&
+                    it.operationType.equals("DELETE", ignoreCase = true)
             }
+            ?.maxByOrNull { it.createdAt }
+
+        // Keep the existing immediate path when the queued operation is still pending.
+        // If WorkManager already claimed or completed it, let that worker own delivery.
+        if (operation == null || operation.status == "SYNCED") {
+            return@withContext Result.success(SyncResult(Unit, BatchSyncStatus.SAVED_TO_CLOUD))
+        }
+        if (operation.status != "PENDING") {
+            return@withContext Result.success(SyncResult(Unit, BatchSyncStatus.QUEUED_OFFLINE))
+        }
+
+        try {
+            val student = studentDaoProvider()?.getArchivedStudentsSync(teacherId)
+                ?.firstOrNull { it.studentId == studentId }
+            val deletedAt = student?.deletedAt ?: OffsetDateTime.now().toString()
+            remoteDataSource.softDeleteStudent(teacherId, studentId, deletedAt)
+            val latest = outboxDao.getOperationById(operation.id)
+            if (latest != null && latest.status == "PENDING") {
+                outboxDao.updateOperation(latest.copy(status = "SYNCED", lastError = null))
+            }
+            Result.success(SyncResult(Unit, BatchSyncStatus.SAVED_TO_CLOUD))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -775,15 +784,28 @@ class SupabaseStudentRepository(
 
         val deletedAt = OffsetDateTime.now().toString()
         val nowMillis = System.currentTimeMillis()
+        val pendingStateOperations = outboxDao.getUnsyncedOperationsForTeacher(teacherId)
+            .filter {
+                it.entityType.equals("STUDENT", ignoreCase = true) &&
+                    it.entityId in toArchive.map { student -> student.studentId } &&
+                    (it.operationType.equals("DELETE", ignoreCase = true) ||
+                        it.operationType.equals("RESTORE", ignoreCase = true))
+            }
+            .groupBy { it.entityId }
+            .mapValues { (_, operations) -> operations.maxOf { it.createdAt } }
         val archived = toArchive.map { it.copy(deletedAt = deletedAt, updatedAtRaw = deletedAt) }
         val operations = archived.mapIndexed { index, student ->
+            val createdAt = maxOf(
+                nowMillis + index,
+                (pendingStateOperations[student.studentId] ?: 0L) + 1L
+            )
             OutboxEntity(
-                id = "STUDENT_ARCHIVE_STATE_${teacherId}_${student.studentId}",
+                id = "STUDENT_DELETE_${teacherId}_${student.studentId}_${UUID.randomUUID()}",
                 operationType = "DELETE",
                 entityType = "STUDENT",
                 entityId = student.studentId,
                 payload = Json.encodeToString(SoftDeleteStudentRequest(deletedAt)),
-                createdAt = nowMillis + index,
+                createdAt = createdAt,
                 status = "PENDING",
                 teacherId = teacherId
             )
@@ -821,13 +843,21 @@ class SupabaseStudentRepository(
 
         val now = OffsetDateTime.now().toString()
         val restored = archived.toDomain().copy(deletedAt = null, updatedAtRaw = now)
+        val previousStateAt = outboxDao.getUnsyncedOperationsForTeacher(teacherId)
+            .filter {
+                it.entityType.equals("STUDENT", ignoreCase = true) &&
+                    it.entityId == studentId &&
+                    (it.operationType.equals("DELETE", ignoreCase = true) ||
+                        it.operationType.equals("RESTORE", ignoreCase = true))
+            }
+            .maxOfOrNull { it.createdAt } ?: 0L
         val operation = OutboxEntity(
-            id = "STUDENT_ARCHIVE_STATE_${teacherId}_${studentId}",
+            id = "STUDENT_RESTORE_${teacherId}_${studentId}_${UUID.randomUUID()}",
             operationType = "RESTORE",
             entityType = "STUDENT",
             entityId = studentId,
             payload = Json.encodeToString(RestoreStudentRequest()),
-            createdAt = System.currentTimeMillis(),
+            createdAt = maxOf(System.currentTimeMillis(), previousStateAt + 1L),
             status = "PENDING",
             teacherId = teacherId
         )
