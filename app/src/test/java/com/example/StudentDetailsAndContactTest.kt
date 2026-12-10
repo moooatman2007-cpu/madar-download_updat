@@ -217,23 +217,24 @@ class StudentDetailsAndContactTest {
     }
 
     @Test
-    fun testTogglePayment_paidToUnpaid_updatesState() = runTest {
+    fun testTogglePayment_paidCannotBeReversed_updatesStateSafely() = runTest {
         val grade = gradeRepo.getGrades().first().first()
         val student = studentRepo.addStudent("خالد وليد", grade.id, "01033334444", true, null).getOrThrow().data
 
         val vm = createViewModel(student.studentId)
         testDispatcher.scheduler.advanceUntilIdle()
 
-        // 1. Toggle Unpaid -> Paid
         vm.toggleMonthlyPayment()
         testDispatcher.scheduler.advanceUntilIdle()
         assertTrue(vm.uiState.value.isPaymentPaid)
+        assertTrue(vm.uiState.value.monthlyPayment?.isPaid == true)
 
-        // 2. Toggle Paid -> Unpaid
+        // A second toggle is rejected; the paid status and recorded history stay intact.
         vm.toggleMonthlyPayment()
         testDispatcher.scheduler.advanceUntilIdle()
-        assertFalse(vm.uiState.value.isPaymentPaid)
-        assertFalse(vm.uiState.value.monthlyPayment!!.isPaid)
+        assertTrue(vm.uiState.value.isPaymentPaid)
+        assertTrue(vm.uiState.value.monthlyPayment?.isPaid == true)
+        assertFalse(vm.uiState.value.isTogglingPayment)
     }
 
     @Test

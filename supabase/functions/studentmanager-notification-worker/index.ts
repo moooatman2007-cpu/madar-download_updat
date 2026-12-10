@@ -970,7 +970,7 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
   let sendError = "";
   let extractedWahaId: string | null = null;
   let providerResponse: any = null;
-  let providerStatus: "SENT" | "FAILED" | "UNKNOWN" = "UNKNOWN";
+  let providerStatus: "SENT" | "UNKNOWN" = "UNKNOWN";
 
   try {
     const wahaRes = await fetch(wahaUrl, {
@@ -1020,27 +1020,9 @@ export async function processNotificationEvent(ctx: ProcessEventContext): Promis
       success: false,
       reconciled: false,
       duplicatePrevented: false,
-      wahaSent: providerStatus !== "FAILED",
+      wahaSent: providerStatus === "SENT",
       wahaMessageId: extractedWahaId,
       error: recorded.error,
-    };
-  }
-
-  if (providerStatus === "FAILED") {
-    const finalized = await finalizeNotificationFailedV2(supabase, {
-      attemptId,
-      claimToken,
-      eventId: event.id,
-      eventType,
-      providerError: sendError || "WAHA send failed",
-    });
-    return {
-      success: false,
-      reconciled: false,
-      duplicatePrevented: false,
-      error: finalized.success
-        ? (sendError || "WAHA send failed")
-        : `${sendError || "WAHA send failed"}; event finalization failed: ${finalized.error}`,
     };
   }
 

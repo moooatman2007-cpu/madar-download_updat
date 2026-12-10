@@ -239,6 +239,15 @@ android {
       isReturnDefaultValues = true
       all {
         it.maxHeapSize = "1024m"
+        // Use the canonical Maven Central host for Robolectric runtime SDK downloads.
+        // The default repo1 host can rate-limit parallel CI requests with HTTP 429.
+        it.systemProperty(
+          "robolectric.dependency.repo.url",
+          providers.environmentVariable("ROBOLECTRIC_DEPENDENCY_REPO_URL")
+            .orElse("https://repo.maven.apache.org/maven2")
+            .get()
+        )
+        it.systemProperty("robolectric.dependency.repo.id", "mavenCentral")
       }
     }
   }

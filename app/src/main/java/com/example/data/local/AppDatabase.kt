@@ -24,6 +24,7 @@ import com.example.data.local.entity.GroupEntity
 import com.example.data.local.entity.HomeworkEntity
 import com.example.data.local.entity.OutboxEntity
 import com.example.data.local.entity.PaymentEntity
+import com.example.data.local.entity.PaymentTransactionEntity
 import com.example.data.local.entity.RecitationEntity
 import com.example.data.local.entity.StudentEntity
 
@@ -34,6 +35,7 @@ import com.example.data.local.entity.StudentEntity
         GroupDayEntity::class,
         AttendanceEntity::class,
         PaymentEntity::class,
+        PaymentTransactionEntity::class,
         GradeEntity::class,
         ExamEntity::class,
         RecitationEntity::class,
@@ -41,7 +43,7 @@ import com.example.data.local.entity.StudentEntity
         OutboxEntity::class,
         LessonSessionEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -151,6 +153,48 @@ abstract class AppDatabase : RoomDatabase() {
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_lesson_sessions_teacherId_sessionDate_startTime` ON `lesson_sessions` (`teacherId`, `sessionDate`, `startTime`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_lesson_sessions_teacherId_groupId_sessionDate` ON `lesson_sessions` (`teacherId`, `groupId`, `sessionDate`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_lesson_sessions_teacherId_status` ON `lesson_sessions` (`teacherId`, `status`)")
+            }
+        }
+
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE lesson_payments ADD COLUMN paidAmount REAL NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE lesson_payments SET paidAmount = amount WHERE isPaid = 1 AND paidAmount = 0")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS lesson_payment_transactions (
+                        transactionId TEXT NOT NULL,
+                        teacherId TEXT NOT NULL,
+                        studentId TEXT NOT NULL,
+                        monthlyPaymentId TEXT,
+                        year INTEGER NOT NULL,
+                        month INTEGER NOT NULL,
+                        amount REAL NOT NULL,
+                        paymentMethod TEXT NOT NULL,
+                        note TEXT,
+                        idempotencyKey TEXT NOT NULL,
+                        paidAt TEXT NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        PRIMARY KEY(transactionId)
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_lesson_payment_transactions_teacherId_year_month_paidAt ON lesson_payment_transactions (teacherId, year, month, paidAt)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_lesson_payment_transactions_teacherId_studentId_year_month ON lesson_payment_transactions (teacherId, studentId, year, month)")
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS index_lesson_payment_transactions_idempotencyKey ON lesson_payment_transactions (idempotencyKey)")
+                db.execSQL("""
+                    INSERT OR IGNORE INTO lesson_payment_transactions (
+                        transactionId, teacherId, studentId, monthlyPaymentId,
+                        year, month, amount, paymentMethod, note,
+                        idempotencyKey, paidAt, createdAt
+                    )
+                    SELECT
+                        'legacy-' || paymentId, teacherId, studentId, paymentId,
+                        year, month, amount, 'other', 'سجل مدفوع قديم',
+                        'legacy-' || paymentId,
+                        COALESCE(paidAt, datetime(createdAt / 1000, 'unixepoch')),
+                        createdAt
+                    FROM lesson_payments
+                    WHERE isPaid = 1 AND amount > 0
+                """.trimIndent())
             }
         }
 

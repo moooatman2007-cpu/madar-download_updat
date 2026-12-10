@@ -18,6 +18,8 @@ import com.example.data.local.entity.GroupDayEntity
 import com.example.data.local.entity.GroupEntity
 import com.example.data.local.entity.HomeworkEntity
 import com.example.data.local.entity.PaymentEntity
+import com.example.data.local.entity.PaymentTransactionEntity
+import com.example.core.model.PaymentTransaction
 import com.example.data.local.entity.RecitationEntity
 import com.example.data.local.entity.StudentEntity
 
@@ -123,6 +125,7 @@ fun LessonPayment.toEntity(): PaymentEntity = PaymentEntity(
     year = year,
     month = month,
     amount = amount,
+    paidAmount = paidAmount,
     isPaid = isPaid,
     paidAt = paidAt,
     createdAt = createdAt,
@@ -136,6 +139,7 @@ fun PaymentEntity.toDomain(): LessonPayment = LessonPayment(
     year = year,
     month = month,
     amount = amount,
+    paidAmount = paidAmount,
     isPaid = isPaid,
     paidAt = paidAt,
     createdAt = createdAt,
@@ -236,4 +240,34 @@ fun HomeworkEntity.toDomain(): Homework = Homework(
     note = note,
     createdAt = createdAt,
     updatedAt = updatedAt
+)
+
+fun PaymentTransaction.toEntity(): PaymentTransactionEntity = PaymentTransactionEntity(
+    transactionId = transactionId,
+    teacherId = teacherId,
+    studentId = studentId,
+    monthlyPaymentId = monthlyPaymentId,
+    year = year,
+    month = month,
+    amount = amount,
+    paymentMethod = paymentMethod,
+    note = note,
+    idempotencyKey = idempotencyKey,
+    paidAt = paidAt,
+    createdAt = createdAt
+)
+
+fun PaymentTransactionEntity.toDomain(): PaymentTransaction = PaymentTransaction(
+    transactionId = transactionId,
+    teacherId = teacherId,
+    studentId = studentId,
+    monthlyPaymentId = monthlyPaymentId,
+    year = year,
+    month = month,
+    amount = amount,
+    paymentMethod = paymentMethod,
+    note = note,
+    idempotencyKey = idempotencyKey,
+    paidAt = paidAt,
+    createdAt = createdAt
 )

@@ -8,10 +8,14 @@ import com.example.data.repository.MockAttendanceRepository
 import com.example.data.repository.MockGradeRepository
 import com.example.data.repository.MockPaymentRepository
 import com.example.data.repository.MockStudentRepository
+import com.example.data.repository.SettingsRepository
+import com.example.data.repository.ThemeMode
 import com.example.ui.attendance.FastAttendanceViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -52,6 +56,14 @@ class LessonPaymentTest {
     @After
     fun tearDown() {
         Dispatchers.resetMain()
+    }
+
+    private fun settingsWithMonthlyFee(fee: Double): SettingsRepository = object : SettingsRepository {
+        override fun getThemeMode(): Flow<ThemeMode> = flowOf(ThemeMode.SYSTEM)
+        override suspend fun setThemeMode(mode: ThemeMode) = Unit
+        override fun getTeacherName(): Flow<String> = flowOf("مدرس اختبار")
+        override suspend fun setTeacherName(name: String) = Unit
+        override fun getDefaultMonthlyFee(): Flow<Double> = flowOf(fee)
     }
 
     @Test
@@ -106,27 +118,28 @@ class LessonPaymentTest {
     }
 
     @Test
-    fun testSetAndTogglePaymentStatus() = runTest {
+    fun testSetAndTogglePaymentStatusKeepsCollectedPaymentImmutable() = runTest {
         val studentId = "student_toggle_01"
         val year = 2026
         val month = 9
 
-        // 1. Initial toggle -> becomes Paid
         val firstToggle = paymentRepo.togglePaymentStatus(studentId, year, month, 200.0)
         assertTrue(firstToggle.isSuccess)
         val paidPayment = firstToggle.getOrNull()
         assertNotNull(paidPayment)
         assertTrue(paidPayment!!.isPaid)
         assertEquals(200.0, paidPayment.amount, 0.001)
-        assertNotNull(paidPayment.paidAt)
+        assertEquals(200.0, paidPayment.paidAmount, 0.001)
+        assertEquals(0.0, paidPayment.remainingAmount, 0.001)
 
-        // 2. Second toggle -> becomes Unpaid
         val secondToggle = paymentRepo.togglePaymentStatus(studentId, year, month, 200.0)
-        assertTrue(secondToggle.isSuccess)
-        val unpaidPayment = secondToggle.getOrNull()
-        assertNotNull(unpaidPayment)
-        assertFalse(unpaidPayment!!.isPaid)
-        assertNull(unpaidPayment.paidAt)
+        assertTrue("A recorded payment must not be reversible", secondToggle.isFailure)
+
+        val stillPaid = paymentRepo.getPaymentForStudent(studentId, year, month)
+        assertNotNull(stillPaid)
+        assertTrue(stillPaid!!.isPaid)
+        assertEquals(200.0, stillPaid.paidAmount, 0.001)
+        assertEquals(1, paymentRepo.observeTransactionsByStudent(studentId).first().size)
     }
 
     @Test
@@ -237,7 +250,8 @@ class LessonPaymentTest {
             studentRepository = studentRepo,
             gradeRepository = gradeRepo,
             attendanceRepository = attendanceRepo,
-            paymentRepository = paymentRepo
+            paymentRepository = paymentRepo,
+            settingsRepository = settingsWithMonthlyFee(150.0)
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -266,13 +280,13 @@ class LessonPaymentTest {
         assertEquals(1, state3.unpaidCount)
         assertTrue(state3.paymentsMap["s_2"]?.isPaid == true)
 
-        // Optimistically toggle s_1 -> unpaid
+        // A recorded payment is immutable; a later toggle must not reverse it.
         vm.togglePaymentStatus("s_1")
         testDispatcher.scheduler.advanceUntilIdle()
         val state4 = vm.uiState.value
-        assertEquals(1, state4.paidCount)
-        assertEquals(2, state4.unpaidCount)
-        assertFalse(state4.paymentsMap["s_1"]?.isPaid == true)
+        assertEquals(2, state4.paidCount)
+        assertEquals(1, state4.unpaidCount)
+        assertTrue(state4.paymentsMap["s_1"]?.isPaid == true)
 
         testDispatcher.scheduler.advanceUntilIdle()
     }

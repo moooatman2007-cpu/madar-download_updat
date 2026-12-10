@@ -93,8 +93,8 @@ fun PaymentsTab(
     val filteredHistory = remember(paymentHistory, selectedYearFilter) {
         if (selectedYearFilter == null) paymentHistory else paymentHistory.filter { it.year == selectedYearFilter }
     }
-    val paidHistory = remember(filteredHistory) { filteredHistory.filter { it.isPaid } }
-    val totalPaidAmount = remember(paidHistory) { paidHistory.sumOf { it.amount } }
+    val paidHistory = remember(filteredHistory) { filteredHistory.filter { it.paidAmount > 0.0 || it.isPaid } }
+    val totalPaidAmount = remember(paidHistory) { paidHistory.sumOf { if (it.paidAmount > 0.0) it.paidAmount else if (it.isPaid) it.amount else 0.0 } }
     val displayedMonthAmount = monthlyPayment?.amount?.takeIf { it > 0.0 } ?: defaultMonthlyFee
 
     Column(
@@ -178,7 +178,11 @@ fun PaymentsTab(
                 Spacer(modifier = Modifier.height(Dimens.Spacing16))
 
                 Text(
-                    text = if (isPaid) "تم دفع الاشتراك الشهري" else "لم يتم دفع الاشتراك الشهري",
+                    text = when {
+                        isPaid -> "تم دفع الاشتراك بالكامل"
+                        monthlyPayment?.isPartiallyPaid == true -> "تم دفع جزء من الاشتراك"
+                        else -> "لم يتم دفع الاشتراك الشهري"
+                    },
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = if (isPaid) Color(0xFF047857) else DangerRed,
                     textAlign = TextAlign.Center,
@@ -231,9 +235,9 @@ fun PaymentsTab(
                 // Primary Toggle Action Button
                 Button(
                     onClick = onTogglePayment,
-                    enabled = !isToggling,
+                    enabled = !isToggling && !isPaid,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isPaid) DangerRed else EmeraldGreen,
+                        containerColor = EmeraldGreen,
                         contentColor = Color.White
                     ),
                     shape = RoundedCornerShape(Dimens.Radius16),
@@ -259,7 +263,7 @@ fun PaymentsTab(
                             )
                             Spacer(modifier = Modifier.width(Dimens.Spacing8))
                             Text(
-                                text = if (isPaid) "تغيير الحالة إلى: غير مدفوع" else "تغيير الحالة إلى: مدفوع",
+                                text = if (isPaid) "تم السداد بالكامل" else if (monthlyPayment?.isPartiallyPaid == true) "تسجيل دفعة أخرى" else "تسجيل دفعة",
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -284,7 +288,7 @@ fun PaymentsTab(
                     )
                     Spacer(modifier = Modifier.width(Dimens.Spacing8))
                     Text(
-                        text = "تعديل المبلغ والحالة",
+                        text = "تعديل المستحق الشهري",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                     )
                 }
@@ -441,6 +445,7 @@ fun PaymentsTab(
         EditMonthlyPaymentDialog(
             monthNameAr = monthNameAr,
             initialPaid = isPaid,
+            allowStatusChange = !isPaid,
             initialAmount = displayedMonthAmount,
             onDismiss = { showAmountDialog = false },
             onSave = { newPaid, newAmount ->
@@ -534,6 +539,7 @@ private fun PaymentHistoryRow(payment: LessonPayment) {
 private fun EditMonthlyPaymentDialog(
     monthNameAr: String,
     initialPaid: Boolean,
+    allowStatusChange: Boolean,
     initialAmount: Double,
     onDismiss: () -> Unit,
     onSave: (Boolean, Double) -> Unit
@@ -583,13 +589,14 @@ private fun EditMonthlyPaymentDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (paidState) "حالة الشهر: مدفوع" else "حالة الشهر: غير مدفوع",
+                        text = if (paidState) "حالة الشهر: مدفوع (لا يمكن إلغاء إيصال مسجل)" else "حالة الشهر: غير مدفوع",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Switch(
                         checked = paidState,
                         onCheckedChange = { paidState = it },
+                        enabled = allowStatusChange,
                         modifier = Modifier.testTag("payment_paid_switch")
                     )
                 }

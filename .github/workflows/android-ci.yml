@@ -37,13 +37,17 @@ jobs:
 
       # Unit tests and lint must still execute when repository secrets are not set.
       # verifySupabaseConfig is a separate conditional gate to avoid masking test results.
-      - name: Android unit tests and lint
+      - name: Android unit tests
         run: |
           chmod +x ./gradlew
-          ./gradlew testDebugUnitTest lintDebug --stacktrace
+          ./gradlew testDebugUnitTest --stacktrace
+
+      - name: Android lint
+        if: always()
+        run: ./gradlew lintDebug --stacktrace
 
       - name: Validate Supabase production configuration
-        if: env.SUPABASE_URL != '' && env.SUPABASE_PUBLISHABLE_KEY != '' && env.SUPABASE_EDGE_FUNCTION_URL != ''
+        if: always() && env.SUPABASE_URL != '' && env.SUPABASE_PUBLISHABLE_KEY != '' && env.SUPABASE_EDGE_FUNCTION_URL != ''
         run: ./gradlew verifySupabaseConfig -PrequireSupabaseConfig=true --stacktrace
 
       - name: Explain skipped Supabase configuration gate
@@ -64,17 +68,21 @@ jobs:
             supabase/functions/studentmanager-notification-worker/notification-worker.test.mjs
 
       - name: Set up Deno
+        id: setup_deno
+        if: always()
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: Type-check deployed Edge Function entrypoints
+        if: always() && steps.setup_deno.outcome == 'success'
         run: |
           deno check \
             supabase/functions/send-subscription-receipt/index.ts \
             supabase/functions/waha-session/index.ts \
             supabase/functions/subscription-review/index.ts \
-            supabase/functions/subscription-payment-notify/index.ts
+            supabase/functions/subscription-payment-notify/index.ts \
+            supabase/functions/studentmanager-notification-worker/index.ts
 
       - name: Upload test and lint reports
         if: always()

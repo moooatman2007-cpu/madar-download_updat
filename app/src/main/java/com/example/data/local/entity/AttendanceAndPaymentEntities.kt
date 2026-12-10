@@ -41,5 +41,29 @@ data class PaymentEntity(
     val isPaid: Boolean,
     val paidAt: String?,
     val createdAt: Long,
-    val updatedAt: Long
+    val updatedAt: Long,
+    val paidAmount: Double = if (isPaid) amount else 0.0
+)
+
+@Entity(
+    tableName = "lesson_payment_transactions",
+    indices = [
+        Index(value = ["teacherId", "year", "month", "paidAt"]),
+        Index(value = ["teacherId", "studentId", "year", "month"]),
+        Index(value = ["idempotencyKey"], unique = true)
+    ]
+)
+data class PaymentTransactionEntity(
+    @PrimaryKey val transactionId: String,
+    val teacherId: String,
+    val studentId: String,
+    val monthlyPaymentId: String?,
+    val year: Int,
+    val month: Int,
+    val amount: Double,
+    val paymentMethod: String,
+    val note: String?,
+    val idempotencyKey: String,
+    val paidAt: String,
+    val createdAt: Long
 )

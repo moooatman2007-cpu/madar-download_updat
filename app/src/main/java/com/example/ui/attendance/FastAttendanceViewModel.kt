@@ -15,6 +15,7 @@ import com.example.data.repository.GroupRepository
 import com.example.data.repository.TeacherRepository
 import com.example.data.repository.PaymentRepository
 import com.example.data.repository.RepositoryProvider
+import com.example.data.repository.SettingsRepository
 import com.example.data.repository.StudentRepository
 import com.example.data.repository.SupabaseGradeRepository
 import com.example.data.repository.SupabaseStudentRepository
@@ -106,10 +107,12 @@ class FastAttendanceViewModel(
     private val attendanceRepository: AttendanceRepository = RepositoryProvider.attendanceRepository,
     private val paymentRepository: PaymentRepository = RepositoryProvider.paymentRepository,
     private val groupRepository: GroupRepository = RepositoryProvider.groupRepository,
-    private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository
+    private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository,
+    private val settingsRepository: SettingsRepository = RepositoryProvider.settingsRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(FastAttendanceUiState())
+    private val defaultMonthlyFee = MutableStateFlow(0.0)
     val uiState: StateFlow<FastAttendanceUiState> = _uiState.asStateFlow()
 
     private var allStudentsList: List<Student> = emptyList()
@@ -122,6 +125,11 @@ class FastAttendanceViewModel(
     private val pendingScanCodes = linkedMapOf<String, String?>()
 
     init {
+        viewModelScope.launch {
+            settingsRepository.getDefaultMonthlyFee().collect { fee ->
+                defaultMonthlyFee.value = fee.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+            }
+        }
         loadData()
         loadMonthlyPayments()
         loadExistingAttendance()
@@ -452,8 +460,20 @@ class FastAttendanceViewModel(
         val year = currentState.currentYear
         val month = currentState.currentMonth
         val oldPayment = currentState.paymentsMap[studentId]
-        val oldIsPaid = oldPayment?.isPaid ?: false
-        val newIsPaid = !oldIsPaid
+        if (oldPayment?.isPaid == true) {
+            _uiState.update {
+                it.copy(errorMessage = "لا يمكن إلغاء تحصيل مسجل؛ راجع سجل حركة الدفعات.")
+            }
+            return
+        }
+        val collectionAmount = oldPayment?.amount?.takeIf { it > 0.0 } ?: defaultMonthlyFee.value
+        if (collectionAmount <= 0.0) {
+            _uiState.update {
+                it.copy(errorMessage = "حدد قيمة الاشتراك الشهري من الإعدادات قبل تسجيل التحصيل.")
+            }
+            return
+        }
+        val newIsPaid = true
 
         _uiState.update {
             it.copy(
@@ -469,7 +489,7 @@ class FastAttendanceViewModel(
                     year = year,
                     month = month,
                     isPaid = newIsPaid,
-                    amount = oldPayment?.amount ?: 0.0
+                    amount = collectionAmount
                 )
 
                 if (result.isSuccess) {

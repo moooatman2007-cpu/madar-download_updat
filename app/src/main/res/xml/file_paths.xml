@@ -6,5 +6,6 @@
     <files-path name="subscription_receipts_files" path="../cache/subscription_receipts/" />
     <files-path name="receipt_share" path="receipt_share/" />
     <external-files-path name="qr_external" path="Pictures/MIDAR_QR/" />
+    <external-files-path name="madar_payment_receipts" path="Documents/MadarReceipts/" />
     <files-path name="qr_internal" path="MIDAR_QR/" />
 </paths>
