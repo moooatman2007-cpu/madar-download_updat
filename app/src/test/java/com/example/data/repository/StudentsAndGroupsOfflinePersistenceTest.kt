@@ -490,6 +490,14 @@ class StudentsAndGroupsOfflinePersistenceTest {
     }
 
     @Test
+    fun restoreStudentPayloadExplicitlySendsDeletedAtNull() {
+        val payload = kotlinx.serialization.json.Json.encodeToString(
+            com.example.core.model.RestoreStudentRequest()
+        )
+        assertEquals("""{"deleted_at":null}""", payload)
+    }
+
+    @Test
     fun test21_bulkImportPersistsWholeBatchAndQueuesOneInsertPerStudent() = runBlocking {
         val repo = buildStudentRepo(FakeStudentRemote(shouldFail = true))
         val drafts = listOf(
