@@ -56,6 +56,7 @@ import com.example.ui.students.StudentBarcodesScreen
 import com.example.ui.attendance.FastAttendanceScreen
 import com.example.ui.start_lesson.StartLessonScreen
 import com.example.ui.groups.GroupsScreen
+import com.example.ui.calendar.LessonCalendarScreen
 import com.example.ui.grades.GradesScreen
 import com.example.ui.subscription.SubscriptionPlansScreen
 import com.example.util.isAuthOrForbiddenError
@@ -373,6 +374,19 @@ fun MainAppNavigation(
                     },
                     onNavigateToGroups = {
                         navController.navigate(Screen.Groups.route)
+                    },
+                    onNavigateToCalendar = {
+                        navController.navigate(Screen.LessonCalendar.route)
+                    }
+                )
+            }
+
+            // Lesson Calendar Destination
+            composable(Screen.LessonCalendar.route) {
+                LessonCalendarScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onRecordAttendance = { groupId ->
+                        navController.navigate(Screen.FastAttendance.createRoute(null, groupId))
                     }
                 )
             }

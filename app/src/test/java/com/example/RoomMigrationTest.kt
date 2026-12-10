@@ -15,6 +15,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -236,7 +237,7 @@ class RoomMigrationTest {
         v1Helper.close()
 
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .allowMainThreadQueries()
             .setTransactionExecutor(Runnable::run)
             .setQueryExecutor(Runnable::run)
@@ -278,6 +279,7 @@ class RoomMigrationTest {
             )
             assertEquals("مجموعة الأحد", migratedDb.groupDao().getGroupById("teacher_A", "grp_v2")?.name)
             assertEquals(1, migratedDb.groupDayDao().getGroupDaysForGroupSync("teacher_A", "grp_v2").size)
+            assertTrue(migratedDb.lessonSessionDao().getForDateRange("teacher_A", "2026-01-01", "2026-12-31").isEmpty())
         } finally {
             migratedDb.close()
             dbFile.delete()

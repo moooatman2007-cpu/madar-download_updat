@@ -90,6 +90,7 @@ fun HomeScreen(
     onNavigateToStartLesson: () -> Unit = {},
     onNavigateToStudentDetail: (String) -> Unit = {},
     onNavigateToGroups: () -> Unit = {},
+    onNavigateToCalendar: () -> Unit = {},
     viewModel: HomeViewModel = viewModel(),
     monitoringViewModel: SystemMonitoringViewModel = viewModel(),
     modifier: Modifier = Modifier
@@ -412,6 +413,18 @@ fun HomeScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("home_quick_groups_btn")
+                    )
+
+                    HomeCleanActionButton(
+                        title = "جدول الحصص",
+                        subtitle = "يومي وأسبوعي وشهري مع التذكيرات",
+                        icon = Icons.Default.CalendarToday,
+                        color = PrimaryIndigo,
+                        bgColor = PrimaryIndigo.copy(alpha = 0.08f),
+                        onClick = onNavigateToCalendar,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_quick_calendar_btn")
                     )
                 }
             }

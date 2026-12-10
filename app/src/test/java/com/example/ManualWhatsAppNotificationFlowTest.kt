@@ -893,10 +893,19 @@ class ManualWhatsAppNotificationFlowTest {
         // to prove PENDING RPC success alone does NOT mark the message as SENT.
         val wrapperRepo = object : NotificationEventRepository by realRepo {
             var workerCalledCount = 0
+
             override suspend fun triggerNotificationWorker(eventType: String?): NotificationWorkerResult {
                 workerCalledCount++
                 return NotificationWorkerResult.NoEligibleEvents()
             }
+
+            // This test verifies the immediate worker kick after the real batch RPC.
+            // Keep the long-running delivery monitor out of this assertion; its retry
+            // behavior is covered by the dedicated notification retry tests.
+            override suspend fun getManualNotificationDeliveryStatus(
+                items: List<ManualNotificationDeliveryStatusQueryItem>
+            ): Result<ManualNotificationDeliveryStatus> =
+                Result.failure(UnsupportedOperationException("Delivery polling is isolated in this test"))
         }
 
         val vm = buildViewModel(wrapperRepo)
