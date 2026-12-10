@@ -1,38 +1,100 @@
-## Madar Teacher APK
+<div align="center">
 
-- **[Download the latest APK directly](https://github.com/moooatman2007-cpu/madar-download_updat/releases/download/madar-teacher-build-2026-12-09/Madar-Teacher.apk)**
-- **[Upload a new APK / create a new release](https://github.com/moooatman2007-cpu/madar-download_updat/releases/new)**
+# MIDAR — مدار
 
-### Upload a new version
-1. Open the **Create a new release** link above.
-2. Create a new tag, for example `v1.0.7`.
-3. Enter a release title, such as `Madar Teacher v1.0.7`.
-4. Upload the APK file in the release assets area.
-5. Publish the release. GitHub will provide a direct download link for the uploaded APK.
+**Teacher app for running Quran-recitation circles: students, attendance, grades, reports, payments and WhatsApp notifications — offline-first.**
 
-For the website download button, use the direct asset URL shown on the published release page. Do not use the temporary GitHub Actions artifact URL.
+[![Android CI](https://github.com/moooatman2007-cpu/madar-download_updat/actions/workflows/android-ci.yml/badge.svg)](https://github.com/moooatman2007-cpu/madar-download_updat/actions/workflows/android-ci.yml)
+![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?logo=kotlin&logoColor=white)
+![Android](https://img.shields.io/badge/Android-API%2024%2B-3DDC84?logo=android&logoColor=white)
+![Supabase](https://img.shields.io/badge/Backend-Supabase-3ECF8E?logo=supabase&logoColor=white)
+
+[**⬇️ Download the latest APK**](https://github.com/moooatman2007-cpu/madar-download_updat/releases/download/madar-teacher-build-2026-12-09/Madar-Teacher.apk) ·
+[All releases](https://github.com/moooatman2007-cpu/madar-download_updat/releases)
+
+</div>
 
 ---
 
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+**بالعربي:** مدار تطبيق أندرويد للمعلم بيساعده يدير حلقاته وطلابه: تسجيل الحضور بسرعة بالباركود، الدرجات والواجبات والاختبارات، التقارير الشهرية، مدفوعات الحصص، وإشعارات واتساب لأولياء الأمور. التطبيق شغال حتى من غير إنترنت وبيزامن البيانات بعدين.
 
-# Run and deploy your AI Studio app
+## Features
 
-This contains everything you need to run your app locally.
+- **Students & groups** — add and edit students and organise them into groups and grade levels.
+- **Fast attendance** — scan student barcodes with the camera (CameraX + ML Kit) and mark attendance in seconds; generate, print or export student barcodes as PDF.
+- **Learning tracking** — recitations (with an approval flow), homework, exams and grades.
+- **Reports** — monthly and grade-level reports.
+- **Payments & subscriptions** — lesson payments and subscription plans, with receipt and payment-review Edge Functions.
+- **Notifications** — Firebase Cloud Messaging push, plus WhatsApp messages to parents through a [WAHA](https://waha.devlike.pro/) session managed by Edge Functions.
+- **Offline-first** — local Room database with background sync (WorkManager); the app starts and works without a connection.
+- **Secure by design** — Supabase Auth, Row Level Security policies with dedicated hardening migrations, and a build-time check that refuses a `service_role` key in the client.
 
-View your app in AI Studio: https://ai.studio/apps/18a235c3-e455-474e-ad50-6f5be41beccc
+## Tech stack
 
-## Run Locally
+| Layer | Tools |
+|---|---|
+| App | Kotlin, Jetpack Compose, Material 3, Navigation Compose, Coroutines, kotlinx.serialization |
+| Local data | Room, DataStore, WorkManager |
+| Camera / scanning | CameraX, ML Kit Barcode Scanning, ZXing |
+| Backend | Supabase (Auth, PostgREST, Storage), Postgres migrations with RLS |
+| Serverless | Supabase Edge Functions (Deno / TypeScript) |
+| Messaging | Firebase Cloud Messaging, WAHA (WhatsApp HTTP API) |
+| CI | GitHub Actions — unit tests, lint, Edge Function tests, Deno type-check, debug APK build |
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+## Project structure
 
+```
+app/                      Android application (Kotlin / Compose)
+  src/main/java/…/ui        screens and view models
+  src/main/java/…/data      repositories, Room, Supabase client, auth
+  src/main/java/…/core      models and configuration
+  src/test, src/androidTest unit and instrumented tests
+supabase/
+  functions/                Edge Functions (WhatsApp session/webhook, notifications, subscriptions)
+  migrations/               SQL migrations (schema, RLS, hardening)
+docs/
+  reports/                  engineering reports, audits and fix write-ups
+  guides/                   upload and release guides (Arabic)
+.github/workflows/          CI and release workflows
+```
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
-7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.
+## Getting started
+
+**Requirements:** Android Studio (recent), JDK 21, Node.js 24 and Deno for the Edge Function tests, and a Supabase project.
+
+```bash
+git clone https://github.com/moooatman2007-cpu/madar-download_updat.git
+cd madar-download_updat
+cp .env.example .env     # then fill in the three values below
+```
+
+```properties
+SUPABASE_URL=
+SUPABASE_PUBLISHABLE_KEY=
+SUPABASE_EDGE_FUNCTION_URL=
+```
+
+> Only the **publishable** key belongs in the app. Never put `SUPABASE_SERVICE_ROLE_KEY`, `WAHA_API_KEY` or `WAHA_WEBHOOK_SECRET` in the client — they live in the Edge Functions' environment.
+
+Open the project in Android Studio and run on a device or emulator, or from the terminal:
+
+```bash
+./gradlew assembleDebug                       # build a debug APK
+./gradlew testDebugUnitTest lintDebug         # unit tests + lint
+./gradlew verifySupabaseConfig -PrequireSupabaseConfig=true   # validate the configuration
+```
+
+## Documentation
+
+Engineering notes are kept in [`docs/`](docs):
+
+- [`docs/reports/`](docs/reports) — verification reports, CI fixes, offline-startup fix, security validation.
+- [`docs/guides/`](docs/guides) — how to upload the project and publish a release (Arabic).
+
+## Releases
+
+A new APK is published from GitHub Actions when a commit message on `main` contains `[publish-apk]`. For the website download button use the direct asset URL of a published release, not a temporary Actions artifact link.
+
+## Related
+
+- **[admin-moder-](https://github.com/moooatman2007-cpu/admin-moder-)** — MIDAR Admin, the control app for managing teachers, roles, audit logs and broadcast notifications.
