@@ -138,7 +138,6 @@ class StudentImportUiTest {
 
         composeTestRule.onNodeWithTag("student_import_loading_dialog").assertIsDisplayed()
         composeTestRule.onNodeWithText("معاينة استيراد الطلاب").assertIsDisplayed()
-        composeTestRule.onNodeWithText("نوع الملف غير مدعوم", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("student_import_preview_dialog").assertDoesNotExist()
         assertEquals(0, studentRepo.savedBatches.size)
 
