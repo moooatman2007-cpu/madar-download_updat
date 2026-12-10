@@ -254,7 +254,7 @@ fun StudentListScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Dimens.Spacing40, vertical = Dimens.Spacing4),
+                    .padding(horizontal = Dimens.Spacing20, vertical = Dimens.Spacing4),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -299,8 +299,8 @@ fun StudentListScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            start = Dimens.Spacing40,
-                            end = Dimens.Spacing40,
+                            start = Dimens.Spacing20,
+                            end = Dimens.Spacing20,
                             top = Dimens.Spacing4,
                             bottom = Dimens.Spacing8
                         ),
@@ -373,8 +373,8 @@ fun StudentListScreen(
 
             Box(
                 modifier = Modifier.padding(
-                    start = Dimens.Spacing40,
-                    end = Dimens.Spacing40,
+                    start = Dimens.Spacing20,
+                    end = Dimens.Spacing20,
                     top = Dimens.Spacing8,
                     bottom = Dimens.Spacing8
                 )
@@ -390,7 +390,7 @@ fun StudentListScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = Dimens.Spacing40, vertical = Dimens.Spacing4),
+                        .padding(horizontal = Dimens.Spacing20, vertical = Dimens.Spacing4),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -424,7 +424,7 @@ fun StudentListScreen(
                     onChangeGroup = { showGroupPicker = true },
                     onArchive = { showArchiveConfirmation = true },
                     onRestore = { showRestoreConfirmation = true },
-                    modifier = Modifier.padding(horizontal = Dimens.Spacing40, vertical = Dimens.Spacing4)
+                    modifier = Modifier.padding(horizontal = Dimens.Spacing20, vertical = Dimens.Spacing4)
                 )
             }
 
@@ -432,7 +432,7 @@ fun StudentListScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = Dimens.Spacing40, vertical = Dimens.Spacing4),
+                        .padding(horizontal = Dimens.Spacing20, vertical = Dimens.Spacing4),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -447,7 +447,7 @@ fun StudentListScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = Dimens.Spacing40, vertical = Dimens.Spacing4)
+                        .padding(horizontal = Dimens.Spacing20, vertical = Dimens.Spacing4)
                         .clickable { viewModel.clearBulkMessage() }
                 ) {
                     Text(
@@ -464,7 +464,7 @@ fun StudentListScreen(
                     isOffline = uiState.isOfflineError,
                     message = uiState.errorMessage ?: "تعذر تحديث بيانات الطلاب من السيرفر.",
                     onRetry = viewModel::retry,
-                    modifier = Modifier.padding(horizontal = Dimens.Spacing40, vertical = Dimens.Spacing4)
+                    modifier = Modifier.padding(horizontal = Dimens.Spacing20, vertical = Dimens.Spacing4)
                 )
             }
 
@@ -527,8 +527,8 @@ fun StudentListScreen(
                         LazyColumn(
                             modifier = Modifier.weight(1f),
                             contentPadding = PaddingValues(
-                                start = Dimens.Spacing40,
-                                end = Dimens.Spacing40,
+                                start = Dimens.Spacing20,
+                                end = Dimens.Spacing20,
                                 bottom = Dimens.Spacing32,
                                 top = Dimens.Spacing4
                             ),
@@ -563,8 +563,8 @@ fun StudentListScreen(
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(
-                            start = Dimens.Spacing40,
-                            end = Dimens.Spacing40,
+                            start = Dimens.Spacing20,
+                            end = Dimens.Spacing20,
                             bottom = Dimens.Spacing32,
                             top = Dimens.Spacing4
                         ),
