@@ -67,7 +67,7 @@ class SupabasePaymentRemoteDataSource(
     }
 
     override suspend fun recordPayment(request: RecordLessonPaymentRequest): PaymentRecordResult {
-        val parameters = Json.encodeToJsonElement(request).jsonObject
+        val parameters = Json.encodeToJsonElement(RecordLessonPaymentRequest.serializer(), request).jsonObject
         val response = client.postgrest.rpc("record_lesson_payment", parameters)
         val decoded = Json.decodeFromString<RecordLessonPaymentRpcResponse>(response.data)
         return PaymentRecordResult(decoded.payment.toLessonPayment(), decoded.transaction.toDomain())
