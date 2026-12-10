@@ -116,7 +116,7 @@ class LessonSessionRepository(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                Result.failure(e)
+                Result.failure(if (e.isScheduleConflict()) e.toArabicScheduleConflictException() else e)
             }
         }
 
