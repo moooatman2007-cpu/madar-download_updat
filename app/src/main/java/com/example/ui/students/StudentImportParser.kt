@@ -209,48 +209,62 @@ object StudentImportParser {
             }
         }
 
-        val sheetPath = resolveFirstVisibleWorksheet(entries)
-            ?: throw IllegalArgumentException("لم أجد ورقة بيانات داخل ملف Excel. تأكد أن الملف بصيغة XLSX سليمة.")
-        val sheetBytes = entries[sheetPath]
-            ?: throw IllegalArgumentException("تعذر قراءة ورقة الطلاب داخل ملف Excel.")
+        val worksheetPaths = resolveVisibleWorksheets(entries)
+        if (worksheetPaths.isEmpty()) {
+            throw IllegalArgumentException("لم أجد ورقة بيانات داخل ملف Excel. تأكد أن الملف بصيغة XLSX سليمة.")
+        }
 
         val sharedStrings = entries["xl/sharedStrings.xml"]
             ?.let { parseSharedStrings(String(it, StandardCharsets.UTF_8)) }
             .orEmpty()
-        return parseWorksheet(String(sheetBytes, StandardCharsets.UTF_8), sharedStrings)
+        val parsedWorksheets = worksheetPaths.mapNotNull { sheetPath ->
+            entries[sheetPath]?.let { bytes ->
+                runCatching {
+                    parseWorksheet(String(bytes, StandardCharsets.UTF_8), sharedStrings)
+                }.getOrNull()
+            }
+        }
+        return parsedWorksheets.firstOrNull(::containsStudentHeaders)
+            ?: parsedWorksheets.firstOrNull()
+            ?: throw IllegalArgumentException("تعذر قراءة أوراق ملف Excel.")
     }
 
-    private fun resolveFirstVisibleWorksheet(entries: Map<String, ByteArray>): String? {
+    private fun resolveVisibleWorksheets(entries: Map<String, ByteArray>): List<String> {
         val fallback = entries.keys
             .filter { it.matches(Regex("xl/worksheets/sheet\\d+\\.xml")) }
             .sortedBy { it.substringAfter("sheet").substringBefore(".xml").toIntOrNull() ?: Int.MAX_VALUE }
-            .firstOrNull()
 
         val workbookXml = entries["xl/workbook.xml"]?.let { String(it, StandardCharsets.UTF_8) }
             ?: return fallback
-        val relationshipId = firstVisibleSheetRelationshipId(workbookXml) ?: return fallback
         val relationshipsXml = entries["xl/_rels/workbook.xml.rels"]?.let { String(it, StandardCharsets.UTF_8) }
             ?: return fallback
-        val target = relationshipTarget(relationshipsXml, relationshipId) ?: return fallback
-        return normalizeWorksheetPath(target)?.takeIf { entries.containsKey(it) } ?: fallback
+        val relationshipIds = visibleSheetRelationshipIds(workbookXml)
+        val ordered = relationshipIds.mapNotNull { relationshipId ->
+            relationshipTarget(relationshipsXml, relationshipId)
+                ?.let(::normalizeWorksheetPath)
+                ?.takeIf { entries.containsKey(it) }
+        }
+        return (ordered + fallback).distinct()
     }
 
-    private fun firstVisibleSheetRelationshipId(workbookXml: String): String? {
+    private fun visibleSheetRelationshipIds(workbookXml: String): List<String> {
         val parser = Xml.newPullParser()
         parser.setInput(StringReader(workbookXml))
+        val ids = mutableListOf<String>()
         while (parser.eventType != XmlPullParser.END_DOCUMENT) {
             if (parser.eventType == XmlPullParser.START_TAG && parser.name == "sheet") {
                 val state = parser.getAttributeValue(null, "state")
                 if (state.isNullOrBlank() || state == "visible") {
-                    return parser.getAttributeValue(
+                    val relationshipId = parser.getAttributeValue(
                         "http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id"
                     ) ?: parser.getAttributeValue(null, "r:id")
                         ?: parser.getAttributeValue(null, "id")
+                    if (!relationshipId.isNullOrBlank()) ids.add(relationshipId)
                 }
             }
             parser.next()
         }
-        return null
+        return ids
     }
 
     private fun relationshipTarget(relationshipsXml: String, relationshipId: String): String? {
@@ -268,6 +282,12 @@ object StudentImportParser {
         }
         return null
     }
+
+    private fun containsStudentHeaders(rows: List<List<String>>): Boolean =
+        rows.take(MAX_HEADER_SCAN_ROWS).any { row ->
+            val headers = row.map(::normalizeHeader)
+            findHeader(headers, studentNameHeaders) != null && findHeader(headers, gradeHeaders) != null
+        }
 
     private fun normalizeWorksheetPath(target: String): String? {
         if (target.isBlank()) return null
