@@ -68,6 +68,7 @@ data class StudentListUiState(
     val students: List<Student> = emptyList(),
     val archivedStudents: List<Student> = emptyList(),
     val isArchiveMode: Boolean = false,
+    val isImportDialogVisible: Boolean = false,
     val importPreview: StudentImportPreview? = null,
     val importErrorMessage: String? = null,
     val isBulkProcessing: Boolean = false,
@@ -306,44 +307,67 @@ class StudentListViewModel(
     }
 
     fun dismissImportError() {
-        _uiState.update { it.copy(importErrorMessage = null) }
+        _uiState.update {
+            it.copy(
+                isImportDialogVisible = false,
+                importErrorMessage = null,
+                isBulkError = false
+            )
+        }
     }
 
     fun dismissImportPreview() {
-        _uiState.update { it.copy(importPreview = null) }
+        _uiState.update {
+            it.copy(
+                isImportDialogVisible = false,
+                importPreview = null,
+                importErrorMessage = null,
+                isBulkError = false
+            )
+        }
     }
 
     fun importFromUri(context: Context, uri: Uri) {
         if (_uiState.value.isBulkProcessing) {
+            val message = "هناك عملية أخرى قيد التنفيذ. انتظر انتهاءها ثم اختر الملف مرة أخرى."
             _uiState.update {
                 it.copy(
+                    isImportDialogVisible = true,
                     isBulkError = true,
-                    bulkMessage = "هناك عملية أخرى قيد التنفيذ. انتظر انتهاءها ثم اختر الملف مرة أخرى."
+                    importErrorMessage = message,
+                    bulkMessage = message
                 )
             }
             return
         }
         if (!importReadInFlight.compareAndSet(false, true)) {
+            val message = "جارٍ قراءة ملف آخر بالفعل. انتظر حتى تظهر معاينته."
             _uiState.update {
                 it.copy(
+                    isImportDialogVisible = true,
                     isBulkError = true,
-                    bulkMessage = "جارٍ قراءة ملف آخر بالفعل. انتظر حتى تظهر معاينته."
+                    importErrorMessage = message,
+                    bulkMessage = message
                 )
             }
             return
         }
 
+        // Show the import screen before accessing the selected content URI.
+        // A slow file provider must not keep the teacher on the students list.
+        _uiState.update {
+            it.copy(
+                isImportDialogVisible = true,
+                isBulkProcessing = true,
+                importPreview = null,
+                bulkMessage = "جارٍ قراءة الملف المحدد وتجهيز المعاينة...",
+                isBulkError = false,
+                importErrorMessage = null
+            )
+        }
+
         val appContext = context.applicationContext
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isBulkProcessing = true,
-                    importPreview = null,
-                    bulkMessage = "جارٍ قراءة الملف المحدد وتجهيز المعاينة...",
-                    isBulkError = false,
-                    importErrorMessage = null
-                )
-            }
             try {
                 val preview = withTimeout(60_000L) {
                     val (bytes, name) = withContext(ioDispatcher) {
@@ -355,6 +379,7 @@ class StudentListViewModel(
                 }
                 _uiState.update {
                     it.copy(
+                        isImportDialogVisible = true,
                         importPreview = preview,
                         importErrorMessage = null,
                         isBulkProcessing = false,
@@ -366,6 +391,7 @@ class StudentListViewModel(
                 val message = "استغرق فتح الملف أكثر من دقيقة. نزّل الملف على الجهاز ثم اختره مرة أخرى."
                 _uiState.update {
                     it.copy(
+                        isImportDialogVisible = true,
                         isBulkProcessing = false,
                         isBulkError = true,
                         bulkMessage = message,
@@ -380,6 +406,7 @@ class StudentListViewModel(
                     ?: "تعذر فتح الملف. استخدم ملف Excel بصيغة XLSX أو CSV وحاول مرة أخرى."
                 _uiState.update {
                     it.copy(
+                        isImportDialogVisible = true,
                         isBulkProcessing = false,
                         isBulkError = true,
                         bulkMessage = message,
@@ -394,22 +421,27 @@ class StudentListViewModel(
 
     fun previewImport(bytes: ByteArray, fileName: String = "ملف الطلاب") {
         if (_uiState.value.isBulkProcessing || !importReadInFlight.compareAndSet(false, true)) return
+        _uiState.update {
+            it.copy(
+                isImportDialogVisible = true,
+                isBulkProcessing = true,
+                importPreview = null,
+                bulkMessage = "جارٍ تجهيز معاينة الطلاب...",
+                isBulkError = false,
+                importErrorMessage = null
+            )
+        }
         viewModelScope.launch(defaultDispatcher) {
-            _uiState.update {
-                it.copy(
-                    isBulkProcessing = true,
-                    bulkMessage = null,
-                    isBulkError = false,
-                    importErrorMessage = null
-                )
-            }
             try {
                 val preview = buildImportPreview(bytes, fileName)
                 _uiState.update {
                     it.copy(
+                        isImportDialogVisible = true,
                         importPreview = preview,
                         importErrorMessage = null,
-                        isBulkProcessing = false
+                        isBulkProcessing = false,
+                        bulkMessage = null,
+                        isBulkError = false
                     )
                 }
             } catch (e: CancellationException) {
@@ -419,6 +451,7 @@ class StudentListViewModel(
                     ?: "تعذر قراءة الملف. تأكد أنه CSV أو Excel بصيغة XLSX."
                 _uiState.update {
                     it.copy(
+                        isImportDialogVisible = true,
                         isBulkProcessing = false,
                         isBulkError = true,
                         bulkMessage = message,
@@ -557,6 +590,7 @@ class StudentListViewModel(
                     val count = result.getOrThrow()
                     _uiState.update { current ->
                         current.copy(
+                            isImportDialogVisible = false,
                             isBulkProcessing = false,
                             importPreview = null,
                             importErrorMessage = null,
