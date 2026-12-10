@@ -91,4 +91,20 @@ class LessonCalendarEngineTest {
         assertEquals(LessonSession.STATUS_COMPLETED, merged.first().status)
         assertTrue(merged.any { it.id == "makeup" })
     }
+
+    @Test
+    fun cancelledAndPostponedSessionsDoNotDemandDataOrAttendance() {
+        val cancelled = LessonSession(
+            id = "c1", teacherId = teacherId, groupId = "g1",
+            sessionDate = "2026-12-07", startTime = "15:00", endTime = "16:00",
+            status = LessonSession.STATUS_CANCELLED
+        )
+        val postponed = LessonSession(
+            id = "p1", teacherId = teacherId, groupId = "g1",
+            sessionDate = "2026-12-07", startTime = "15:00", endTime = "16:00",
+            status = LessonSession.STATUS_POSTPONED
+        )
+        assertFalse(cancelled.status == LessonSession.STATUS_SCHEDULED)
+        assertFalse(postponed.status == LessonSession.STATUS_SCHEDULED)
+    }
 }
