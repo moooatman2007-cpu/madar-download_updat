@@ -85,11 +85,12 @@ class MockPaymentRepository(
         paymentMethod: String, note: String?
     ): Result<PaymentRecordResult> = mutationMutex.withLock {
         val current = getPaymentForStudent(studentId, year, month)
-        val due = current?.amount?.takeIf { it > 0.0 } ?: dueAmount
+        val due = dueAmount
         val paidBefore = current?.paidAmount ?: if (current?.isPaid == true) current.amount else 0.0
         val remaining = (due - paidBefore).coerceAtLeast(0.0)
-        if (!due.isFinite() || !amount.isFinite() || due <= 0.0 || amount <= 0.0 ||
-            amount > remaining + 0.0001 ||
+        if (!due.isFinite() || !amount.isFinite() || due <= 0.0 || due > 9_999_999_999.99 ||
+            amount <= 0.0 || amount > 9_999_999_999.99 || (note?.length ?: 0) > 500 ||
+            paidBefore > due + 0.0001 || amount > remaining + 0.0001 ||
             paymentMethod !in setOf("cash", "bank_transfer", "mobile_wallet", "other")
         ) {
             return@withLock Result.failure(IllegalArgumentException("مبلغ الدفعة أو طريقة الدفع غير صحيحة."))
@@ -147,23 +148,16 @@ class MockPaymentRepository(
             }
             return updateMonthlyDue(studentId, year, month, due)
         }
-
-        // Persist a changed monthly due before collecting against it. This keeps the mock
-        // contract aligned with the Room/Outbox repository and prevents stale-balance rejection.
-        val dueResult = if (current == null || kotlin.math.abs(current.amount - due) > 0.0001) {
-            updateMonthlyDue(studentId, year, month, due)
-        } else {
-            Result.success(current)
+        val remaining = (due - currentPaid).coerceAtLeast(0.0)
+        if (remaining <= 0.0001) {
+            return Result.success(current ?: return Result.failure(IllegalStateException("تعذر قراءة سجل التحصيل.")))
         }
-        val duePayment = dueResult.getOrElse { return Result.failure(it) }
-        val paidBefore = duePayment.paidAmount
-        val remaining = (duePayment.amount - paidBefore).coerceAtLeast(0.0)
-        if (remaining <= 0.0001) return Result.success(duePayment)
+        // The transaction carries the new due amount, keeping one atomic Outbox operation.
         return recordPayment(
             studentId = studentId,
             year = year,
             month = month,
-            dueAmount = duePayment.amount,
+            dueAmount = due,
             amount = remaining,
             paymentMethod = "cash",
             note = "تحصيل من شاشة بيانات الطالب"
