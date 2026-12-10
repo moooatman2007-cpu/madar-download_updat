@@ -173,13 +173,19 @@ class StudentListViewModel(
 
     private fun observeGroups() {
         viewModelScope.launch {
-            val teacher = teacherRepository.fetchCurrentTeacher()
-            val teacherId = teacher?.id?.takeIf { it.isNotBlank() }
-                ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
-                ?: return@launch
-            groupRepository.refreshGroups(teacherId)
-            groupRepository.observeGroups(teacherId).collect { groups ->
-                _uiState.update { it.copy(groups = groups) }
+            try {
+                val teacher = teacherRepository.fetchCurrentTeacher()
+                val teacherId = teacher?.id?.takeIf { it.isNotBlank() }
+                    ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
+                    ?: return@launch
+                groupRepository.refreshGroups(teacherId)
+                groupRepository.observeGroups(teacherId).collect { groups ->
+                    _uiState.update { it.copy(groups = groups) }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(IMPORT_TAG, "Failed to observe groups: ${t.javaClass.simpleName}", t)
             }
         }
     }
@@ -307,7 +313,7 @@ class StudentListViewModel(
         _uiState.update {
             it.copy(
                 isBulkProcessing = false,
-                bulkMessage = message,
+                bulkMessage = null,
                 isBulkError = true,
                 importErrorMessage = message
             )
@@ -319,6 +325,7 @@ class StudentListViewModel(
             it.copy(
                 isImportDialogVisible = false,
                 importErrorMessage = null,
+                bulkMessage = null,
                 isBulkError = false
             )
         }
@@ -330,6 +337,7 @@ class StudentListViewModel(
                 isImportDialogVisible = false,
                 importPreview = null,
                 importErrorMessage = null,
+                bulkMessage = null,
                 isBulkError = false
             )
         }
@@ -425,8 +433,9 @@ class StudentListViewModel(
                 throw e
             } catch (e: Throwable) {
                 Log.e(IMPORT_TAG, "Import failed (${e.javaClass.simpleName})", e)
-                val message = e.message?.takeIf { it.isNotBlank() }
-                    ?: "تعذر فتح الملف. استخدم ملف Excel بصيغة XLSX أو CSV وحاول مرة أخرى."
+                val message = e.toArabicImportErrorMessage(
+                    "تعذر فتح الملف. استخدم ملف Excel بصيغة XLSX أو CSV وحاول مرة أخرى."
+                )
                 _uiState.update {
                     it.copy(
                         isImportDialogVisible = true,
@@ -443,7 +452,18 @@ class StudentListViewModel(
     }
 
     fun previewImport(bytes: ByteArray, fileName: String = "ملف الطلاب") {
-        if (_uiState.value.isBulkProcessing || !importReadInFlight.compareAndSet(false, true)) return
+        if (_uiState.value.isBulkProcessing || !importReadInFlight.compareAndSet(false, true)) {
+            val message = "هناك عملية استيراد أخرى قيد التنفيذ. انتظر انتهاءها ثم أعد المحاولة."
+            _uiState.update {
+                it.copy(
+                    isImportDialogVisible = true,
+                    isBulkError = true,
+                    bulkMessage = message,
+                    importErrorMessage = message
+                )
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 isImportDialogVisible = true,
@@ -468,10 +488,12 @@ class StudentListViewModel(
                     )
                 }
             } catch (e: CancellationException) {
+                _uiState.update { it.copy(isBulkProcessing = false) }
                 throw e
             } catch (e: Throwable) {
-                val message = e.message?.takeIf { it.isNotBlank() }
-                    ?: "تعذر قراءة الملف. تأكد أنه CSV أو Excel بصيغة XLSX."
+                val message = e.toArabicImportErrorMessage(
+                    "تعذر قراءة الملف. تأكد أنه CSV أو Excel بصيغة XLSX."
+                )
                 _uiState.update {
                     it.copy(
                         isImportDialogVisible = true,
@@ -641,8 +663,9 @@ class StudentListViewModel(
                     }
                     refresh()
                 } else {
-                    val errorMsg = result.exceptionOrNull()?.toArabicErrorMessage()
-                        ?: "تعذر حفظ الطلاب المستوردين."
+                    val errorMsg = result.exceptionOrNull()?.toArabicImportErrorMessage(
+                        "تعذر حفظ الطلاب المستوردين."
+                    ) ?: "تعذر حفظ الطلاب المستوردين."
                     _uiState.update { current ->
                         current.copy(
                             isBulkProcessing = false,
@@ -652,9 +675,10 @@ class StudentListViewModel(
                     }
                 }
             } catch (ce: CancellationException) {
+                _uiState.update { it.copy(isBulkProcessing = false) }
                 throw ce
             } catch (t: Throwable) {
-                val errorMsg = t.toArabicErrorMessage()
+                val errorMsg = t.toArabicImportErrorMessage("تعذر حفظ الطلاب المستوردين.")
                 _uiState.update { current ->
                     current.copy(
                         isBulkProcessing = false,
@@ -666,6 +690,18 @@ class StudentListViewModel(
                 confirmImportInFlight.set(false)
             }
         }
+    }
+
+    private fun Throwable.toArabicImportErrorMessage(fallback: String): String {
+        val raw = message?.trim().orEmpty()
+        if (raw.isNotEmpty() && raw.any { it in '\u0600'..'\u06FF' }) {
+            return raw
+        }
+        val mapped = toArabicErrorMessage()
+        if (mapped.any { it in '\u0600'..'\u06FF' }) {
+            return mapped
+        }
+        return fallback
     }
 
     fun bulkChangeGrade(studentIds: Set<String>, newGradeId: String) {

@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.ActivityNotFoundException
 import android.net.Uri
 import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -145,6 +147,43 @@ class StudentImportUiTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("student_import_loading_dialog").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("students_bulk_message_banner").assertDoesNotExist()
+    }
+
+    @Test
+    fun importButtonLaunchesOpenDocumentWithWildcardMimeTypeAndReportsPickerLaunchFailure() {
+        val studentRepo = UiFakeStudentRepo()
+        val viewModel = buildViewModel(studentRepo)
+        var shouldThrowOnLaunch = false
+        val registryOwner = TestPickerRegistryOwner(
+            onLaunchHook = {
+                if (shouldThrowOnLaunch) {
+                    throw ActivityNotFoundException("No document picker")
+                }
+            },
+            resultProvider = { null }
+        )
+
+        setScreenContent(viewModel, registryOwner)
+
+        composeTestRule.onNodeWithTag("students_import_file_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(1, registryOwner.launchedInputs.size)
+        assertArrayEquals(arrayOf("*/*"), registryOwner.launchedInputs.single() as Array<*>)
+
+        shouldThrowOnLaunch = true
+        composeTestRule.onNodeWithTag("students_import_file_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("student_import_error_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("تعذر فتح مدير الملفات لاختيار ملف. تأكد من وجود تطبيق لإدارة الملفات على الجهاز أو جرّب «تصفح بديل».").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("student_import_error_dismiss_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("student_import_error_dialog").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("students_bulk_message_banner").assertDoesNotExist()
     }
 
     @Test
@@ -196,8 +235,10 @@ class StudentImportUiTest {
     }
 
     private class TestPickerRegistryOwner(
+        private val onLaunchHook: (() -> Unit)? = null,
         private val resultProvider: () -> Uri?
     ) : ActivityResultRegistryOwner {
+        val launchedInputs = mutableListOf<Any?>()
         override val activityResultRegistry = object : ActivityResultRegistry() {
             override fun <I, O> onLaunch(
                 requestCode: Int,
@@ -205,6 +246,8 @@ class StudentImportUiTest {
                 input: I,
                 options: ActivityOptionsCompat?
             ) {
+                launchedInputs.add(input)
+                onLaunchHook?.invoke()
                 @Suppress("UNCHECKED_CAST")
                 dispatchResult(requestCode, resultProvider() as O)
             }

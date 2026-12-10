@@ -230,7 +230,13 @@ object StudentImportParser {
         }
 
         val sharedStrings = entries["xl/sharedstrings.xml"]
-            ?.let { parseSharedStrings(decodeXmlBytes(it)) }
+            ?.let { rawStrings ->
+                try {
+                    parseSharedStrings(decodeXmlBytes(rawStrings))
+                } catch (e: Exception) {
+                    throw IllegalArgumentException("ملف Excel تالف أو غير مكتمل. أعد حفظه بصيغة XLSX أو CSV.", e)
+                }
+            }
             .orEmpty()
         val parsedWorksheets = worksheetPaths.mapNotNull { sheetPath ->
             entries[sheetPath]?.let { sheetBytes ->
@@ -356,13 +362,15 @@ object StudentImportParser {
             ?: return fallback
         val relationshipsXml = entries["xl/_rels/workbook.xml.rels"]?.let(::decodeXmlBytes)
             ?: return fallback
-        val relationshipIds = visibleSheetRelationshipIds(workbookXml)
-        val ordered = relationshipIds.mapNotNull { relationshipId ->
-            relationshipTarget(relationshipsXml, relationshipId)
-                ?.let(::normalizeWorksheetPath)
-                ?.lowercase()
-                ?.takeIf { entries.containsKey(it) }
-        }
+        val ordered = runCatching {
+            val relationshipIds = visibleSheetRelationshipIds(workbookXml)
+            relationshipIds.mapNotNull { relationshipId ->
+                relationshipTarget(relationshipsXml, relationshipId)
+                    ?.let(::normalizeWorksheetPath)
+                    ?.lowercase()
+                    ?.takeIf { entries.containsKey(it) }
+            }
+        }.getOrElse { emptyList() }
         return (ordered + fallback).distinct()
     }
 

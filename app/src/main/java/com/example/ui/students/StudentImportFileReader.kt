@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 
 object StudentImportFileReader {
@@ -40,8 +41,33 @@ object StudentImportFileReader {
 
     private val UNSUPPORTED_EXTENSIONS = listOf(
         ".pdf", ".doc", ".docx", ".ppt", ".pptx",
-        ".jpg", ".jpeg", ".png", ".webp", ".gif",
-        ".mp3", ".mp4", ".wav", ".mkv", ".apk"
+        ".ods", ".odt", ".odp", ".xlsb", ".numbers",
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".svg", ".heic",
+        ".mp3", ".mp4", ".wav", ".mkv", ".m4a", ".ogg", ".avi", ".mov", ".webm",
+        ".rar", ".7z", ".html", ".htm", ".json", ".apk", ".exe"
+    )
+
+    private val UNSUPPORTED_MIME_PREFIXES = listOf(
+        "image/",
+        "audio/",
+        "video/",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.",
+        "application/vnd.openxmlformats-officedocument.presentationml."
+    )
+
+    private val UNSUPPORTED_MIME_TYPES = setOf(
+        "application/pdf",
+        "application/msword",
+        "application/vnd.ms-powerpoint",
+        "application/vnd.oasis.opendocument.spreadsheet",
+        "application/vnd.oasis.opendocument.text",
+        "application/vnd.ms-excel.sheet.binary.macroenabled.12",
+        "application/json",
+        "application/x-rar-compressed",
+        "application/vnd.rar",
+        "application/x-7z-compressed",
+        "application/vnd.android.package-archive",
+        "text/html"
     )
 
     fun read(
@@ -77,10 +103,8 @@ object StudentImportFileReader {
         val extension = lowerName.substringAfterLast('.', "")
 
         if (UNSUPPORTED_EXTENSIONS.any { lowerName.endsWith(it) } ||
-            mimeType == "application/pdf" ||
-            mimeType.startsWith("image/") ||
-            mimeType.startsWith("audio/") ||
-            mimeType.startsWith("video/")
+            mimeType in UNSUPPORTED_MIME_TYPES ||
+            UNSUPPORTED_MIME_PREFIXES.any { mimeType.startsWith(it) }
         ) {
             throw IllegalArgumentException("نوع الملف غير مدعوم. استخدم ملف Excel بصيغة XLSX أو CSV.")
         }
@@ -96,18 +120,24 @@ object StudentImportFileReader {
         }
 
         reportStage("جارٍ تحميل محتوى الملف...", onProgress, startedAtNanos)
-        val bytes = stream.use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(8 * 1024)
-            var total = 0
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                total += read
-                require(total <= MAX_IMPORT_BYTES) { "حجم الملف أكبر من 10 ميجابايت." }
-                output.write(buffer, 0, read)
+        val bytes = try {
+            stream.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    require(total <= MAX_IMPORT_BYTES) { "حجم الملف أكبر من 10 ميجابايت." }
+                    output.write(buffer, 0, read)
+                }
+                output.toByteArray()
             }
-            output.toByteArray()
+        } catch (se: SecurityException) {
+            throw IllegalArgumentException("تعذر قراءة الملف بسبب انتهاء صلاحية الإذن. أعد اختيار الملف من الجهاز.", se)
+        } catch (ioe: IOException) {
+            throw IllegalArgumentException("تعذر قراءة محتوى الملف. تأكد أن الملف محفوظ على الجهاز وغير تالف ثم أعد المحاولة.", ioe)
         }
 
         require(bytes.isNotEmpty()) { "الملف المحدد فارغ." }

@@ -390,6 +390,21 @@ class StudentImportParserTest {
         val (virtualBytes, virtualName) = StudentImportFileReader.read(context, virtualUri)
         assertTrue(virtualName.endsWith(".csv"))
         assertEquals("ملك خالد", StudentImportParser.parse(virtualBytes).single().fullName)
+
+        // Unsupported Office/OpenDocument extensions are rejected with Arabic message
+        val odsFile = tempFolder.newFile("sheet.ods").apply { writeBytes(zipOf("content.xml" to "<xml/>")) }
+        val odsErr = runCatching { StudentImportFileReader.read(context, Uri.fromFile(odsFile)) }.exceptionOrNull()
+        assertTrue(odsErr?.message.orEmpty().contains("غير مدعوم"))
+    }
+
+    @Test
+    fun rejectsMalformedSharedStringsXmlWithArabicMessage() {
+        val badXlsx = zipOf(
+            "xl/sharedStrings.xml" to "<sst><si><t>broken",
+            "xl/worksheets/sheet1.xml" to "<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c></row></sheetData></worksheet>"
+        )
+        val err = runCatching { StudentImportParser.parse(badXlsx) }.exceptionOrNull()
+        assertTrue(err != null && err.message.orEmpty().any { it in '\u0600'..'\u06FF' })
     }
 
     class FakeVirtualDriveProvider : ContentProvider() {

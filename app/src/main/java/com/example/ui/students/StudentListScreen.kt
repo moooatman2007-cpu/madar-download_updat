@@ -86,14 +86,6 @@ import com.example.ui.theme.PrimaryIndigo
 import com.example.ui.theme.PrimaryIndigoLight
 import com.example.ui.theme.VioletPurple
 
-private val STUDENT_IMPORT_MIME_TYPES = arrayOf(
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.google-apps.spreadsheet",
-    "application/csv",
-    "text/*",
-    "application/octet-stream"
-)
-
 private enum class StudentBulkDialog {
     CHANGE_GRADE,
     ASSIGN_GROUP,
@@ -159,6 +151,26 @@ fun StudentListScreen(
             // The selected URI is read immediately by the ViewModel on Dispatchers.IO.
             // Do not make synchronous ContentResolver permission calls from this UI callback.
             viewModel.importFromUri(context, uri)
+        }
+    }
+
+    val launchDocumentPicker = {
+        try {
+            openDocumentLauncher.launch(arrayOf("*/*"))
+        } catch (_: Throwable) {
+            viewModel.reportImportError(
+                "تعذر فتح مدير الملفات لاختيار ملف. تأكد من وجود تطبيق لإدارة الملفات على الجهاز أو جرّب «تصفح بديل»."
+            )
+        }
+    }
+
+    val launchContentPicker = {
+        try {
+            getContentLauncher.launch("*/*")
+        } catch (_: Throwable) {
+            viewModel.reportImportError(
+                "تعذر فتح متصفح الملفات البديل على هذا الجهاز. أعد المحاولة بعد التأكد من وجود تطبيق للملفات."
+            )
         }
     }
 
@@ -327,7 +339,7 @@ fun StudentListScreen(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
-                    onClick = { openDocumentLauncher.launch(STUDENT_IMPORT_MIME_TYPES) },
+                    onClick = launchDocumentPicker,
                     enabled = !uiState.isBulkProcessing && !uiState.isArchiveMode,
                     modifier = Modifier.weight(1f).testTag("students_import_file_button"),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
@@ -702,7 +714,7 @@ fun StudentListScreen(
                 errorMessage = uiState.importErrorMessage,
                 onRetry = {
                     viewModel.dismissImportError()
-                    openDocumentLauncher.launch(STUDENT_IMPORT_MIME_TYPES)
+                    launchDocumentPicker()
                 },
                 onDismiss = viewModel::dismissImportError
             )
@@ -713,11 +725,11 @@ fun StudentListScreen(
                 message = errorMsg,
                 onRetryDocumentPicker = {
                     viewModel.dismissImportError()
-                    openDocumentLauncher.launch(STUDENT_IMPORT_MIME_TYPES)
+                    launchDocumentPicker()
                 },
                 onRetryContentPicker = {
                     viewModel.dismissImportError()
-                    getContentLauncher.launch("*/*")
+                    launchContentPicker()
                 },
                 onDismiss = viewModel::dismissImportError
             )
