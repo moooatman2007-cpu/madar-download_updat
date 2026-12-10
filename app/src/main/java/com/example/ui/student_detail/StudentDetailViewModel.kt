@@ -549,12 +549,17 @@ class StudentDetailViewModel(
     }
 
     fun toggleMonthlyPayment() {
-        if (_uiState.value.isTogglingPayment) return
-        val studentId = _uiState.value.student?.studentId ?: return
-        val year = _uiState.value.selectedYear
-        val month = _uiState.value.selectedMonth
-        val oldPayment = _uiState.value.monthlyPayment
-        val oldIsPaid = _uiState.value.isPaymentPaid
+        val currentState = _uiState.value
+        if (currentState.isTogglingPayment) return
+        // A recorded payment cannot be reversed through this legacy toggle action.
+        // Any correction must use an explicit adjustment workflow.
+        if (currentState.isPaymentPaid || currentState.monthlyPayment?.isPaid == true) return
+
+        val studentId = currentState.student?.studentId ?: return
+        val year = currentState.selectedYear
+        val month = currentState.selectedMonth
+        val oldPayment = currentState.monthlyPayment
+        val oldIsPaid = currentState.isPaymentPaid
         val targetAmount = oldPayment?.amount?.takeIf { it > 0.0 } ?: _uiState.value.defaultMonthlyFee
         val newIsPaid = !oldIsPaid
 
