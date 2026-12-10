@@ -64,6 +64,13 @@ interface StudentRepository {
     suspend fun restoreStudent(studentId: String): Result<SyncResult<Student>> =
         Result.failure(UnsupportedOperationException("استرجاع الأرشيف غير مدعوم في هذا المستودع."))
 
+    /** Restores a selected archive batch and schedules synchronization once. */
+    suspend fun restoreStudentsBulk(studentIds: List<String>): Result<Int> = runCatching {
+        val ids = studentIds.distinct()
+        ids.forEach { restoreStudent(it).getOrThrow() }
+        ids.size
+    }
+
     fun searchStudents(query: String, gradeId: String? = null): Flow<List<Student>>
     fun getStats(): Flow<TeacherStats>
 }
