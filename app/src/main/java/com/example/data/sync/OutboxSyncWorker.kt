@@ -10,6 +10,7 @@ import com.example.core.model.GroupDay
 import com.example.core.model.GroupDayMapper
 import com.example.core.model.InsertStudentRequest
 import com.example.core.model.SoftDeleteStudentRequest
+import com.example.core.model.RestoreStudentRequest
 import com.example.core.model.SupabaseExamDto
 import com.example.core.model.SupabaseGroupDayDto
 import com.example.core.model.SupabaseGroupDto
@@ -101,7 +102,10 @@ class OutboxSyncWorker(
 
         fun dependencyPriority(op: OutboxEntity): Int {
             val isDelete = op.operationType.equals("DELETE", ignoreCase = true)
+            val isRestore = op.operationType.equals("RESTORE", ignoreCase = true)
             val entity = op.entityType.uppercase()
+            // Restore must follow a pending archive for the same student.
+            if (isRestore && entity == "STUDENT") return 17
             return if (!isDelete) {
                 when (entity) {
                     "GRADE" -> 1
@@ -291,7 +295,8 @@ class OutboxSyncWorker(
                             fullName = req.fullName,
                             parentPhone = req.parentPhone,
                             hasWhatsApp = req.hasWhatsApp,
-                            alternativePhone = req.alternativePhone
+                            alternativePhone = req.alternativePhone,
+                            groupId = req.groupId
                         )
                         val created = remotes.studentRemote.insertStudent(insertDto)
                         val existingLocal = db.studentDao().getStudentByIdSync(teacherId, created.studentId)
@@ -318,6 +323,10 @@ class OutboxSyncWorker(
                     "DELETE" -> {
                         val req = json.decodeFromString<SoftDeleteStudentRequest>(op.payload)
                         remotes.studentRemote.softDeleteStudent(teacherId, op.entityId, req.deletedAt)
+                    }
+                    "RESTORE" -> {
+                        json.decodeFromString<RestoreStudentRequest>(op.payload)
+                        remotes.studentRemote.restoreStudent(teacherId, op.entityId)
                     }
                 }
 
