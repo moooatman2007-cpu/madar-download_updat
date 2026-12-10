@@ -46,7 +46,8 @@ data class SupabaseStudentInsertDto(
     @SerialName("full_name") val fullName: String,
     @SerialName("parent_phone") val parentPhone: String,
     @SerialName("has_whatsapp") val hasWhatsApp: Boolean = true,
-    @SerialName("alternative_phone") val alternativePhone: String? = null
+    @SerialName("alternative_phone") val alternativePhone: String? = null,
+    @SerialName("group_id") val groupId: String? = null
 )
 
 @Serializable
@@ -57,7 +58,8 @@ data class InsertStudentRequest(
     @SerialName("full_name") val fullName: String,
     @SerialName("parent_phone") val parentPhone: String,
     @SerialName("has_whatsapp") val hasWhatsApp: Boolean = true,
-    @SerialName("alternative_phone") val alternativePhone: String? = null
+    @SerialName("alternative_phone") val alternativePhone: String? = null,
+    @SerialName("group_id") val groupId: String? = null
 )
 
 @Serializable
@@ -88,4 +90,9 @@ data class UpdateStudentGroupDto(
 @Serializable
 data class SoftDeleteStudentRequest(
     @SerialName("deleted_at") val deletedAt: String
+)
+
+@Serializable
+data class RestoreStudentRequest(
+    @SerialName("deleted_at") val deletedAt: String? = null
 )
