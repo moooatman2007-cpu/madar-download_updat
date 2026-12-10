@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import android.provider.OpenableColumns
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -11,7 +12,18 @@ import java.io.FileInputStream
 import java.io.InputStream
 
 object StudentImportFileReader {
+    private const val TAG = "StudentImportReader"
     private const val MAX_IMPORT_BYTES = 10 * 1024 * 1024
+
+    private fun reportStage(
+        stage: String,
+        onProgress: (String) -> Unit,
+        startedAtNanos: Long
+    ) {
+        onProgress(stage)
+        val elapsedMs = (System.nanoTime() - startedAtNanos) / 1_000_000L
+        Log.d(TAG, "$stage (elapsedMs=$elapsedMs, thread=${Thread.currentThread().name})")
+    }
 
     private val EXPORT_MIME_CANDIDATES = listOf(
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -32,8 +44,14 @@ object StudentImportFileReader {
         ".mp3", ".mp4", ".wav", ".mkv", ".apk"
     )
 
-    fun read(context: Context, uri: Uri): Pair<ByteArray, String> {
+    fun read(
+        context: Context,
+        uri: Uri,
+        onProgress: (String) -> Unit = {}
+    ): Pair<ByteArray, String> {
+        val startedAtNanos = System.nanoTime()
         val resolver = context.contentResolver
+        reportStage("جارٍ فحص معلومات الملف...", onProgress, startedAtNanos)
         val queriedName = runCatching {
             resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -48,6 +66,7 @@ object StudentImportFileReader {
                 ?.takeIf { it.isNotBlank() }
             ?: "ملف الطلاب"
 
+        reportStage("جارٍ فتح الملف من مدير الملفات...", onProgress, startedAtNanos)
         val mimeType = runCatching { resolver.getType(uri) }
             .getOrNull()
             ?.substringBefore(';')
@@ -67,7 +86,7 @@ object StudentImportFileReader {
         }
 
         val (stream, candidateName) = try {
-            openStreamWithFallbacks(resolver, uri, rawName, mimeType)
+            openStreamWithFallbacks(resolver, uri, rawName, mimeType, onProgress, startedAtNanos)
         } catch (se: SecurityException) {
             throw IllegalArgumentException("تعذر الوصول إلى الملف بسبب انتهاء صلاحية الإذن. أعد اختيار الملف من الجهاز.", se)
         } ?: if (mimeType.startsWith("application/vnd.google-apps.")) {
@@ -76,6 +95,7 @@ object StudentImportFileReader {
             throw IllegalArgumentException("تعذر فتح الملف المحدد. جرّب اختيار الملف من «التنزيلات» أو مدير الملفات.")
         }
 
+        reportStage("جارٍ تحميل محتوى الملف...", onProgress, startedAtNanos)
         val bytes = stream.use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8 * 1024)
@@ -91,6 +111,7 @@ object StudentImportFileReader {
         }
 
         require(bytes.isNotEmpty()) { "الملف المحدد فارغ." }
+        reportStage("اكتمل تحميل الملف، جارٍ فحص صيغة Excel أو CSV...", onProgress, startedAtNanos)
 
         val isZip = bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()
         val isLegacyXls = bytes.size >= LEGACY_XLS_SIGNATURE.size &&
@@ -113,6 +134,7 @@ object StudentImportFileReader {
             isZip -> "$candidateName.xlsx"
             else -> "$candidateName.csv"
         }
+        reportStage("اكتمل تحميل الملف بنجاح.", onProgress, startedAtNanos)
         return bytes to resolvedName
     }
 
@@ -120,16 +142,20 @@ object StudentImportFileReader {
         resolver: ContentResolver,
         uri: Uri,
         rawName: String,
-        mimeType: String
+        mimeType: String,
+        onProgress: (String) -> Unit,
+        startedAtNanos: Long
     ): Pair<InputStream, String>? {
         val isVirtualGoogleApp = mimeType.startsWith("application/vnd.google-apps.")
         if (isVirtualGoogleApp) {
+            reportStage("جارٍ تجهيز نسخة قابلة للقراءة من Google Drive...", onProgress, startedAtNanos)
             openExportedVirtualStream(resolver, uri, rawName)?.let { return it }
         }
 
         var securityFailure: SecurityException? = null
 
         try {
+            reportStage("جارٍ فتح تدفق الملف...", onProgress, startedAtNanos)
             resolver.openInputStream(uri)?.let { return it to rawName }
         } catch (se: SecurityException) {
             securityFailure = se
@@ -138,6 +164,7 @@ object StudentImportFileReader {
         }
 
         try {
+            reportStage("جارٍ تجربة طريقة فتح بديلة للملف...", onProgress, startedAtNanos)
             val afd = resolver.openAssetFileDescriptor(uri, "r")
             if (afd != null) {
                 return try {
