@@ -187,29 +187,6 @@ fun StudentListScreen(
                     }
                 },
                 actions = {
-                    if (isArchiveMode) {
-                        TextButton(onClick = {
-                            viewModel.setArchiveMode(false)
-                            exitBulkMode()
-                        }) { Text("قائمة الطلاب") }
-                    } else {
-                        TextButton(
-                            onClick = {
-                                viewModel.setArchiveMode(true)
-                                isBulkMode = false
-                                selectedIds = emptySet()
-                                viewModel.onSearchQueryChange("")
-                            },
-                            modifier = Modifier.testTag("students_archive_button")
-                        ) { Text("الأرشيف") }
-                    }
-
-                    TextButton(
-                        onClick = { filePicker.launch(arrayOf("text/csv", "text/comma-separated-values", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream")) },
-                        enabled = !uiState.isBulkProcessing,
-                        modifier = Modifier.testTag("students_import_button")
-                    ) { Text("استيراد") }
-
                     if (!isArchiveMode && !isGradeSelected) {
                         IconButton(
                             onClick = { viewModel.refresh() },
@@ -274,6 +251,49 @@ fun StudentListScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Dimens.Spacing20, vertical = Dimens.Spacing2),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isArchiveMode) {
+                    TextButton(
+                        onClick = {
+                            viewModel.setArchiveMode(false)
+                            exitBulkMode()
+                        },
+                        modifier = Modifier.testTag("students_back_from_archive_button")
+                    ) { Text("قائمة الطلاب") }
+                } else {
+                    TextButton(
+                        onClick = {
+                            viewModel.setArchiveMode(true)
+                            isBulkMode = false
+                            selectedIds = emptySet()
+                            viewModel.onSearchQueryChange("")
+                        },
+                        modifier = Modifier.testTag("students_archive_button")
+                    ) { Text("الأرشيف (${uiState.archivedStudents.size})") }
+                }
+
+                TextButton(
+                    onClick = {
+                        filePicker.launch(
+                            arrayOf(
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "application/octet-stream"
+                            )
+                        )
+                    },
+                    enabled = !uiState.isBulkProcessing,
+                    modifier = Modifier.testTag("students_import_button")
+                ) { Text("استيراد Excel / CSV") }
+            }
+
             if (!isGradeSelected && !isArchiveMode) {
                 Row(
                     modifier = Modifier
