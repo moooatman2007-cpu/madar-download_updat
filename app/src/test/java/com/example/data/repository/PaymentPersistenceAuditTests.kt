@@ -5,6 +5,9 @@ import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.model.LessonPayment
+import com.example.core.model.PaymentRecordResult
+import com.example.core.model.PaymentTransaction
+import com.example.core.model.RecordLessonPaymentRequest
 import com.example.core.model.UpsertLessonPaymentRequest
 import com.example.data.local.AppDatabase
 import com.example.data.local.DatabaseProvider
@@ -79,6 +82,8 @@ class PaymentPersistenceAuditTests {
             throw java.io.IOException("Offline")
         override suspend fun upsertPayment(request: UpsertLessonPaymentRequest) =
             throw java.io.IOException("Offline")
+        override suspend fun recordPayment(request: RecordLessonPaymentRequest): PaymentRecordResult =
+            throw java.io.IOException("Offline")
     }
 
     private class SuccessRemote(
@@ -97,9 +102,38 @@ class PaymentPersistenceAuditTests {
             year = request.year,
             month = request.month,
             amount = request.amount,
+            paidAmount = request.paidAmount,
             isPaid = request.isPaid,
             paidAt = request.paidAt
         )
+
+        override suspend fun recordPayment(request: RecordLessonPaymentRequest): PaymentRecordResult {
+            val paidAt = "2026-11-01T10:00:00Z"
+            val transaction = PaymentTransaction(
+                transactionId = request.transactionId,
+                teacherId = request.teacherId,
+                studentId = request.studentId,
+                year = request.year,
+                month = request.month,
+                amount = request.amount,
+                paymentMethod = request.paymentMethod,
+                note = request.note,
+                idempotencyKey = request.idempotencyKey,
+                paidAt = paidAt
+            )
+            val payment = LessonPayment(
+                paymentId = "${request.studentId}_${request.year}_${request.month}",
+                studentId = request.studentId,
+                teacherId = request.teacherId,
+                year = request.year,
+                month = request.month,
+                amount = request.dueAmount,
+                paidAmount = request.amount,
+                isPaid = request.amount >= request.dueAmount,
+                paidAt = paidAt
+            )
+            return PaymentRecordResult(payment, transaction)
+        }
     }
 
     // 1. PaymentEntity and OutboxEntity are committed atomically
@@ -109,7 +143,9 @@ class PaymentPersistenceAuditTests {
         val result = repo.setPaymentStatus("s-1", 2026, 11, true, 150.0)
         assertTrue(result.isSuccess)
         assertEquals(1, paymentDao.getPaymentsByMonthSync(teacherId, 2026, 11).size)
+        assertEquals(1, paymentDao.getTransactionsByMonthSync(teacherId, 2026, 11).size)
         assertEquals(1, outboxDao.getPendingOperationsForTeacher(teacherId).size)
+        assertEquals("PAYMENT_TRANSACTION", outboxDao.getPendingOperationsForTeacher(teacherId).single().entityType)
     }
 
     // 2. If transaction fails, neither partial payment nor partial Outbox state is committed
@@ -135,7 +171,7 @@ class PaymentPersistenceAuditTests {
     fun test03_paymentQueuedBeforeRemoteRequestStarts() = runBlocking {
         var outboxCountWhenRemoteStarted = 0
         val inspectingRemote = object : PaymentRemoteDataSource by OfflineRemote() {
-            override suspend fun upsertPayment(request: UpsertLessonPaymentRequest): LessonPayment {
+            override suspend fun recordPayment(request: RecordLessonPaymentRequest): PaymentRecordResult {
                 outboxCountWhenRemoteStarted = outboxDao.getPendingOperationsForTeacher(teacherId).size
                 throw java.io.IOException("Offline")
             }
@@ -205,7 +241,8 @@ class PaymentPersistenceAuditTests {
         val repo = buildRepo(SuccessRemote())
         val result = repo.setPaymentStatus("s-1", 2026, 11, true, 180.0)
         assertTrue(result.isSuccess)
-        val op = outboxDao.getOperationById("PAYMENT_UPSERT_${teacherId}_s-1_2026_11")
+        val localTx = paymentDao.getTransactionsByMonthSync(teacherId, 2026, 11).single()
+        val op = outboxDao.getOperationById("PAYMENT_TRANSACTION_${teacherId}_${localTx.transactionId}")
         assertNotNull(op)
         assertEquals("SYNCED", op!!.status)
     }
@@ -215,61 +252,46 @@ class PaymentPersistenceAuditTests {
     fun test07_failedNetworkRetainsPendingOperation() = runBlocking {
         val repo = buildRepo(OfflineRemote())
         repo.setPaymentStatus("s-1", 2026, 11, true, 180.0)
-        val op = outboxDao.getOperationById("PAYMENT_UPSERT_${teacherId}_s-1_2026_11")
+        val localTx = paymentDao.getTransactionsByMonthSync(teacherId, 2026, 11).single()
+        val op = outboxDao.getOperationById("PAYMENT_TRANSACTION_${teacherId}_${localTx.transactionId}")
         assertNotNull(op)
         assertEquals("PENDING", op!!.status)
     }
 
-    // 8. Older in-flight requests cannot overwrite newer payment mutations
+    // 8. Partial payment cannot be over-collected by a second request
     @Test
-    fun test08_olderInFlightCannotOverwriteNewerMutation() = runBlocking {
-        val firstStarted = CompletableDeferred<Unit>()
-        val allowFirstToFinish = CompletableDeferred<Unit>()
-        val raceRemote = object : PaymentRemoteDataSource by OfflineRemote() {
-            override suspend fun upsertPayment(request: UpsertLessonPaymentRequest): LessonPayment {
-                if (request.isPaid) {
-                    firstStarted.complete(Unit)
-                    allowFirstToFinish.await()
-                }
-                return LessonPayment(
-                    paymentId = "${request.studentId}_${request.year}_${request.month}",
-                    studentId = request.studentId,
-                    teacherId = request.teacherId,
-                    year = request.year,
-                    month = request.month,
-                    amount = request.amount,
-                    isPaid = request.isPaid,
-                    paidAt = request.paidAt
-                )
-            }
-        }
-        val repo = buildRepo(raceRemote)
-        val firstJob = async { repo.setPaymentStatus("s-1", 2026, 11, true, 100.0) }
-        firstStarted.await()
-        // Newer mutation (UNPAID) completes while first (PAID) is still in flight
-        Thread.sleep(5)
-        repo.setPaymentStatus("s-1", 2026, 11, false, 100.0)
-        allowFirstToFinish.complete(Unit)
-        firstJob.await()
+    fun test08_rejectsSecondPaymentAboveRemainingBalance() = runBlocking {
+        val repo = buildRepo(OfflineRemote())
+        val first = repo.recordPayment("s-1", 2026, 11, 100.0, 60.0, "cash", null)
+        assertTrue(first.isSuccess)
 
-        val finalRoom = paymentDao.getPaymentForStudentSync(teacherId, "s-1", 2026, 11)
-        assertNotNull(finalRoom)
-        assertFalse(finalRoom!!.isPaid)
+        val overCollection = repo.recordPayment("s-1", 2026, 11, 100.0, 50.0, "cash", null)
+        assertTrue(overCollection.isFailure)
+
+        val summary = paymentDao.getPaymentForStudentSync(teacherId, "s-1", 2026, 11)
+        assertNotNull(summary)
+        assertEquals(60.0, summary!!.paidAmount, 0.001)
+        assertEquals(1, paymentDao.getTransactionsByMonthSync(teacherId, 2026, 11).size)
     }
 
-    // 9. PAID -> UNPAID -> PAID resolves to the latest intended state
+    // 9. Paid state cannot be reversed and a repeated toggle cannot duplicate the ledger
     @Test
-    fun test09_rapidToggleResolvesToLatestState() = runBlocking {
+    fun test09_paymentCannotBeReversedOrDuplicatedByToggle() = runBlocking {
         val repo = buildRepo(OfflineRemote())
-        repo.setPaymentStatus("s-1", 2026, 11, true, 100.0)
-        repo.setPaymentStatus("s-1", 2026, 11, false, 100.0)
-        repo.setPaymentStatus("s-1", 2026, 11, true, 100.0)
+        val first = repo.setPaymentStatus("s-1", 2026, 11, true, 100.0)
+        assertTrue(first.isSuccess)
 
-        val room = paymentDao.getPaymentForStudentSync(teacherId, "s-1", 2026, 11)
-        assertTrue(room!!.isPaid)
-        val ops = outboxDao.getPendingOperationsForTeacher(teacherId)
-        assertEquals(1, ops.size)
-        assertTrue(ops[0].payload.contains("\"is_paid\":true"))
+        val reverse = repo.setPaymentStatus("s-1", 2026, 11, false, 100.0)
+        assertTrue(reverse.isFailure)
+        val repeated = repo.setPaymentStatus("s-1", 2026, 11, true, 100.0)
+        assertTrue(repeated.isSuccess)
+
+        val summary = paymentDao.getPaymentForStudentSync(teacherId, "s-1", 2026, 11)
+        assertNotNull(summary)
+        assertTrue(summary!!.isPaid)
+        assertEquals(100.0, summary.paidAmount, 0.001)
+        assertEquals(1, paymentDao.getTransactionsByMonthSync(teacherId, 2026, 11).size)
+        assertEquals(1, outboxDao.getPendingOperationsForTeacher(teacherId).size)
     }
 
     // 10. Student payment history is readable from Room offline

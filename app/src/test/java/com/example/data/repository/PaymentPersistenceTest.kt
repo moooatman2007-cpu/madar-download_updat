@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.model.LessonPayment
 import com.example.core.model.UpsertLessonPaymentRequest
+import com.example.core.model.RecordLessonPaymentRequest
 import com.example.data.local.AppDatabase
 import com.example.data.local.DatabaseProvider
 import com.example.data.local.dao.OutboxDao
@@ -253,6 +254,8 @@ class PaymentPersistenceTest {
         assertEquals("s-1", room[0].studentId)
         assertEquals(200.0, room[0].amount, 0.001)
         assertTrue(room[0].isPaid)
+        assertEquals(200.0, room[0].paidAmount, 0.001)
+        assertEquals(0.0, room[0].let { it.amount - it.paidAmount }, 0.001)
     }
 
     // ─── TEST 6: Offline mutation creates correct Outbox entry ──────
@@ -265,21 +268,21 @@ class PaymentPersistenceTest {
 
         val ops = outboxDao.getUnsyncedOperationsForTeacher(teacherId)
         assertEquals(1, ops.size)
-        val op = ops[0]
-        assertEquals("PAYMENT", op.entityType)
-        assertEquals("s-1_2026_11", op.entityId)
-        assertEquals("UPSERT", op.operationType)
+        val op = ops.single()
+        assertEquals("PAYMENT_TRANSACTION", op.entityType)
+        assertEquals("INSERT", op.operationType)
         assertEquals("PENDING", op.status)
         assertEquals(teacherId, op.teacherId)
 
-        // Verify payload is a valid UpsertLessonPaymentRequest JSON
-        val parsed = Json.decodeFromString<UpsertLessonPaymentRequest>(op.payload)
+        // Verify the queued RPC payload is a valid idempotent transaction request.
+        val parsed = Json.decodeFromString<RecordLessonPaymentRequest>(op.payload)
         assertEquals("s-1", parsed.studentId)
         assertEquals(teacherId, parsed.teacherId)
         assertEquals(2026, parsed.year)
         assertEquals(11, parsed.month)
         assertEquals(250.0, parsed.amount, 0.001)
-        assertTrue(parsed.isPaid)
+        assertEquals(250.0, parsed.dueAmount, 0.001)
+        assertEquals(parsed.transactionId, parsed.idempotencyKey)
     }
 
     // ─── TEST 7: Pending local changes not overwritten by stale remote ──
@@ -339,29 +342,22 @@ class PaymentPersistenceTest {
     // ─── TEST 9: Failed sync preserves pending payment for retry ────
 
     @Test
-    fun test9_failedSyncPreservesPendingPaymentForRetry() = runBlocking {
+    fun test9_failedSyncPreservesPendingTransactionForRetry() = runBlocking {
         val repo = buildRepo(remoteDataSource = FailingRemoteDataSource())
 
-        // This will persist locally and create outbox since remote fails
-        repo.setPaymentStatus("s-1", 2026, 11, true, 350.0)
+        val result = repo.recordPayment("s-1", 2026, 11, 350.0, 120.0, "cash", "first installment")
+        assertTrue(result.isSuccess)
 
-        // Outbox entry exists and is PENDING
-        val ops1 = outboxDao.getPendingOperationsForTeacher(teacherId)
-        assertEquals(1, ops1.size)
-        assertEquals("PENDING", ops1[0].status)
+        val operations = outboxDao.getPendingOperationsForTeacher(teacherId)
+        assertEquals(1, operations.size)
+        assertEquals("PAYMENT_TRANSACTION", operations.single().entityType)
+        assertEquals("PENDING", operations.single().status)
 
-        // Call setPaymentStatus again (simulates retry/update) — outbox entry should be replaced
-        repo.setPaymentStatus("s-1", 2026, 11, true, 400.0)
-
-        // Should still have exactly 1 outbox entry (REPLACE strategy on same id)
-        val ops2 = outboxDao.getUnsyncedOperationsForTeacher(teacherId)
-        assertEquals(1, ops2.size)
-        assertEquals("PENDING", ops2[0].status)
-
-        // Room has the latest amount
-        val room = paymentDao.getPaymentsByMonthSync(teacherId, 2026, 11)
-        assertEquals(1, room.size)
-        assertEquals(400.0, room[0].amount, 0.001)
+        val room = paymentDao.getPaymentsByMonthSync(teacherId, 2026, 11).single()
+        assertEquals(350.0, room.amount, 0.001)
+        assertEquals(120.0, room.paidAmount, 0.001)
+        assertEquals(230.0, room.amount - room.paidAmount, 0.001)
+        assertEquals(1, paymentDao.getTransactionsByMonthSync(teacherId, 2026, 11).size)
     }
 
     // ─── TEST 10: Teacher isolation in local payment cache ──────────
