@@ -2,6 +2,7 @@ package com.example.ui.students
 
 import android.content.Context
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -21,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.text.Normalizer
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -111,6 +114,11 @@ class StudentListViewModel(
 
     private val importReadInFlight = AtomicBoolean(false)
     private val confirmImportInFlight = AtomicBoolean(false)
+
+    private companion object {
+        const val IMPORT_TAG = "StudentImport"
+        const val LOCAL_SNAPSHOT_TIMEOUT_MS = 12_000L
+    }
 
     init {
         observeStreams()
@@ -367,16 +375,29 @@ class StudentListViewModel(
         }
 
         val appContext = context.applicationContext
+        Log.i(IMPORT_TAG, "Picker returned a URI (scheme=${uri.scheme}, authority=${uri.authority})")
         viewModelScope.launch {
             try {
+                Log.i(IMPORT_TAG, "Import started on ${Thread.currentThread().name}")
                 val preview = withTimeout(60_000L) {
                     val (bytes, name) = withContext(ioDispatcher) {
-                        StudentImportFileReader.read(appContext, uri)
+                        StudentImportFileReader.read(appContext, uri) { stage ->
+                            _uiState.update { current ->
+                                if (current.isImportDialogVisible && current.isBulkProcessing) {
+                                    current.copy(bulkMessage = stage)
+                                } else current
+                            }
+                        }
+                    }
+                    Log.i(IMPORT_TAG, "File read completed (bytes=${bytes.size}, extension=${name.substringAfterLast('.', "unknown")})")
+                    _uiState.update { current ->
+                        current.copy(bulkMessage = "تم تحميل الملف. جارٍ تحليل البيانات وتجهيز المعاينة...")
                     }
                     withContext(defaultDispatcher) {
                         buildImportPreview(bytes, name)
                     }
                 }
+                Log.i(IMPORT_TAG, "Preview ready (rows=${preview.totalCount}, valid=${preview.validCount})")
                 _uiState.update {
                     it.copy(
                         isImportDialogVisible = true,
@@ -388,7 +409,8 @@ class StudentListViewModel(
                     )
                 }
             } catch (e: TimeoutCancellationException) {
-                val message = "استغرق فتح الملف أكثر من دقيقة. نزّل الملف على الجهاز ثم اختره مرة أخرى."
+                Log.e(IMPORT_TAG, "Import timed out after 60 seconds", e)
+                val message = "استغرق فتح الملف أكثر من دقيقة. أعد اختيار الملف من «التنزيلات» أو احفظه على الجهاز ثم حاول مرة أخرى."
                 _uiState.update {
                     it.copy(
                         isImportDialogVisible = true,
@@ -402,6 +424,7 @@ class StudentListViewModel(
                 _uiState.update { it.copy(isBulkProcessing = false) }
                 throw e
             } catch (e: Throwable) {
+                Log.e(IMPORT_TAG, "Import failed (${e.javaClass.simpleName})", e)
                 val message = e.message?.takeIf { it.isNotBlank() }
                     ?: "تعذر فتح الملف. استخدم ملف Excel بصيغة XLSX أو CSV وحاول مرة أخرى."
                 _uiState.update {
@@ -467,20 +490,30 @@ class StudentListViewModel(
     private suspend fun buildImportPreview(bytes: ByteArray, fileName: String): StudentImportPreview {
         // Build the preview from the local Offline-First snapshot only.
         // Never wait for Supabase profile/grade/group requests before showing the selected file.
-        val grades = gradeRepository.getGrades().first()
+        _uiState.update { it.copy(bulkMessage = "جارٍ تحميل الصفوف المحفوظة على الجهاز...") }
+        Log.d(IMPORT_TAG, "Waiting for local grades snapshot")
+        val grades = firstLocalImportSnapshot("الصفوف الدراسية", gradeRepository.getGrades())
+        Log.d(IMPORT_TAG, "Local grades snapshot received (count=${grades.size})")
         val activeSelectedGrade = _selectedGradeId.value?.let { selectedId ->
             grades.firstOrNull { it.id == selectedId }
         }
+        _uiState.update { it.copy(bulkMessage = "جارٍ تحليل صفوف ملف الطلاب...") }
+        Log.d(IMPORT_TAG, "Parsing selected file (bytes=${bytes.size})")
         val rawRows = StudentImportParser.parse(
             bytes = bytes,
             defaultGradeName = activeSelectedGrade?.name
         )
         require(rawRows.isNotEmpty()) { "الملف لا يحتوي على بيانات طلاب صالحة للاستيراد." }
+        Log.d(IMPORT_TAG, "Parser completed (rows=${rawRows.size})")
         // Groups are observed from the local Room/session cache by observeGroups().
         // Refreshing them here used to block the preview on network I/O.
         val groups = _uiState.value.groups.filter { it.active }
-        val activeStudents = studentRepository.getStudents().first()
-        val archivedStudents = studentRepository.getArchivedStudents().first()
+        _uiState.update { it.copy(bulkMessage = "جارٍ مقارنة الطلاب الحاليين لمنع التكرار...") }
+        Log.d(IMPORT_TAG, "Waiting for local active students snapshot")
+        val activeStudents = firstLocalImportSnapshot("قائمة الطلاب الحالية", studentRepository.getStudents())
+        Log.d(IMPORT_TAG, "Active students snapshot received (count=${activeStudents.size})")
+        val archivedStudents = firstLocalImportSnapshot("أرشيف الطلاب", studentRepository.getArchivedStudents())
+        Log.d(IMPORT_TAG, "Archived students snapshot received (count=${archivedStudents.size})")
 
         val previewRows = mutableListOf<StudentImportPreviewRow>()
         val seenKeys = mutableSetOf<String>()
@@ -560,6 +593,14 @@ class StudentListViewModel(
         }
 
         return StudentImportPreview(fileName, previewRows)
+    }
+
+    private suspend fun <T> firstLocalImportSnapshot(stage: String, source: Flow<T>): T {
+        return withTimeoutOrNull(LOCAL_SNAPSHOT_TIMEOUT_MS) {
+            source.first()
+        } ?: throw IllegalStateException(
+            "تأخر تحميل $stage من قاعدة البيانات المحلية. تأكد أن البيانات المحلية تعمل ثم أعد المحاولة."
+        )
     }
 
     fun confirmImport() {
