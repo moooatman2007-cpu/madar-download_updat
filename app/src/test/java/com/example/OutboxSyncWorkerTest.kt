@@ -14,6 +14,7 @@ import com.example.core.model.HomeworkStatus
 import com.example.core.model.InsertStudentRequest
 import com.example.core.model.LessonPayment
 import com.example.core.model.Recitation
+import com.example.core.model.RestoreStudentRequest
 import com.example.core.model.Student
 import com.example.core.model.SupabaseExamDto
 import com.example.core.model.SupabaseGroupDayDto
@@ -138,6 +139,35 @@ class OutboxSyncWorkerTest {
             ),
             sortedIds
         )
+    }
+
+    @Test
+    fun restoreStudentOutboxOperationIsDeliveredToRemote() = runBlocking {
+        val log = mutableListOf<String>()
+        val remotes = buildFakeRemotes(log = log)
+        val operation = OutboxEntity(
+            id = "STUDENT_ARCHIVE_STATE_teacher_A_s-restore",
+            operationType = "RESTORE",
+            entityType = "STUDENT",
+            entityId = "s-restore",
+            payload = json.encodeToString(RestoreStudentRequest()),
+            createdAt = 10L,
+            status = "PENDING",
+            teacherId = "teacher_A"
+        )
+        db.outboxDao().insertOperation(operation)
+
+        val report = OutboxSyncWorker.syncPendingOperations(
+            teacherId = "teacher_A",
+            db = db,
+            remotes = remotes,
+            sessionChecker = { true }
+        )
+
+        assertEquals(1, report.syncedCount)
+        assertEquals(0, report.retryableFailureCount)
+        assertEquals(listOf("STUDENT:RESTORE"), log)
+        assertEquals("SYNCED", db.outboxDao().getOperationById(operation.id)?.status)
     }
 
     @Test
@@ -400,12 +430,16 @@ class OutboxSyncWorkerTest {
                         parentPhone = dto.parentPhone,
                         hasWhatsApp = dto.hasWhatsApp,
                         alternativePhone = dto.alternativePhone,
-                        teacherId = dto.teacherId
+                        teacherId = dto.teacherId,
+                        groupId = dto.groupId
                     )
                 }
                 override suspend fun updateStudent(teacherId: String, studentId: String, request: UpdateStudentOnlineDto) =
                     Student(studentId = studentId, teacherId = teacherId, fullName = request.fullName, gradeId = request.gradeId, parentPhone = request.parentPhone)
                 override suspend fun softDeleteStudent(teacherId: String, studentId: String, deletedAtIso: String) {}
+                override suspend fun restoreStudent(teacherId: String, studentId: String) {
+                    log.add("STUDENT:RESTORE")
+                }
             },
             attendanceRemote = object : AttendanceRemoteDataSource {
                 override suspend fun fetchAttendanceForStudent(teacherId: String, studentId: String) = emptyList<Attendance>()
