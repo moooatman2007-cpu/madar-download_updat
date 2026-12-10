@@ -2,13 +2,16 @@ name: Manual Android Release Bundle
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
 jobs:
   build-release-aab:
-    name: Sign and build production AAB
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release-android]')
+    name: Build signed production Android package
     runs-on: ubuntu-latest
     env:
       SUPABASE_URL: "https://oknpfsvmopdsgsfbbdcs.supabase.co"
@@ -18,6 +21,7 @@ jobs:
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      VERSION_CODE: "202612101"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -51,14 +55,16 @@ jobs:
           chmod 600 "$RUNNER_TEMP/madar-upload.jks"
           echo "KEYSTORE_PATH=$RUNNER_TEMP/madar-upload.jks" >> "$GITHUB_ENV"
 
-      - name: Build signed production AAB
+      - name: Build signed production AAB and APK
         run: |
           chmod +x ./gradlew
-          ./gradlew bundleRelease -PrequireSupabaseConfig=true --stacktrace
+          ./gradlew bundleRelease assembleRelease -PrequireSupabaseConfig=true --stacktrace
 
-      - name: Upload signed AAB artifact
+      - name: Upload signed production Android package
         uses: actions/upload-artifact@v4
         with:
-          name: madar-production-aab
-          path: app/build/outputs/bundle/release/*.aab
+          name: madar-production-android
+          path: |
+            app/build/outputs/bundle/release/*.aab
+            app/build/outputs/apk/release/*.apk
           if-no-files-found: error
