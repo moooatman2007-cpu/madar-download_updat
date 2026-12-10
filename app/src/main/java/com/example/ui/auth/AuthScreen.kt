@@ -32,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -823,6 +825,11 @@ private fun ExactLoginScreen(
                             keyboardType = KeyboardType.Password,
                             imeAction = ImeAction.Done
                         ),
+                        keyboardActions = KeyboardActions(
+                            onDone = {
+                                if (isLoginValid && !isLoading) onLogin()
+                            }
+                        ),
                         isDark = true,
                         modifier = Modifier.testTag("login_password_input")
                     )
@@ -1509,8 +1516,10 @@ private fun MidarReferenceInputField(
     trailingIcon: (@Composable () -> Unit)? = null,
     visualTransformation: VisualTransformation = VisualTransformation.None,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
     isDark: Boolean = false
 ) {
+    val focusRequester = remember { FocusRequester() }
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -1522,6 +1531,10 @@ private fun MidarReferenceInputField(
         Row(
             modifier = Modifier
                 .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) { focusRequester.requestFocus() }
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1530,34 +1543,41 @@ private fun MidarReferenceInputField(
                 Spacer(modifier = Modifier.width(10.dp))
             }
 
-            Box(
-                modifier = Modifier.weight(1f),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                if (value.isEmpty()) {
-                    Text(
-                        text = placeholder,
-                        style = TextStyle(
-                            fontSize = 13.sp,
-                            color = Color(0xFF94A3B8)
-                        )
-                    )
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = TextStyle(
+                    fontSize = 14.sp,
+                    color = if (isDark) Color.White else Color(0xFF0B1B3D),
+                    fontWeight = FontWeight.Medium
+                ),
+                visualTransformation = visualTransformation,
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
+                cursorBrush = SolidColor(if (isDark) Color(0xFF3B82F6) else Color(0xFF1E60FF)),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .focusRequester(focusRequester),
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (value.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = TextStyle(
+                                    fontSize = 13.sp,
+                                    color = Color(0xFF94A3B8)
+                                )
+                            )
+                        }
+                        innerTextField()
+                    }
                 }
-                BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
-                    singleLine = true,
-                    textStyle = TextStyle(
-                        fontSize = 14.sp,
-                        color = if (isDark) Color.White else Color(0xFF0B1B3D),
-                        fontWeight = FontWeight.Medium
-                    ),
-                    visualTransformation = visualTransformation,
-                    keyboardOptions = keyboardOptions,
-                    cursorBrush = SolidColor(if (isDark) Color(0xFF3B82F6) else Color(0xFF1E60FF)),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            )
 
             if (trailingIcon != null) {
                 trailingIcon()

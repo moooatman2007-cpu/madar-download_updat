@@ -1,5 +1,7 @@
 package com.example.ui.students
 
+import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,6 +17,7 @@ import com.example.data.repository.StudentRepository
 import com.example.data.repository.TeacherRepository
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +29,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.Normalizer
 
 data class StudentImportPreviewRow(
@@ -61,8 +65,10 @@ data class StudentListUiState(
     val archivedStudents: List<Student> = emptyList(),
     val isArchiveMode: Boolean = false,
     val importPreview: StudentImportPreview? = null,
+    val importErrorMessage: String? = null,
     val isBulkProcessing: Boolean = false,
     val bulkMessage: String? = null,
+    val isBulkError: Boolean = false,
     val isLoading: Boolean = true,
     val totalCount: Int = 0,
     val loadState: OnlineLoadState<List<Student>> = OnlineLoadState.Loading,
@@ -77,7 +83,8 @@ class StudentListViewModel(
     private val gradeRepository: GradeRepository = RepositoryProvider.gradeRepository,
     private val groupRepository: GroupRepository = RepositoryProvider.groupRepository,
     private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository,
-    private val defaultDispatcher: kotlinx.coroutines.CoroutineDispatcher = com.example.util.AppDispatchers.default
+    private val defaultDispatcher: kotlinx.coroutines.CoroutineDispatcher = com.example.util.AppDispatchers.default,
+    private val ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = com.example.util.AppDispatchers.io
 ) : ViewModel() {
 
     private val initialGradeId: String? = savedStateHandle?.get<String>("gradeId")
@@ -273,34 +280,130 @@ class StudentListViewModel(
     }
 
     fun setArchiveMode(enabled: Boolean) {
-        _uiState.update { it.copy(isArchiveMode = enabled, bulkMessage = null) }
+        _uiState.update { it.copy(isArchiveMode = enabled, bulkMessage = null, isBulkError = false) }
     }
 
     fun clearBulkMessage() {
-        _uiState.update { it.copy(bulkMessage = null) }
+        _uiState.update { it.copy(bulkMessage = null, isBulkError = false, importErrorMessage = null) }
     }
 
     fun reportImportError(message: String) {
-        _uiState.update { it.copy(bulkMessage = message) }
+        _uiState.update {
+            it.copy(
+                isBulkProcessing = false,
+                bulkMessage = message,
+                isBulkError = true,
+                importErrorMessage = message
+            )
+        }
+    }
+
+    fun dismissImportError() {
+        _uiState.update { it.copy(importErrorMessage = null) }
     }
 
     fun dismissImportPreview() {
         _uiState.update { it.copy(importPreview = null) }
     }
 
+    fun importFromUri(context: Context, uri: Uri) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBulkProcessing = true,
+                    bulkMessage = null,
+                    isBulkError = false,
+                    importErrorMessage = null
+                )
+            }
+            try {
+                val (bytes, name) = withContext(ioDispatcher) {
+                    StudentImportFileReader.read(appContext, uri)
+                }
+                val preview = withContext(defaultDispatcher) {
+                    buildImportPreview(bytes, name)
+                }
+                _uiState.update {
+                    it.copy(
+                        importPreview = preview,
+                        importErrorMessage = null,
+                        isBulkProcessing = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "تعذر فتح الملف. تأكد أنه بصيغة Excel (XLSX) أو CSV."
+                _uiState.update {
+                    it.copy(
+                        isBulkProcessing = false,
+                        isBulkError = true,
+                        bulkMessage = message,
+                        importErrorMessage = message
+                    )
+                }
+            }
+        }
+    }
+
     fun previewImport(bytes: ByteArray, fileName: String = "ملف الطلاب") {
         viewModelScope.launch(defaultDispatcher) {
-            _uiState.update { it.copy(isBulkProcessing = true, bulkMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isBulkProcessing = true,
+                    bulkMessage = null,
+                    isBulkError = false,
+                    importErrorMessage = null
+                )
+            }
             try {
-                val rawRows = StudentImportParser.parse(bytes)
-                val grades = gradeRepository.getGrades().first()
-                val teacherId = teacherRepository.fetchCurrentTeacher()?.id
+                val preview = buildImportPreview(bytes, fileName)
+                _uiState.update {
+                    it.copy(
+                        importPreview = preview,
+                        importErrorMessage = null,
+                        isBulkProcessing = false
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val message = e.message?.takeIf { it.isNotBlank() }
+                    ?: "تعذر قراءة الملف. تأكد أنه CSV أو Excel بصيغة XLSX."
+                _uiState.update {
+                    it.copy(
+                        isBulkProcessing = false,
+                        isBulkError = true,
+                        bulkMessage = message,
+                        importErrorMessage = message
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun buildImportPreview(bytes: ByteArray, fileName: String): StudentImportPreview {
+        var grades = gradeRepository.getGrades().first()
+        if (grades.isEmpty()) {
+            runCatching { gradeRepository.refreshGrades() }
+            grades = gradeRepository.getGrades().first()
+        }
+        val selectedGradeName = _selectedGradeId.value?.let { selectedId ->
+            grades.firstOrNull { it.id == selectedId }?.name
+        }
+        val rawRows = StudentImportParser.parse(bytes, defaultGradeName = selectedGradeName)
+        require(rawRows.isNotEmpty()) { "الملف لا يحتوي على بيانات طلاب صالحة للاستيراد." }
+        val teacherId = teacherRepository.fetchCurrentTeacher()?.id
                     ?.takeIf { it.isNotBlank() }
                     ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
                 if (!teacherId.isNullOrBlank()) {
-                    groupRepository.refreshGroups(teacherId)
-                    val refreshedGroups = groupRepository.observeGroups(teacherId).first()
-                    _uiState.update { it.copy(groups = refreshedGroups) }
+                    runCatching {
+                        groupRepository.refreshGroups(teacherId)
+                        val refreshedGroups = groupRepository.observeGroups(teacherId).first()
+                        _uiState.update { it.copy(groups = refreshedGroups) }
+                    }
                 }
                 val groups = _uiState.value.groups.filter { it.active }
                 val activeStudents = studentRepository.getStudents().first()
@@ -310,9 +413,7 @@ class StudentListViewModel(
                 val seenKeys = mutableSetOf<String>()
 
                 rawRows.forEach { raw ->
-                    val grade = grades.firstOrNull {
-                        normalizeText(it.name) == normalizeText(raw.gradeName)
-                    }
+                    val grade = findMatchingGrade(grades, raw.gradeName)
                     val matchingGroups = raw.groupName?.let { requested ->
                         groups.filter { it.active && normalizeText(it.name) == normalizeText(requested) }
                     }.orEmpty()
@@ -385,37 +486,24 @@ class StudentListViewModel(
                     )
                 }
 
-                _uiState.update {
-                    it.copy(
-                        importPreview = StudentImportPreview(fileName, previewRows),
-                        isBulkProcessing = false
-                    )
-                }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
-                        isBulkProcessing = false,
-                        bulkMessage = e.message ?: "تعذر قراءة الملف. تأكد أنه CSV أو Excel بصيغة XLSX."
-                    )
-                }
-            }
-        }
+        return StudentImportPreview(fileName, previewRows)
     }
 
     fun confirmImport() {
         val preview = _uiState.value.importPreview ?: return
         val candidates = preview.rows.filter { it.canImport }.mapNotNull { it.student }
         if (candidates.isEmpty()) {
-            _uiState.update { it.copy(bulkMessage = "لا توجد صفوف صالحة جديدة للاستيراد.") }
+            _uiState.update { it.copy(bulkMessage = "لا توجد صفوف صالحة جديدة للاستيراد.", isBulkError = true) }
             return
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isBulkProcessing = true, bulkMessage = null) }
+            _uiState.update { it.copy(isBulkProcessing = true, bulkMessage = null, isBulkError = false) }
             val result = studentRepository.addStudentsBulk(candidates)
             _uiState.update { current ->
                 current.copy(
                     isBulkProcessing = false,
                     importPreview = null,
+                    isBulkError = result.isFailure,
                     bulkMessage = result.fold(
                         onSuccess = { count -> "تم حفظ $count طالب محليًا. ستتم مزامنة البيانات تلقائيًا عند توفر الإنترنت." },
                         onFailure = { error -> error.toArabicErrorMessage() }
@@ -489,11 +577,12 @@ class StudentListViewModel(
     }
 
     private suspend fun runBulkAction(action: suspend () -> Result<String>) {
-        _uiState.update { it.copy(isBulkProcessing = true, bulkMessage = null) }
+        _uiState.update { it.copy(isBulkProcessing = true, bulkMessage = null, isBulkError = false) }
         val result = runCatching { action().getOrThrow() }
         _uiState.update {
             it.copy(
                 isBulkProcessing = false,
+                isBulkError = result.isFailure,
                 bulkMessage = result.fold(
                     onSuccess = { message -> message },
                     onFailure = { error -> error.toArabicErrorMessage() }
@@ -501,6 +590,52 @@ class StudentListViewModel(
             )
         }
     }
+
+    private fun findMatchingGrade(grades: List<Grade>, rawGradeName: String): Grade? {
+        val rawNorm = normalizeText(rawGradeName)
+        if (rawNorm.isBlank()) return null
+
+        grades.firstOrNull { normalizeText(it.name) == rawNorm }?.let { return it }
+
+        val canonicalRaw = canonicalizeGradeKey(rawGradeName)
+        return grades.firstOrNull { canonicalizeGradeKey(it.name) == canonicalRaw }
+    }
+
+    private fun canonicalizeGradeKey(gradeName: String): String {
+        val stripped = gradeName.trim()
+            .removePrefix("الصف ")
+            .removePrefix("صف ")
+            .trim()
+        val norm = normalizeText(normalizeDigitsPreservingLetters(stripped))
+            .replace("الابتداييه", "ابتدايي")
+            .replace("الابتدايي", "ابتدايي")
+            .replace("ابتداييه", "ابتدايي")
+            .replace("الاعدادييه", "اعدادي")
+            .replace("الاعداديه", "اعدادي")
+            .replace("الاعدادي", "اعدادي")
+            .replace("اعدادييه", "اعدادي")
+            .replace("اعداديه", "اعدادي")
+            .replace("الثانوييه", "ثانوي")
+            .replace("الثانويه", "ثانوي")
+            .replace("الثانوي", "ثانوي")
+            .replace("ثانوييه", "ثانوي")
+            .replace("ثانويه", "ثانوي")
+        return norm
+            .replace(Regex("^(?:الاول|اولي|اول|1)(?=ابتدايي|اعدادي|ثانوي)"), "الاول")
+            .replace(Regex("^(?:الثاني|ثانيه|تانيه|ثاني|تاني|2)(?=ابتدايي|اعدادي|ثانوي)"), "الثاني")
+            .replace(Regex("^(?:الثالث|ثالثه|تالته|ثالث|تالت|3)(?=ابتدايي|اعدادي|ثانوي)"), "الثالث")
+            .replace(Regex("^(?:الرابع|رابعه|رابع|4)(?=ابتدايي)"), "الرابع")
+            .replace(Regex("^(?:الخامس|خامسه|خامس|5)(?=ابتدايي)"), "الخامس")
+            .replace(Regex("^(?:السادس|سادسه|سادس|6)(?=ابتدايي)"), "السادس")
+    }
+
+    private fun normalizeDigitsPreservingLetters(value: String): String = value.map { char ->
+        when (char) {
+            in '٠'..'٩' -> ('0'.code + (char - '٠')).toChar()
+            in '۰'..'۹' -> ('0'.code + (char - '۰')).toChar()
+            else -> char
+        }
+    }.joinToString("")
 
     private fun normalizeText(value: String): String {
         val normalized = Normalizer.normalize(value.trim().lowercase(), Normalizer.Form.NFD)
@@ -510,6 +645,7 @@ class StudentListViewModel(
             .replace("إ", "ا")
             .replace("آ", "ا")
             .replace("ى", "ي")
+            .replace("ة", "ه")
             .filter { it.isLetterOrDigit() }
     }
 
