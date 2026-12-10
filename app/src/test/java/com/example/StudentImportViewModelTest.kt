@@ -152,9 +152,16 @@ class StudentImportViewModelTest {
         }
 
         vm.importFromUri(context, Uri.fromFile(badFile))
+
+        // The preview shell must be visible immediately, before the file reader runs.
+        assertTrue(vm.uiState.value.isImportDialogVisible)
+        assertTrue(vm.uiState.value.isBulkProcessing)
+        assertNull(vm.uiState.value.importPreview)
+
         testDispatcher.scheduler.advanceUntilIdle()
 
         val state = vm.uiState.value
+        assertTrue(state.isImportDialogVisible)
         assertFalse(state.isBulkProcessing)
         assertNull(state.importPreview)
         assertTrue(state.isBulkError)
