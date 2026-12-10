@@ -7,6 +7,7 @@ import androidx.room.Query
 import androidx.room.Transaction
 import com.example.data.local.entity.AttendanceEntity
 import com.example.data.local.entity.PaymentEntity
+import com.example.data.local.entity.PaymentTransactionEntity
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -15,12 +16,7 @@ interface AttendanceDao {
     fun getAttendanceByStudent(teacherId: String, studentId: String): Flow<List<AttendanceEntity>>
 
     @Query("SELECT * FROM attendance WHERE teacherId = :teacherId AND studentId = :studentId AND date >= :startDate AND date <= :endDate ORDER BY date DESC")
-    fun getAttendanceByStudentAndRange(
-        teacherId: String,
-        studentId: String,
-        startDate: String,
-        endDate: String
-    ): Flow<List<AttendanceEntity>>
+    fun getAttendanceByStudentAndRange(teacherId: String, studentId: String, startDate: String, endDate: String): Flow<List<AttendanceEntity>>
 
     @Query("SELECT * FROM attendance WHERE teacherId = :teacherId AND studentId = :studentId ORDER BY date DESC")
     suspend fun getAttendanceByStudentSync(teacherId: String, studentId: String): List<AttendanceEntity>
@@ -29,11 +25,7 @@ interface AttendanceDao {
     suspend fun getAttendanceByDateSync(teacherId: String, studentId: String, date: String): AttendanceEntity?
 
     @Query("SELECT * FROM attendance WHERE teacherId = :teacherId AND date = :date AND (:groupId IS NULL OR groupId = :groupId OR groupId IS NULL) ORDER BY updatedAt DESC")
-    suspend fun getAttendanceByDateAndGroupSync(
-        teacherId: String,
-        date: String,
-        groupId: String?
-    ): List<AttendanceEntity>
+    suspend fun getAttendanceByDateAndGroupSync(teacherId: String, date: String, groupId: String?): List<AttendanceEntity>
 
     @Query("SELECT * FROM attendance WHERE teacherId = :teacherId ORDER BY date DESC")
     fun getAllAttendanceByTeacher(teacherId: String): Flow<List<AttendanceEntity>>
@@ -53,12 +45,7 @@ interface AttendanceDao {
     @Transaction
     suspend fun reconcileAttendance(teacherId: String, entity: AttendanceEntity) {
         deleteByStudentAndDate(teacherId, entity.studentId, entity.date)
-        upsertAttendance(
-            entity.copy(
-                teacherId = teacherId,
-                attendanceId = entity.attendanceId.ifBlank { "${entity.studentId}_${entity.date}" }
-            )
-        )
+        upsertAttendance(entity.copy(teacherId = teacherId, attendanceId = entity.attendanceId.ifBlank { "${entity.studentId}_${entity.date}" }))
     }
 
     @Query("DELETE FROM attendance WHERE teacherId = :teacherId AND attendanceId = :attendanceId")
@@ -90,6 +77,21 @@ interface PaymentDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSinglePayment(entity: PaymentEntity)
+
+    @Query("SELECT * FROM lesson_payment_transactions WHERE teacherId = :teacherId AND year = :year AND month = :month ORDER BY paidAt DESC")
+    fun getTransactionsByMonth(teacherId: String, year: Int, month: Int): Flow<List<PaymentTransactionEntity>>
+
+    @Query("SELECT * FROM lesson_payment_transactions WHERE teacherId = :teacherId AND studentId = :studentId ORDER BY paidAt DESC")
+    fun getTransactionsByStudent(teacherId: String, studentId: String): Flow<List<PaymentTransactionEntity>>
+
+    @Query("SELECT * FROM lesson_payment_transactions WHERE teacherId = :teacherId AND year = :year AND month = :month ORDER BY paidAt DESC")
+    suspend fun getTransactionsByMonthSync(teacherId: String, year: Int, month: Int): List<PaymentTransactionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTransaction(entity: PaymentTransactionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTransaction(entity: PaymentTransactionEntity)
 
     @Query("DELETE FROM lesson_payments WHERE teacherId = :teacherId")
     suspend fun deletePaymentsByTeacher(teacherId: String)

@@ -24,6 +24,7 @@ import com.example.data.local.entity.GroupEntity
 import com.example.data.local.entity.HomeworkEntity
 import com.example.data.local.entity.OutboxEntity
 import com.example.data.local.entity.PaymentEntity
+import com.example.data.local.entity.PaymentTransactionEntity
 import com.example.data.local.entity.RecitationEntity
 import com.example.data.local.entity.StudentEntity
 
@@ -34,6 +35,7 @@ import com.example.data.local.entity.StudentEntity
         GroupDayEntity::class,
         AttendanceEntity::class,
         PaymentEntity::class,
+        PaymentTransactionEntity::class,
         GradeEntity::class,
         ExamEntity::class,
         RecitationEntity::class,
@@ -41,7 +43,7 @@ import com.example.data.local.entity.StudentEntity
         OutboxEntity::class,
         LessonSessionEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

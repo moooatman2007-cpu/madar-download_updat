@@ -25,7 +25,7 @@ object DatabaseProvider {
                 AppDatabase::class.java,
                 "midar_teacher_offline.db"
             )
-                .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+                .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
                 .build()
             instance = db
             return db
