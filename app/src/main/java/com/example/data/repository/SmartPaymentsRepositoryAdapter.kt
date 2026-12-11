@@ -163,7 +163,8 @@ class SmartPaymentsRepositoryAdapter(
                 paidAt = transaction.paidAt,
                 createdAt = DateTimeFormatter.ISO_OFFSET_DATE_TIME.format(
                     Instant.ofEpochMilli(transaction.createdAt).atOffset(ZoneOffset.UTC)
-                )
+                ),
+                isPendingSync = transaction.isPendingSync
             )
         }
     }
