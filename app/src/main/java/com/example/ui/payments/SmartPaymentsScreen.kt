@@ -83,6 +83,7 @@ import com.example.data.SupabaseClientProvider
 import com.example.data.repository.GroupRepository
 import com.example.data.repository.GradeRepository
 import com.example.data.repository.PaymentRepository
+import com.example.data.repository.SmartPaymentsRepositoryAdapter
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.StudentRepository
 import com.example.util.PaymentReceiptPdfGenerator
