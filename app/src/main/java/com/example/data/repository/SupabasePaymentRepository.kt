@@ -282,17 +282,27 @@ class SupabasePaymentRepository(
         }
     }
 
-    override suspend fun getMonthlyPaymentsList(year: Int, month: Int): List<LessonPayment> {
-        return fetchMonthlyPaymentsResult(year, month).getOrElse {
-            val teacherId = resolveActiveTeacherId() ?: return emptyList()
-            withContext(ioDispatcher) {
-                paymentDaoProvider()
-                    ?.getPaymentsByMonthSync(teacherId, year, month)
-                    ?.map { it.toDomain() }
-                    ?: emptyList()
-            }
+    override suspend fun getMonthlyPaymentsList(year: Int, month: Int): List<LessonPayment> =
+        withContext(ioDispatcher) {
+            val teacherId = resolveActiveTeacherId() ?: return@withContext emptyList()
+            val local = paymentDaoProvider()
+                ?.getPaymentsByMonthSync(teacherId, year, month)
+                ?.map { it.toDomain() }
+                .orEmpty()
+            val pendingKeys = pendingMonthlyPaymentKeys(teacherId)
+            fetchMonthlyPaymentsResult(year, month).fold(
+                onSuccess = { remote ->
+                    // A successful server read must not hide local dues or partial payments still
+                    // waiting in the Outbox. Prefer remote values for synced rows and local values
+                    // for pending rows.
+                    (remote.filterNot { paymentKey(it) in pendingKeys } +
+                        local.filter { paymentKey(it) in pendingKeys })
+                        .distinctBy(::paymentKey)
+                        .sortedWith(compareByDescending<LessonPayment> { it.year }.thenByDescending { it.month })
+                },
+                onFailure = { local }
+            )
         }
-    }
 
     override fun observePaymentsByStudent(studentId: String): Flow<List<LessonPayment>> = channelFlow {
         val teacherId = resolveActiveTeacherId()
@@ -431,6 +441,7 @@ class SupabasePaymentRepository(
     override suspend fun fetchTransactionsByMonth(year: Int, month: Int): Result<List<PaymentTransaction>> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        val dao = paymentDaoProvider()
         try {
             val remote = remoteDataSource.fetchTransactionsByMonth(teacherId, year, month)
             if (!isStillAuthorized(teacherId)) return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب سجل التحصيل."))
@@ -438,12 +449,20 @@ class SupabasePaymentRepository(
                 ?.filter { it.entityType.equals("PAYMENT_TRANSACTION", true) }
                 ?.map { it.entityId }?.toSet().orEmpty()
             val safeRemote = remote.filterNot { it.transactionId in pendingIds }
-            paymentDaoProvider()?.let { dao -> safeRemote.forEach { dao.upsertTransaction(it.toEntity()) } }
-            Result.success(remote)
+            safeRemote.forEach { dao?.upsertTransaction(it.toEntity()) }
+
+            // Keep local immutable transactions visible while their Outbox operations are pending,
+            // even when an unrelated server read succeeds.
+            val cached = dao?.getTransactionsByMonthSync(teacherId, year, month)?.map { it.toDomain() }.orEmpty()
+            val merged = (safeRemote + cached)
+                .distinctBy { it.transactionId }
+                .map { it.copy(isPendingSync = it.transactionId in pendingIds) }
+                .sortedWith(compareByDescending<PaymentTransaction> { it.paidAt }.thenByDescending { it.createdAt })
+            Result.success(merged)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val cached = paymentDaoProvider()?.getTransactionsByMonthSync(teacherId, year, month)?.map { it.toDomain() }.orEmpty()
+            val cached = dao?.getTransactionsByMonthSync(teacherId, year, month)?.map { it.toDomain() }.orEmpty()
             if (cached.isNotEmpty()) Result.success(cached) else Result.failure(e)
         }
     }
