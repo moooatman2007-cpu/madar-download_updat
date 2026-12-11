@@ -82,7 +82,7 @@ class SmartPaymentsRepositoryAdapterTest {
         assertEquals(30.0, receipt.transactionAmount, 0.001)
         assertEquals(50.0, receipt.totalPaidToDate, 0.001)
         assertEquals(50.0, receipt.balanceAfter, 0.001)
-        assertTrue(receipt.receiptNumber.startsWith("MAD-"))
+        assertTrue(receipt.receiptNumber.startsWith("LP-"))
         assertEquals(50.0, repository.getPaymentForStudent(student.studentId, 2026, 12)!!.remainingAmount, 0.001)
     }
 
