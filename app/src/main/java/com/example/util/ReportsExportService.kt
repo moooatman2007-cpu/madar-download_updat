@@ -144,13 +144,13 @@ object ReportsExportService {
         val homework = repo.homeworkRepository.getHomeworkForTeacher().first()
         val teacher = runCatching { repo.teacherRepository.fetchCurrentTeacher() }.getOrNull()
         val activeStudentIds = students.map { it.studentId }.toSet()
-        val payments = repo.paymentRepository.getMonthlyPaymentsList(month.year, month.month)
+        val payments = repo.paymentRepository.getMonthlyPaymentsList(month.year, month.monthValue)
             .filter { it.studentId in activeStudentIds }
         return Snapshot(students, grades, groups, attendance, recitations, exams, homework, teacher, payments)
     }
 
     private suspend fun loadPaymentsForMonth(month: YearMonth): List<LessonPayment> =
-        RepositoryProvider.paymentRepository.getMonthlyPaymentsList(month.year, month.month)
+        RepositoryProvider.paymentRepository.getMonthlyPaymentsList(month.year, month.monthValue)
 
     private fun inMonth(date: String, month: YearMonth): Boolean =
         runCatching { YearMonth.parse(date.take(7)) == month }.getOrDefault(false)
@@ -209,7 +209,7 @@ object ReportsExportService {
         val homework = snapshot.homework.filter { it.studentId == student.studentId && inMonth(it.date, month) }
             .sortedByDescending { it.date }
         val note = runCatching {
-            RepositoryProvider.monthlyReportRepository.getMonthlyReport(student.studentId, month.year, month.month)?.teacherNote
+            RepositoryProvider.monthlyReportRepository.getMonthlyReport(student.studentId, month.year, month.monthValue)?.teacherNote
         }.getOrNull()
         val monthName = month.atDay(1).format(DateTimeFormatter.ofPattern("MMMM", Locale("ar")))
         val data = MonthlyReportPdfData(
@@ -369,7 +369,7 @@ object ReportsExportService {
         month: YearMonth
     ): SpreadsheetSheet {
         val transactions = RepositoryProvider.paymentRepository
-            .fetchTransactionsByMonth(month.year, month.month)
+            .fetchTransactionsByMonth(month.year, month.monthValue)
             .getOrElse { emptyList() }
             .filter { it.studentId in studentIds }
             .sortedByDescending { it.paidAt }
