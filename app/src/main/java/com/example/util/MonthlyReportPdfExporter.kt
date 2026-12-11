@@ -37,7 +37,13 @@ data class MonthlyReportPdfData(
     val examAverage: Float?,
     val examCount: Int,
     val examList: List<com.example.core.model.Exam>,
-    val teacherNote: String?
+    val teacherNote: String?,
+    val homeworkCompletedCount: Int = 0,
+    val homeworkTotalCount: Int = 0,
+    val homeworkList: List<com.example.core.model.Homework> = emptyList(),
+    val monthlyDueAmount: Double = 0.0,
+    val monthlyPaidAmount: Double = 0.0,
+    val monthlyRemainingAmount: Double = 0.0
 )
 
 object MonthlyReportPdfExporter {
@@ -235,7 +241,7 @@ object MonthlyReportPdfExporter {
 
         blocks += SectionHeaderBlock("إحصائيات الأداء الشهرية", keepWithNext = true)
         blocks += object : PdfBlock {
-            val metricsBoxHeight = 108f
+            val metricsBoxHeight = 168f
             override val height = metricsBoxHeight + 18f
             override fun draw(canvas: Canvas, topY: Float, usableWidth: Int, styles: PdfStyles) {
                 val rect = RectF(MARGIN, topY, PAGE_WIDTH - MARGIN, topY + metricsBoxHeight)
@@ -253,6 +259,33 @@ object MonthlyReportPdfExporter {
                 metricY += 30f
                 drawRightStatic(canvas, "متوسط الامتحانات:", styles.labelTextPaint, rightColX, metricY, colWidth)
                 drawLeftStatic(canvas, examStr, styles.valueTextPaint, leftColX, metricY, colWidth)
+
+                metricY += 30f
+                drawRightStatic(canvas, "إنجاز الواجبات:", styles.labelTextPaint, rightColX, metricY, colWidth)
+                val homeworkText = if (data.homeworkTotalCount > 0) {
+                    String.format(
+                        Locale.ENGLISH,
+                        "%d من %d (%.1f%%)",
+                        data.homeworkCompletedCount,
+                        data.homeworkTotalCount,
+                        data.homeworkCompletedCount * 100.0 / data.homeworkTotalCount
+                    )
+                } else {
+                    "لا توجد واجبات مسجلة"
+                }
+                drawLeftStatic(canvas, homeworkText, styles.valueTextPaint, leftColX, metricY, colWidth)
+
+                metricY += 30f
+                drawRightStatic(canvas, "تحصيل الاشتراك:", styles.labelTextPaint, rightColX, metricY, colWidth)
+                val feeText = String.format(
+                    Locale.ENGLISH,
+                    "مستحق %.0f | محصل %.0f | متبقٍ %.0f ج.م",
+                    data.monthlyDueAmount,
+                    data.monthlyPaidAmount,
+                    data.monthlyRemainingAmount
+                )
+                val compactPaint = TextPaint(styles.valueTextPaint).apply { textSize = 9.5f }
+                drawLeftStatic(canvas, feeText, compactPaint, leftColX, metricY, colWidth)
             }
         }
 
@@ -313,7 +346,24 @@ object MonthlyReportPdfExporter {
             }
         }
 
-        // 7. Exams Table
+        // 7. Homework Table
+        if (data.homeworkList.isNotEmpty()) {
+            val header = SectionHeaderBlock("سجل الواجبات (${data.homeworkTotalCount}):", keepWithNext = true)
+            val contHeader = SectionHeaderBlock("سجل الواجبات (تابع):", keepWithNext = true)
+            blocks += header
+            data.homeworkList.forEachIndexed { idx, homework ->
+                val rowText = "${homework.date} • ${homework.title}: ${homework.status.labelAr}"
+                blocks += TableRowBlock(
+                    text = rowText,
+                    isAlternate = idx % 2 == 1,
+                    continuationHeader = contHeader,
+                    usableWidth = usableWidth,
+                    styles = styles
+                )
+            }
+        }
+
+        // 8. Exams Table
         if (data.examList.isNotEmpty()) {
             val header = SectionHeaderBlock("سجل الامتحانات (${data.examList.size}):", keepWithNext = true)
             val contHeader = SectionHeaderBlock("سجل الامتحانات (تابع):", keepWithNext = true)
