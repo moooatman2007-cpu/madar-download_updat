@@ -21,8 +21,11 @@ import com.example.data.repository.MockGroupRepository
 import com.example.data.repository.MockMonthlyReportRepository
 import com.example.data.repository.MockPaymentRepository
 import com.example.data.repository.MockRecitationRepository
+import com.example.data.repository.MockSettingsRepository
 import com.example.data.repository.MockStudentRepository
 import com.example.data.repository.PaymentRepository
+import com.example.data.repository.SettingsRepository
+import kotlinx.coroutines.runBlocking
 import com.example.ui.student_detail.StudentDetailEvent
 import com.example.ui.student_detail.StudentDetailViewModel
 import com.example.util.PhoneUtil
@@ -86,6 +89,7 @@ class StudentDetailsAndContactTest {
     private lateinit var monthlyReportRepo: MockMonthlyReportRepository
     private lateinit var fakeHomeworkRepo: FakeHomeworkRepository
     private lateinit var paymentRepo: MockPaymentRepository
+    private lateinit var settingsRepo: MockSettingsRepository
 
     @Before
     fun setup() {
@@ -104,6 +108,9 @@ class StudentDetailsAndContactTest {
         )
         fakeHomeworkRepo = FakeHomeworkRepository()
         paymentRepo = MockPaymentRepository()
+        settingsRepo = MockSettingsRepository().apply {
+            runBlocking { setDefaultMonthlyFee(500.0) }
+        }
     }
 
     @After
@@ -111,7 +118,11 @@ class StudentDetailsAndContactTest {
         Dispatchers.resetMain()
     }
 
-    private fun createViewModel(studentId: String, customPaymentRepo: PaymentRepository = paymentRepo): StudentDetailViewModel {
+    private fun createViewModel(
+        studentId: String,
+        customPaymentRepo: PaymentRepository = paymentRepo,
+        customSettingsRepo: SettingsRepository = settingsRepo
+    ): StudentDetailViewModel {
         val savedStateHandle = SavedStateHandle(mapOf("studentId" to studentId))
         return StudentDetailViewModel(
             savedStateHandle = savedStateHandle,
@@ -123,7 +134,8 @@ class StudentDetailsAndContactTest {
             monthlyReportRepository = monthlyReportRepo,
             homeworkRepository = fakeHomeworkRepo,
             paymentRepository = customPaymentRepo,
-            groupRepository = MockGroupRepository()
+            groupRepository = MockGroupRepository(),
+            settingsRepository = customSettingsRepo
         )
     }
 
