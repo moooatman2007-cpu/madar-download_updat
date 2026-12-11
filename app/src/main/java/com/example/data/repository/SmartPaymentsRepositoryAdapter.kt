@@ -108,7 +108,9 @@ class SmartPaymentsRepositoryAdapter(
         var failed = 0
         val receipts = mutableListOf<PaymentReceipt>()
         selectedRows.forEach { row ->
-            val result = recordPayment(row, row.remainingAmount, paymentMethod, "تحصيل جماعي")
+            val result = runCatching {
+                recordPayment(row, row.remainingAmount, paymentMethod, "تحصيل جماعي")
+            }.getOrElse { Result.failure(it) }
             result.fold(
                 onSuccess = { succeeded++; receipts += it },
                 onFailure = { failed++ }
@@ -126,8 +128,10 @@ class SmartPaymentsRepositoryAdapter(
         var succeeded = 0
         var failed = 0
         students.forEach { student ->
-            val result = paymentRepository.updateMonthlyDue(student.studentId, year, month, dueAmount)
-            if (result.isSuccess) succeeded++ else failed++
+            val result = runCatching {
+                paymentRepository.updateMonthlyDue(student.studentId, year, month, dueAmount)
+            }.getOrNull()
+            if (result?.isSuccess == true) succeeded++ else failed++
         }
         return OperationSummary(succeeded, failed)
     }
