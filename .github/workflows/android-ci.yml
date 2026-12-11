@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Keep current validation jobs alive when another commit is pushed.
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: Android unit tests, lint and Edge Function tests
