@@ -6,7 +6,16 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.roborazzi)
-  alias(libs.plugins.google.services)
+}
+
+val hasGoogleServicesConfig = listOf(
+  "google-services.json",
+  "src/debug/google-services.json",
+  "src/release/google-services.json"
+).any { file(it).exists() }
+
+if (hasGoogleServicesConfig) {
+  apply(plugin = libs.plugins.google.services.get().pluginId)
 }
 
 fun parseEnvContent(content: String): Map<String, String> {

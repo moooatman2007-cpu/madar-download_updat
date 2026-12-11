@@ -6,6 +6,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import com.example.data.local.entity.AttendanceEntity
+import com.example.data.local.entity.GradeMonthlyFeeEntity
 import com.example.data.local.entity.PaymentEntity
 import com.example.data.local.entity.PaymentTransactionEntity
 import kotlinx.coroutines.flow.Flow
@@ -57,6 +58,9 @@ interface PaymentDao {
     @Query("SELECT * FROM lesson_payments WHERE teacherId = :teacherId AND year = :year AND month = :month")
     fun getPaymentsByMonth(teacherId: String, year: Int, month: Int): Flow<List<PaymentEntity>>
 
+    @Query("SELECT * FROM lesson_payments WHERE teacherId = :teacherId")
+    fun observeAllPaymentsByTeacher(teacherId: String): Flow<List<PaymentEntity>>
+
     @Query("SELECT * FROM lesson_payments WHERE teacherId = :teacherId AND studentId = :studentId ORDER BY year DESC, month DESC")
     fun getPaymentsByStudent(teacherId: String, studentId: String): Flow<List<PaymentEntity>>
 
@@ -96,3 +100,34 @@ interface PaymentDao {
     @Query("DELETE FROM lesson_payments WHERE teacherId = :teacherId")
     suspend fun deletePaymentsByTeacher(teacherId: String)
 }
+
+@Dao
+interface GradeMonthlyFeeDao {
+    @Query("SELECT * FROM grade_monthly_fees WHERE teacherId = :teacherId")
+    fun observeFeesByTeacher(teacherId: String): Flow<List<GradeMonthlyFeeEntity>>
+
+    @Query("SELECT * FROM grade_monthly_fees WHERE teacherId = :teacherId")
+    suspend fun getFeesByTeacherSync(teacherId: String): List<GradeMonthlyFeeEntity>
+
+    @Query("SELECT * FROM grade_monthly_fees WHERE teacherId = :teacherId AND gradeId = :gradeId LIMIT 1")
+    suspend fun getFeeSync(teacherId: String, gradeId: String): GradeMonthlyFeeEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFee(entity: GradeMonthlyFeeEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertFees(entities: List<GradeMonthlyFeeEntity>)
+
+    @Query("UPDATE grade_monthly_fees SET syncStatus = :syncStatus, lastError = :lastError, updatedAt = :updatedAt WHERE teacherId = :teacherId AND gradeId = :gradeId")
+    suspend fun updateSyncState(
+        teacherId: String,
+        gradeId: String,
+        syncStatus: String,
+        lastError: String?,
+        updatedAt: Long
+    )
+
+    @Query("DELETE FROM grade_monthly_fees WHERE teacherId = :teacherId")
+    suspend fun deleteByTeacher(teacherId: String)
+}
+

@@ -6,12 +6,15 @@ import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.core.model.Grade
+import com.example.core.model.GradeMonthlyFee
+import com.example.core.model.GradeMonthlyFeeSyncStatus
 import com.example.core.model.GroupDay
 import com.example.core.model.GroupDayMapper
 import com.example.core.model.InsertStudentRequest
 import com.example.core.model.LessonSession
-import com.example.core.model.SoftDeleteStudentRequest
 import com.example.core.model.RestoreStudentRequest
+import com.example.core.model.SetGradeMonthlyFeeRpcRequest
+import com.example.core.model.SoftDeleteStudentRequest
 import com.example.core.model.SupabaseExamDto
 import com.example.core.model.SupabaseGroupDayDto
 import com.example.core.model.SupabaseGroupDto
@@ -115,31 +118,33 @@ class OutboxSyncWorker(
             return if (!isDelete) {
                 when (entity) {
                     "GRADE" -> 1
-                    "GROUP" -> 2
-                    "GROUP_DAYS" -> 3
-                    "LESSON_SESSION" -> 4
-                    "STUDENT" -> 4
-                    "ATTENDANCE" -> 5
-                    "RECITATION" -> 6
-                    "EXAM" -> 7
-                    "HOMEWORK" -> 8
-                    "PAYMENT" -> 9
-                    "PAYMENT_TRANSACTION" -> 9
-                    else -> 10
+                    "GRADE_MONTHLY_FEE" -> 2
+                    "GROUP" -> 3
+                    "GROUP_DAYS" -> 4
+                    "LESSON_SESSION" -> 5
+                    "STUDENT" -> 5
+                    "ATTENDANCE" -> 6
+                    "RECITATION" -> 7
+                    "EXAM" -> 8
+                    "HOMEWORK" -> 9
+                    "PAYMENT" -> 10
+                    "PAYMENT_TRANSACTION" -> 10
+                    else -> 11
                 }
             } else {
                 when (entity) {
-                    "PAYMENT" -> 11
-                    "HOMEWORK" -> 12
-                    "EXAM" -> 13
-                    "RECITATION" -> 14
-                    "ATTENDANCE" -> 15
-                    "LESSON_SESSION" -> 16
-                    "STUDENT" -> 17
-                    "GROUP_DAYS" -> 18
-                    "GROUP" -> 19
-                    "GRADE" -> 20
-                    else -> 20
+                    "PAYMENT" -> 12
+                    "HOMEWORK" -> 13
+                    "EXAM" -> 14
+                    "RECITATION" -> 15
+                    "ATTENDANCE" -> 16
+                    "LESSON_SESSION" -> 17
+                    "STUDENT" -> 18
+                    "GROUP_DAYS" -> 19
+                    "GROUP" -> 20
+                    "GRADE_MONTHLY_FEE" -> 21
+                    "GRADE" -> 22
+                    else -> 22
                 }
             }
         }
@@ -165,6 +170,7 @@ class OutboxSyncWorker(
             var synced = 0
             var retryable = 0
             var permanent = 0
+            var syncedGradeFeeOrStudent = false
 
             for (op in pendingOps) {
                 if (!sessionChecker(teacherId)) {
@@ -182,6 +188,10 @@ class OutboxSyncWorker(
                     dispatchOperation(latest, db, remotes)
                     if (outboxDao.markOperationSynced(latest.id, teacherId, latest.createdAt) == 1) {
                         synced++
+                        val type = latest.entityType.uppercase()
+                        if (type == "GRADE_MONTHLY_FEE" || (type == "STUDENT" && latest.operationType.equals("INSERT", true))) {
+                            syncedGradeFeeOrStudent = true
+                        }
                     } else {
                         Log.w(TAG, "Outbox op ${latest.id} changed during sync; preserving the newer local operation.")
                     }
@@ -201,10 +211,38 @@ class OutboxSyncWorker(
                         retryCount = nextRetry,
                         lastError = errorMessage
                     )
+                    if (latest.entityType.equals("GRADE_MONTHLY_FEE", ignoreCase = true)) {
+                        db.gradeMonthlyFeeDao().updateSyncState(
+                            teacherId = teacherId,
+                            gradeId = latest.entityId,
+                            syncStatus = if (isPermanent) GradeMonthlyFeeSyncStatus.FAILED.name else GradeMonthlyFeeSyncStatus.PENDING.name,
+                            lastError = errorMessage,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    }
                     if (updated == 1) {
                         if (isPermanent) permanent++ else retryable++
                     }
                     Log.w(TAG, "Failed syncing outbox op ${latest.id} (${latest.entityType}/${latest.operationType}): ${e.message}")
+                }
+            }
+
+            if (syncedGradeFeeOrStudent && sessionChecker(teacherId)) {
+                val remainingDependencies = outboxDao.getUnsyncedOperationsForTeacher(teacherId).any { op ->
+                    val type = op.entityType.uppercase()
+                    type == "GRADE" || type == "GRADE_MONTHLY_FEE" || type == "STUDENT"
+                }
+                if (!remainingDependencies) {
+                    val period = java.time.YearMonth.now()
+                    runCatching {
+                        remotes.paymentRemote.ensureTeacherMonthlyPaymentDues(
+                            teacherId = teacherId,
+                            year = period.year,
+                            month = period.monthValue
+                        )
+                    }.onFailure { err ->
+                        Log.w(TAG, "Post-outbox ensureTeacherMonthlyPaymentDues deferred: ${err.message}")
+                    }
                 }
             }
 
@@ -259,6 +297,26 @@ class OutboxSyncWorker(
                         db.gradeDao().upsertGrade(saved.toEntity())
                     }
                     "DELETE" -> remotes.gradeRemote.deleteGrade(teacherId, op.entityId)
+                }
+
+                "GRADE_MONTHLY_FEE" -> if (opType == "SET_FEE") {
+                    val req = json.decodeFromString<SetGradeMonthlyFeeRpcRequest>(op.payload)
+                        .copy(teacherId = teacherId)
+                    val saved = (remotes.paymentRemote.setGradeMonthlyFee(
+                        teacherId = teacherId,
+                        gradeId = req.gradeId,
+                        monthlyFee = req.monthlyFee
+                    ) ?: GradeMonthlyFee(
+                        teacherId = teacherId,
+                        gradeId = req.gradeId,
+                        monthlyFee = req.monthlyFee,
+                        syncStatus = GradeMonthlyFeeSyncStatus.SYNCED
+                    )).copy(
+                        teacherId = teacherId,
+                        syncStatus = GradeMonthlyFeeSyncStatus.SYNCED,
+                        lastError = null
+                    )
+                    db.gradeMonthlyFeeDao().upsertFee(saved.toEntity())
                 }
 
                 "GROUP" -> when (opType) {

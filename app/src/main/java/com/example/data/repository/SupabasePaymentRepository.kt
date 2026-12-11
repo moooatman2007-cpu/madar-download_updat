@@ -2,17 +2,26 @@ package com.example.data.repository
 
 import android.util.Log
 import androidx.room.withTransaction
+import com.example.core.model.ApplyGradeFeeResult
+import com.example.core.model.ApplyGradeMonthlyFeeToPeriodRpcRequest
+import com.example.core.model.EnsureDuesResult
+import com.example.core.model.EnsureTeacherMonthlyDuesRpcRequest
+import com.example.core.model.GradeMonthlyFee
+import com.example.core.model.GradeMonthlyFeeSyncStatus
 import com.example.core.model.LessonPayment
 import com.example.core.model.PaymentRecordResult
 import com.example.core.model.PaymentTransaction
 import com.example.core.model.RecordLessonPaymentRequest
 import com.example.core.model.RecordLessonPaymentRpcResponse
+import com.example.core.model.SetGradeMonthlyFeeRpcRequest
+import com.example.core.model.SupabaseGradeMonthlyFeeDto
 import com.example.core.model.SupabasePaymentTransactionDto
 import com.example.core.model.SupabaseLessonPaymentDto
 import com.example.core.model.UpsertLessonPaymentRequest
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
 import com.example.data.local.DatabaseProvider
+import com.example.data.local.dao.GradeMonthlyFeeDao
 import com.example.data.local.dao.OutboxDao
 import com.example.data.local.dao.PaymentDao
 import com.example.data.local.entity.OutboxEntity
@@ -21,6 +30,10 @@ import com.example.data.local.mapper.toEntity
 import com.example.data.sync.OutboxSyncScheduler
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
@@ -44,15 +57,27 @@ interface PaymentRemoteDataSource {
     suspend fun fetchTransactionsByMonth(teacherId: String, year: Int, month: Int): List<PaymentTransaction> = emptyList()
     suspend fun recordPayment(request: RecordLessonPaymentRequest): PaymentRecordResult = throw UnsupportedOperationException("تسجيل الدفعات غير مدعوم في مصدر البيانات الحالي.")
     suspend fun fetchMonthlyPayments(teacherId: String, year: Int, month: Int): List<LessonPayment>
+    suspend fun fetchAllPaymentsForTeacher(teacherId: String): List<LessonPayment> = emptyList()
     suspend fun fetchPaymentsForStudent(teacherId: String, studentId: String): List<LessonPayment>
     suspend fun fetchPaymentForStudent(teacherId: String, studentId: String, year: Int, month: Int): LessonPayment?
     suspend fun upsertPayment(request: UpsertLessonPaymentRequest): LessonPayment
+    suspend fun fetchGradeMonthlyFees(teacherId: String): List<GradeMonthlyFee> = emptyList()
+    suspend fun setGradeMonthlyFee(teacherId: String, gradeId: String, monthlyFee: Double): GradeMonthlyFee? = null
+    suspend fun applyGradeMonthlyFeeToPeriod(
+        teacherId: String,
+        gradeId: String,
+        year: Int,
+        month: Int,
+        monthlyFee: Double
+    ): ApplyGradeFeeResult = ApplyGradeFeeResult(year, month, 0, 0, 0, false)
+    suspend fun ensureTeacherMonthlyPaymentDues(teacherId: String, year: Int, month: Int): Int = 0
 }
 
 class SupabasePaymentRemoteDataSource(
     private val client: SupabaseClient = SupabaseClientProvider.client
 ) : PaymentRemoteDataSource {
 
+    private val jsonLenient = Json { ignoreUnknownKeys = true }
 
     override suspend fun fetchTransactionsByMonth(teacherId: String, year: Int, month: Int): List<PaymentTransaction> {
         return client.postgrest["lesson_payment_transactions"]
@@ -82,6 +107,17 @@ class SupabasePaymentRemoteDataSource(
                     eq("teacher_id", teacherId)
                     eq("year", year)
                     eq("month", month)
+                }
+            }
+            .decodeList<SupabaseLessonPaymentDto>()
+            .map { it.toLessonPayment() }
+    }
+
+    override suspend fun fetchAllPaymentsForTeacher(teacherId: String): List<LessonPayment> {
+        return client.postgrest["lesson_payments"]
+            .select {
+                filter {
+                    eq("teacher_id", teacherId)
                 }
             }
             .decodeList<SupabaseLessonPaymentDto>()
@@ -127,6 +163,88 @@ class SupabasePaymentRemoteDataSource(
             select()
         }.decodeSingle<SupabaseLessonPaymentDto>().toLessonPayment()
     }
+
+    // grade_monthly_fees is READ-ONLY via RLS SELECT; mutations always go through set_grade_monthly_fee RPC.
+    override suspend fun fetchGradeMonthlyFees(teacherId: String): List<GradeMonthlyFee> {
+        return client.postgrest["grade_monthly_fees"]
+            .select {
+                filter {
+                    eq("teacher_id", teacherId)
+                }
+            }
+            .decodeList<SupabaseGradeMonthlyFeeDto>()
+            .map { it.toDomain() }
+    }
+
+    override suspend fun setGradeMonthlyFee(teacherId: String, gradeId: String, monthlyFee: Double): GradeMonthlyFee? {
+        val parameters = Json.encodeToJsonElement(
+            SetGradeMonthlyFeeRpcRequest.serializer(),
+            SetGradeMonthlyFeeRpcRequest(teacherId = teacherId, gradeId = gradeId, monthlyFee = monthlyFee)
+        ).jsonObject
+        val response = client.postgrest.rpc("set_grade_monthly_fee", parameters)
+        val raw = response.data.trim()
+        val decoded = runCatching {
+            when {
+                raw.startsWith("[") -> jsonLenient.decodeFromString<List<SupabaseGradeMonthlyFeeDto>>(raw).firstOrNull()
+                raw.startsWith("{") -> jsonLenient.decodeFromString<SupabaseGradeMonthlyFeeDto>(raw)
+                else -> null
+            }
+        }.getOrNull()
+        return decoded?.toDomain()?.copy(syncStatus = GradeMonthlyFeeSyncStatus.SYNCED, lastError = null)
+            ?: fetchGradeMonthlyFees(teacherId).firstOrNull { it.gradeId == gradeId }
+            ?: GradeMonthlyFee(
+                teacherId = teacherId,
+                gradeId = gradeId,
+                monthlyFee = monthlyFee,
+                syncStatus = GradeMonthlyFeeSyncStatus.SYNCED
+            )
+    }
+
+    override suspend fun applyGradeMonthlyFeeToPeriod(
+        teacherId: String,
+        gradeId: String,
+        year: Int,
+        month: Int,
+        monthlyFee: Double
+    ): ApplyGradeFeeResult {
+        val request = ApplyGradeMonthlyFeeToPeriodRpcRequest(teacherId, gradeId, year, month, monthlyFee)
+        val parameters = Json.encodeToJsonElement(ApplyGradeMonthlyFeeToPeriodRpcRequest.serializer(), request).jsonObject
+        val response = client.postgrest.rpc("apply_grade_monthly_fee_to_period", parameters)
+        val raw = response.data.trim()
+        val counts = runCatching {
+            val obj = jsonLenient.parseToJsonElement(raw).jsonObject
+            Triple(
+                (obj["created_count"] as? JsonPrimitive)?.intOrNull ?: (obj["created"] as? JsonPrimitive)?.intOrNull ?: 0,
+                (obj["updated_count"] as? JsonPrimitive)?.intOrNull ?: (obj["updated"] as? JsonPrimitive)?.intOrNull ?: 0,
+                (obj["retained_count"] as? JsonPrimitive)?.intOrNull ?: (obj["retained"] as? JsonPrimitive)?.intOrNull ?: 0
+            )
+        }.getOrDefault(Triple(0, 0, 0))
+        return ApplyGradeFeeResult(year, month, counts.first, counts.second, counts.third, true)
+    }
+
+    override suspend fun ensureTeacherMonthlyPaymentDues(teacherId: String, year: Int, month: Int): Int {
+        val parameters = Json.encodeToJsonElement(
+            EnsureTeacherMonthlyDuesRpcRequest.serializer(),
+            EnsureTeacherMonthlyDuesRpcRequest(teacherId = teacherId, year = year, month = month)
+        ).jsonObject
+        val response = client.postgrest.rpc("ensure_teacher_monthly_payment_dues", parameters)
+        return parseEnsureDuesCount(response.data)
+    }
+
+    private fun parseEnsureDuesCount(rawData: String): Int {
+        val trimmed = rawData.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return 0
+        trimmed.toIntOrNull()?.let { return it }
+        return runCatching {
+            when (val element = jsonLenient.parseToJsonElement(trimmed)) {
+                is JsonPrimitive -> element.intOrNull ?: 0
+                is JsonObject -> listOf("created_count", "inserted_count", "count", "created")
+                    .firstNotNullOfOrNull { key -> (element[key] as? JsonPrimitive)?.intOrNull } ?: 0
+                is JsonArray -> element.size
+                else -> 0
+            }
+        }.getOrDefault(0)
+    }
 }
 
 class SupabasePaymentRepository(
@@ -162,11 +280,21 @@ class SupabasePaymentRepository(
         try { OutboxSyncScheduler.scheduleSync() } catch (e: Exception) {
             Log.w("SupabasePaymentRepo", "OutboxSyncScheduler.scheduleSync failed: ${e.javaClass.simpleName}")
         }
+    },
+    private val gradeMonthlyFeeDaoProvider: () -> GradeMonthlyFeeDao? = {
+        try {
+            DatabaseProvider.getDatabase().gradeMonthlyFeeDao()
+        } catch (e: Exception) {
+            Log.e("SupabasePaymentRepo", "Failed to obtain GradeMonthlyFeeDao: ${e.javaClass.simpleName}", e)
+            null
+        }
     }
 ) : PaymentRepository {
 
     private val _sessionPayments = MutableStateFlow<Pair<String?, List<LessonPayment>>>(null to emptyList())
+    private val _sessionGradeFees = MutableStateFlow<Pair<String?, List<GradeMonthlyFee>>>(null to emptyList())
     private val paymentWriteMutex = Mutex()
+    private val gradeFeeWriteMutex = Mutex()
 
     private fun resolveActiveTeacherId(): String? {
         val teacherId = teacherIdProvider()?.takeIf { it.isNotBlank() } ?: return null
@@ -178,6 +306,7 @@ class SupabasePaymentRepository(
 
     fun clearCache() {
         _sessionPayments.value = null to emptyList()
+        _sessionGradeFees.value = null to emptyList()
     }
 
     private fun paymentKey(p: LessonPayment): String = "${p.studentId}_${p.year}_${p.month}"
@@ -200,6 +329,23 @@ class SupabasePaymentRepository(
         val key = paymentKey(payment)
         _sessionPayments.value = teacherId to (listOf(payment) + base.filterNot { paymentKey(it) == key })
             .sortedWith(compareByDescending<LessonPayment> { it.year }.thenByDescending { it.month })
+    }
+
+    private fun upsertGradeFeeInMemory(teacherId: String, fee: GradeMonthlyFee) {
+        val (owner, current) = _sessionGradeFees.value
+        val base = if (owner == teacherId) current else emptyList()
+        _sessionGradeFees.value = teacherId to (listOf(fee) + base.filterNot { it.gradeId == fee.gradeId })
+    }
+
+    private fun replaceGradeFeesInMemory(
+        teacherId: String,
+        fetched: List<GradeMonthlyFee>,
+        pendingGradeIds: Set<String>
+    ) {
+        val (owner, current) = _sessionGradeFees.value
+        val pendingBase = if (owner == teacherId) current.filter { it.gradeId in pendingGradeIds } else emptyList()
+        val safeRemote = fetched.filterNot { it.gradeId in pendingGradeIds }
+        _sessionGradeFees.value = teacherId to (pendingBase + safeRemote).distinctBy { it.gradeId }
     }
 
 
@@ -281,6 +427,315 @@ class SupabasePaymentRepository(
             Result.failure(e)
         }
     }
+
+    override fun observeAllPaymentsForTeacher(): Flow<List<LessonPayment>> = channelFlow {
+        val teacherId = resolveActiveTeacherId()
+        if (teacherId == null) {
+            clearCache()
+            send(emptyList())
+            return@channelFlow
+        }
+
+        launch(ioDispatcher) {
+            fetchAllPaymentsForTeacherResult(teacherId)
+        }
+
+        val dao = paymentDaoProvider()
+        if (dao != null) {
+            dao.observeAllPaymentsByTeacher(teacherId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionPayments
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list
+                }
+                .collect { send(it) }
+        }
+    }.flowOn(ioDispatcher)
+
+    private suspend fun fetchAllPaymentsForTeacherResult(teacherId: String) {
+        try {
+            val remote = remoteDataSource.fetchAllPaymentsForTeacher(teacherId)
+            if (!isStillAuthorized(teacherId) || remote.isEmpty()) return
+            val pendingKeys = pendingMonthlyPaymentKeys(teacherId)
+            val safeRemote = remote.filterNot { paymentKey(it) in pendingKeys }
+            if (safeRemote.isNotEmpty()) {
+                paymentDaoProvider()?.upsertPayments(safeRemote.map { it.toEntity() })
+            }
+            replaceScopedPaymentsInMemory(teacherId, safeRemote) { paymentKey(it) !in pendingKeys }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun observeGradeMonthlyFees(): Flow<List<GradeMonthlyFee>> = channelFlow {
+        val teacherId = resolveActiveTeacherId()
+        if (teacherId == null) {
+            clearCache()
+            send(emptyList())
+            return@channelFlow
+        }
+
+        launch(ioDispatcher) {
+            fetchGradeMonthlyFeesResult()
+        }
+
+        val dao = gradeMonthlyFeeDaoProvider()
+        if (dao != null) {
+            dao.observeFeesByTeacher(teacherId)
+                .map { entities ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || current != teacherId) emptyList()
+                    else entities.map { it.toDomain() }
+                }
+                .collect { send(it) }
+        } else {
+            _sessionGradeFees
+                .map { (owner, list) ->
+                    val current = resolveActiveTeacherId()
+                    if (current == null || owner != current) emptyList()
+                    else list
+                }
+                .collect { send(it) }
+        }
+    }.flowOn(ioDispatcher)
+
+    override suspend fun fetchGradeMonthlyFeesResult(): Result<List<GradeMonthlyFee>> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+
+        try {
+            val remoteFees = remoteDataSource.fetchGradeMonthlyFees(teacherId)
+            if (!isStillAuthorized(teacherId)) {
+                clearCache()
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب اشتراكات الصفوف."))
+            }
+            val pendingGradeIds = outboxDaoProvider()?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("GRADE_MONTHLY_FEE", ignoreCase = true) }
+                ?.map { it.entityId }
+                ?.toSet()
+                .orEmpty()
+
+            val safeRemote = remoteFees
+                .filterNot { it.gradeId in pendingGradeIds }
+                .map { it.copy(teacherId = teacherId, syncStatus = GradeMonthlyFeeSyncStatus.SYNCED, lastError = null) }
+
+            val dao = gradeMonthlyFeeDaoProvider()
+            if (dao != null) {
+                if (safeRemote.isNotEmpty()) {
+                    dao.upsertFees(safeRemote.map { it.toEntity() })
+                }
+                replaceGradeFeesInMemory(teacherId, safeRemote, pendingGradeIds)
+                val merged = dao.getFeesByTeacherSync(teacherId).map { it.toDomain() }
+                Result.success(merged)
+            } else {
+                replaceGradeFeesInMemory(teacherId, safeRemote, pendingGradeIds)
+                Result.success(_sessionGradeFees.value.second)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val cached = gradeMonthlyFeeDaoProvider()?.getFeesByTeacherSync(teacherId)?.map { it.toDomain() }.orEmpty()
+            if (cached.isNotEmpty()) {
+                Result.success(cached)
+            } else {
+                Log.w("SupabasePaymentRepo", "fetchGradeMonthlyFeesResult failed: ${e.message}")
+                Result.failure(e)
+            }
+        }
+    }
+
+    override suspend fun saveGradeMonthlyFee(gradeId: String, monthlyFee: Double): Result<GradeMonthlyFee> =
+        withContext(ioDispatcher) {
+            gradeFeeWriteMutex.withLock {
+                if (gradeId.isBlank()) {
+                    return@withLock Result.failure(IllegalArgumentException("يرجى اختيار الصف الدراسي."))
+                }
+                if (!monthlyFee.isFinite() || monthlyFee < 0.0 || monthlyFee > 9_999_999_999.99) {
+                    return@withLock Result.failure(IllegalArgumentException("قيمة الاشتراك الشهري غير صالحة."))
+                }
+                val teacherId = resolveActiveTeacherId()
+                    ?: return@withLock Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
+                val dao = gradeMonthlyFeeDaoProvider()
+                val outbox = outboxDaoProvider()
+                val now = System.currentTimeMillis()
+                val existing = dao?.getFeeSync(teacherId, gradeId)
+                val pendingFee = GradeMonthlyFee(
+                    teacherId = teacherId,
+                    gradeId = gradeId,
+                    organizationId = existing?.organizationId,
+                    monthlyFee = monthlyFee,
+                    syncStatus = GradeMonthlyFeeSyncStatus.PENDING,
+                    lastError = null,
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt = now
+                )
+                val opId = "GRADE_FEE_SET_${teacherId}_${gradeId}"
+                val rpcPayload = SetGradeMonthlyFeeRpcRequest(
+                    teacherId = teacherId,
+                    gradeId = gradeId,
+                    monthlyFee = monthlyFee
+                )
+                val outboxOp = OutboxEntity(
+                    id = opId,
+                    operationType = "SET_FEE",
+                    entityType = "GRADE_MONTHLY_FEE",
+                    entityId = gradeId,
+                    payload = Json.encodeToString(rpcPayload),
+                    createdAt = now,
+                    status = "PENDING",
+                    teacherId = teacherId
+                )
+
+                if (dao != null && outbox != null) {
+                    transactionRunner {
+                        dao.upsertFee(pendingFee.toEntity())
+                        outbox.insertOperation(outboxOp)
+                    }
+                } else {
+                    dao?.upsertFee(pendingFee.toEntity())
+                    outbox?.insertOperation(outboxOp)
+                }
+                upsertGradeFeeInMemory(teacherId, pendingFee)
+                outboxScheduler()
+
+                val hasPendingParentGrade = outbox?.getUnsyncedOperationsForTeacher(teacherId)
+                    ?.any { it.entityType.equals("GRADE", ignoreCase = true) && it.entityId == gradeId }
+                    ?: false
+                if (hasPendingParentGrade) {
+                    return@withLock Result.success(pendingFee)
+                }
+
+                try {
+                    val remoteFee = (remoteDataSource.setGradeMonthlyFee(teacherId, gradeId, monthlyFee)
+                        ?: pendingFee.copy(syncStatus = GradeMonthlyFeeSyncStatus.SYNCED))
+                        .copy(
+                            teacherId = teacherId,
+                            syncStatus = GradeMonthlyFeeSyncStatus.SYNCED,
+                            lastError = null
+                        )
+                    if (!isStillAuthorized(teacherId)) {
+                        return@withLock Result.success(pendingFee)
+                    }
+                    val latest = outbox?.getOperationById(opId)
+                    if (latest == null || latest.createdAt == now) {
+                        if (dao != null && outbox != null && latest != null) {
+                            transactionRunner {
+                                dao.upsertFee(remoteFee.toEntity())
+                                outbox.updateOperation(latest.copy(status = "SYNCED", lastError = null))
+                            }
+                        } else {
+                            dao?.upsertFee(remoteFee.toEntity())
+                        }
+                        upsertGradeFeeInMemory(teacherId, remoteFee)
+                        Result.success(remoteFee)
+                    } else {
+                        Result.success(pendingFee)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val isPermanent = e is SecurityException || e is IllegalArgumentException
+                    val message = e.message?.take(500) ?: e.javaClass.simpleName
+                    if (isPermanent) {
+                        val failedFee = pendingFee.copy(
+                            syncStatus = GradeMonthlyFeeSyncStatus.FAILED,
+                            lastError = message,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                        val latest = outbox?.getOperationById(opId)
+                        if (latest?.createdAt == now) {
+                            outbox.updateOperation(latest.copy(status = "FAILED", lastError = message))
+                        }
+                        dao?.upsertFee(failedFee.toEntity())
+                        upsertGradeFeeInMemory(teacherId, failedFee)
+                        Result.failure(e)
+                    } else {
+                        Log.w("SupabasePaymentRepo", "saveGradeMonthlyFee remains queued in Outbox: ${e.message}")
+                        Result.success(pendingFee)
+                    }
+                }
+            }
+        }
+
+    override suspend fun retryGradeMonthlyFeeSync(gradeId: String): Result<GradeMonthlyFee> =
+        withContext(ioDispatcher) {
+            val teacherId = resolveActiveTeacherId()
+                ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
+            val cached = gradeMonthlyFeeDaoProvider()?.getFeeSync(teacherId, gradeId)?.toDomain()
+                ?: _sessionGradeFees.value.takeIf { it.first == teacherId }?.second?.firstOrNull { it.gradeId == gradeId }
+                ?: return@withContext Result.failure(IllegalStateException("لا توجد قيمة محفوظة محليًا لهذا الصف."))
+            saveGradeMonthlyFee(gradeId = gradeId, monthlyFee = cached.monthlyFee)
+        }
+
+    override suspend fun applyGradeMonthlyFeeToPeriod(
+        gradeId: String,
+        year: Int,
+        month: Int,
+        monthlyFee: Double
+    ): Result<ApplyGradeFeeResult> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول مجددًا."))
+        val feeResult = saveGradeMonthlyFee(gradeId, monthlyFee)
+        if (feeResult.isFailure) {
+            return@withContext Result.failure(feeResult.exceptionOrNull()!!)
+        }
+        try {
+            val result = remoteDataSource.applyGradeMonthlyFeeToPeriod(teacherId, gradeId, year, month, monthlyFee)
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.success(ApplyGradeFeeResult(year, month, 0, 0, 0, false))
+            }
+            fetchMonthlyPaymentsResult(year, month)
+            Result.success(result)
+        } catch (e: Exception) {
+            Log.w("SupabasePaymentRepo", "applyGradeMonthlyFeeToPeriod deferred/offline: ${e.message}")
+            Result.success(ApplyGradeFeeResult(year, month, 0, 0, 0, false))
+        }
+    }
+
+    override suspend fun ensureMonthlyDues(year: Int, month: Int): Result<EnsureDuesResult> =
+        withContext(ioDispatcher) {
+            val teacherId = resolveActiveTeacherId()
+                ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+
+            val unsyncedOps = outboxDaoProvider()?.getUnsyncedOperationsForTeacher(teacherId).orEmpty()
+            val hasBlockingOutbox = unsyncedOps.any { op ->
+                val type = op.entityType.uppercase()
+                type == "GRADE" || type == "GRADE_MONTHLY_FEE" || type == "STUDENT"
+            }
+            if (hasBlockingOutbox) {
+                return@withContext Result.success(
+                    EnsureDuesResult(year = year, month = month, createdCount = 0, isSyncedFromCloud = false)
+                )
+            }
+
+            try {
+                val created = remoteDataSource.ensureTeacherMonthlyPaymentDues(teacherId, year, month)
+                if (!isStillAuthorized(teacherId)) {
+                    clearCache()
+                    return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تجهيز المستحقات."))
+                }
+                fetchMonthlyPaymentsResult(year, month)
+                Result.success(
+                    EnsureDuesResult(year = year, month = month, createdCount = created, isSyncedFromCloud = true)
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("SupabasePaymentRepo", "ensureMonthlyDues deferred (offline/retryable): ${e.message}")
+                Result.success(
+                    EnsureDuesResult(year = year, month = month, createdCount = 0, isSyncedFromCloud = false)
+                )
+            }
+        }
 
     override suspend fun getMonthlyPaymentsList(year: Int, month: Int): List<LessonPayment> {
         return fetchMonthlyPaymentsResult(year, month).getOrElse {

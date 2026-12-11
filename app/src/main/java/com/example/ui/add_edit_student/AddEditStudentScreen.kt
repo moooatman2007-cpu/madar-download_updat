@@ -77,8 +77,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.model.OnlineLoadState
 import com.example.core.model.Student
+import com.example.ui.components.GroupPickerOption
 import com.example.ui.components.OnlineStatusStateView
+import com.example.ui.components.SearchableGroupPickerField
 import com.example.ui.components.StudentAvatar
+import com.example.ui.components.formatGroupSchedule
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.EmeraldGreen
@@ -395,111 +398,41 @@ fun AddEditStudentScreen(
                     }
                 }
 
-                // Group Selection Dropdown
+                // Group Selection Searchable Picker
                 item {
-                    var isGroupMenuExpanded by remember { mutableStateOf(false) }
-                    val selectedGroupName = uiState.groups.find { it.id == uiState.selectedGroupId }?.name ?: "بدون مجموعة"
-                    Column {
-                        Text(
-                            text = "المجموعة (اختياري)",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(Dimens.Spacing8))
-
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .border(
-                                        width = 1.dp,
-                                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
-                                        shape = RoundedCornerShape(14.dp)
-                                    )
-                                    .clickable { isGroupMenuExpanded = true }
-                                    .testTag("select_group_dropdown"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = Dimens.Spacing16, vertical = Dimens.Spacing16),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = selectedGroupName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-
-                                    Icon(
-                                        imageVector = Icons.Default.KeyboardArrowDown,
-                                        contentDescription = "اختر المجموعة",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            DropdownMenu(
-                                expanded = isGroupMenuExpanded,
-                                onDismissRequest = { isGroupMenuExpanded = false },
-                                modifier = Modifier.background(MaterialTheme.colorScheme.surface)
-                            ) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "بدون مجموعة",
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                    },
-                                    onClick = {
-                                        viewModel.onGroupSelected(null)
-                                        isGroupMenuExpanded = false
-                                    }
-                                )
-                                if (uiState.groups.isEmpty()) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "لا توجد مجموعات لهذا الصف.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        },
-                                        onClick = {
-                                            isGroupMenuExpanded = false
-                                        },
-                                        enabled = false
-                                    )
-                                } else {
-                                    uiState.groups.forEach { group ->
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = group.name,
-                                                    style = MaterialTheme.typography.bodyMedium
-                                                )
-                                            },
-                                            onClick = {
-                                                viewModel.onGroupSelected(group.id)
-                                                isGroupMenuExpanded = false
-                                            }
-                                        )
-                                    }
-                                }
-                            }
+                    val pickerOptions = remember(
+                        uiState.groups,
+                        uiState.groupDays,
+                        uiState.studentCountsByGroup,
+                        selectedGradeName
+                    ) {
+                        uiState.groups.map { group ->
+                            GroupPickerOption(
+                                group = group,
+                                gradeName = selectedGradeName,
+                                studentCount = uiState.studentCountsByGroup[group.id] ?: 0,
+                                scheduleText = formatGroupSchedule(group, uiState.groupDays)
+                            )
                         }
-
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing6)) {
+                        SearchableGroupPickerField(
+                            options = pickerOptions,
+                            selectedGroupId = uiState.selectedGroupId,
+                            onSelectGroup = viewModel::onGroupSelected,
+                            allowNoneOption = true,
+                            noneOptionLabel = "بدون مجموعة",
+                            label = "المجموعة (اختياري)",
+                            emptyHint = "لا توجد مجموعات لهذا الصف.",
+                            fieldTestTag = "select_group_dropdown",
+                            searchTestTag = "add_edit_group_search_input"
+                        )
                         if (uiState.groups.isEmpty() && uiState.selectedGradeId.isNotBlank()) {
                             Text(
                                 text = "لا توجد مجموعات لهذا الصف.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                modifier = Modifier.padding(start = Dimens.Spacing8, top = Dimens.Spacing4)
+                                modifier = Modifier.padding(start = Dimens.Spacing8)
                             )
                         }
                     }

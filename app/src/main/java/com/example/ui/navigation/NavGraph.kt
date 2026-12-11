@@ -6,12 +6,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
@@ -30,6 +33,9 @@ import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -160,72 +166,43 @@ fun MainAppNavigation(
         return
     }
 
-    val bottomTabs = listOf(
-        BottomNavTab.HOME,
-        BottomNavTab.STUDENTS,
-        BottomNavTab.REPORTS,
-        BottomNavTab.MORE
-    )
+    val bottomTabs = BottomNavTab.entries
 
     val isTopLevelDestination = currentDestination in listOf(
         Screen.Home.route,
         "students",
         "students?gradeId={gradeId}",
         Screen.Reports.route,
+        Screen.Payments.route,
         Screen.More.route
     )
 
     Scaffold(
         bottomBar = {
             if (isTopLevelDestination) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface
-                ) {
-                    bottomTabs.forEach { tab ->
-                        val selected = when (tab) {
-                            BottomNavTab.HOME -> currentDestination == Screen.Home.route
-                            BottomNavTab.STUDENTS -> currentDestination?.startsWith("students") == true
-                            BottomNavTab.REPORTS -> currentDestination == Screen.Reports.route
-                            BottomNavTab.MORE -> currentDestination == Screen.More.route
-                        }
-
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
+                MadarBottomNavigationBar(
+                    tabs = bottomTabs,
+                    currentDestination = currentDestination,
+                    onTabSelected = { tab ->
+                        if (currentDestination == tab.route) return@MadarBottomNavigationBar
+                        val hasHomeInBackStack = runCatching {
+                            navController.getBackStackEntry(Screen.Home.route)
+                        }.isSuccess
+                        navController.navigate(tab.route) {
+                            if (hasHomeInBackStack) {
+                                popUpTo(Screen.Home.route) {
+                                    saveState = true
                                 }
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.titleAr
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = tab.titleAr,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                            ),
-                            modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                        )
+                            } else {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
-                }
+                )
             }
         }
     ) { innerPadding ->
@@ -238,7 +215,8 @@ fun MainAppNavigation(
             startDestination = initialStartRoute,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
             enterTransition = { fadeIn(animationSpec = tween(200)) },
             exitTransition = { fadeOut(animationSpec = tween(200)) }
         ) {
@@ -384,9 +362,6 @@ fun MainAppNavigation(
                     },
                     onNavigateToCalendar = {
                         navController.navigate(Screen.LessonCalendar.route)
-                    },
-                    onNavigateToPayments = {
-                        navController.navigate(Screen.Payments.route)
                     }
                 )
             }
@@ -402,7 +377,15 @@ fun MainAppNavigation(
             }
 
             composable(Screen.Payments.route) {
-                PaymentManagementScreen(onNavigateBack = { navController.popBackStack() })
+                PaymentManagementScreen(
+                    onNavigateBack = {
+                        if (!navController.popBackStack()) {
+                            navController.navigate(Screen.Home.route) {
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                )
             }
 
             // Students Destination
@@ -668,3 +651,69 @@ fun MainAppNavigation(
         }
     }
 }
+
+@Composable
+fun MadarBottomNavigationBar(
+    tabs: List<BottomNavTab>,
+    currentDestination: String?,
+    onTabSelected: (BottomNavTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    NavigationBar(
+        modifier = modifier.testTag("madar_bottom_navigation_bar"),
+        containerColor = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        windowInsets = NavigationBarDefaults.windowInsets
+    ) {
+        tabs.forEach { tab ->
+            val selected = isBottomNavTabSelected(tab, currentDestination)
+
+            NavigationBarItem(
+                selected = selected,
+                onClick = { onTabSelected(tab) },
+                alwaysShowLabel = true,
+                icon = {
+                    Icon(
+                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                        contentDescription = tab.titleAr,
+                        modifier = Modifier.size(22.dp)
+                    )
+                },
+                label = {
+                    Text(
+                        text = tab.titleAr,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            letterSpacing = 0.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                        ),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                ),
+                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+            )
+        }
+    }
+}
+
+internal fun isBottomNavTabSelected(
+    tab: BottomNavTab,
+    currentDestination: String?
+): Boolean = when (tab) {
+    BottomNavTab.HOME -> currentDestination == Screen.Home.route
+    BottomNavTab.STUDENTS -> currentDestination?.startsWith("students") == true
+    BottomNavTab.REPORTS -> currentDestination == Screen.Reports.route
+    BottomNavTab.PAYMENTS -> currentDestination == Screen.Payments.route
+    BottomNavTab.MORE -> currentDestination == Screen.More.route
+}
+

@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.Grade
 import com.example.core.model.Group
+import com.example.core.model.GroupDay
 import com.example.core.model.OnlineLoadState
 import com.example.core.model.Student
 import com.example.data.SupabaseClientProvider
@@ -39,6 +40,8 @@ data class AddEditStudentUiState(
     val alternativePhone: String = "",
     val grades: List<Grade> = emptyList(),
     val groups: List<Group> = emptyList(),
+    val groupDays: List<GroupDay> = emptyList(),
+    val studentCountsByGroup: Map<String, Int> = emptyMap(),
     val selectedGroupId: String? = null,
     val isSaving: Boolean = false,
     val createdStudent: Student? = null,
@@ -80,14 +83,28 @@ class AddEditStudentViewModel(
 
     private var previousStageGrade: Grade? = null
     private var groupsObserveJob: Job? = null
+    private var groupMetaObserveJob: Job? = null
     private var initialStudentGroupId: String? = null
 
     init {
         loadGrades()
+        observeStudentCounts()
         if (studentIdArg != null) {
             loadExistingStudent(studentIdArg)
         } else if (!gradeIdArg.isNullOrBlank()) {
             loadGroups(gradeIdArg, null)
+        }
+    }
+
+    private fun observeStudentCounts() {
+        viewModelScope.launch {
+            studentRepository.getStudents().collect { students ->
+                val counts = students
+                    .filter { it.deletedAt == null && !it.groupId.isNullOrBlank() }
+                    .groupingBy { it.groupId!! }
+                    .eachCount()
+                _uiState.update { it.copy(studentCountsByGroup = counts) }
+            }
         }
     }
 
@@ -157,6 +174,13 @@ class AddEditStudentViewModel(
             val teacher = teacherRepository.fetchCurrentTeacher()
             val teacherId = teacher?.id ?: SupabaseClientProvider.mockTeacherId ?: ""
             if (teacherId.isBlank()) return@launch
+
+            groupMetaObserveJob?.cancel()
+            groupMetaObserveJob = viewModelScope.launch {
+                groupRepository.observeAllGroupDays(teacherId).collect { days ->
+                    _uiState.update { it.copy(groupDays = days) }
+                }
+            }
 
             val refreshResult = groupRepository.refreshGroups(teacherId)
             if (refreshResult.isFailure) {
@@ -467,6 +491,8 @@ class AddEditStudentViewModel(
                 alternativePhone = "",
                 grades = current.grades,
                 groups = current.groups,
+                groupDays = current.groupDays,
+                studentCountsByGroup = current.studentCountsByGroup,
                 selectedGroupId = null,
                 isSaving = false,
                 createdStudent = null,

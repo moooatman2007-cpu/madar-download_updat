@@ -7,6 +7,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.data.local.dao.AttendanceDao
 import com.example.data.local.dao.ExamDao
 import com.example.data.local.dao.GradeDao
+import com.example.data.local.dao.GradeMonthlyFeeDao
 import com.example.data.local.dao.GroupDao
 import com.example.data.local.dao.GroupDayDao
 import com.example.data.local.dao.LessonSessionDao
@@ -18,6 +19,7 @@ import com.example.data.local.dao.StudentDao
 import com.example.data.local.entity.AttendanceEntity
 import com.example.data.local.entity.ExamEntity
 import com.example.data.local.entity.GradeEntity
+import com.example.data.local.entity.GradeMonthlyFeeEntity
 import com.example.data.local.entity.GroupDayEntity
 import com.example.data.local.entity.LessonSessionEntity
 import com.example.data.local.entity.GroupEntity
@@ -37,13 +39,14 @@ import com.example.data.local.entity.StudentEntity
         PaymentEntity::class,
         PaymentTransactionEntity::class,
         GradeEntity::class,
+        GradeMonthlyFeeEntity::class,
         ExamEntity::class,
         RecitationEntity::class,
         HomeworkEntity::class,
         OutboxEntity::class,
         LessonSessionEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -54,6 +57,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun attendanceDao(): AttendanceDao
     abstract fun paymentDao(): PaymentDao
     abstract fun gradeDao(): GradeDao
+    abstract fun gradeMonthlyFeeDao(): GradeMonthlyFeeDao
     abstract fun examDao(): ExamDao
     abstract fun recitationDao(): RecitationDao
     abstract fun homeworkDao(): HomeworkDao
@@ -195,6 +199,27 @@ abstract class AppDatabase : RoomDatabase() {
                     FROM lesson_payments
                     WHERE isPaid = 1 AND amount > 0
                 """.trimIndent())
+            }
+        }
+
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `grade_monthly_fees` (
+                        `teacherId` TEXT NOT NULL,
+                        `gradeId` TEXT NOT NULL,
+                        `organizationId` TEXT,
+                        `monthlyFee` REAL NOT NULL,
+                        `syncStatus` TEXT NOT NULL,
+                        `lastError` TEXT,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`teacherId`, `gradeId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_grade_monthly_fees_teacherId` ON `grade_monthly_fees` (`teacherId`)")
             }
         }
 
