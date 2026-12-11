@@ -76,7 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.core.model.Group
 import com.example.core.model.Grade
-import com.example.core.model.SmartSmartPaymentCollectionRow
+import com.example.core.model.SmartPaymentCollectionRow
 import com.example.core.model.PaymentReceipt
 import com.example.core.model.Student
 import com.example.data.SupabaseClientProvider
