@@ -13,8 +13,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WarningAmber
@@ -28,7 +26,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.ui.components.EducationalStagePickerField
 import com.example.ui.components.GroupPickerOption
 import com.example.ui.components.SearchableGroupPickerField
 import com.example.ui.components.filterGradesByStage
@@ -45,16 +42,11 @@ import com.example.ui.theme.EmeraldGreenLight
 internal fun PaymentStudentsTab(
     state: PaymentManagementUiState,
     onSearchChange: (String) -> Unit,
-    onSelectStage: (String?) -> Unit,
     onSelectGrade: (String?) -> Unit,
     onSelectGroup: (String?) -> Unit,
     onSelectStatusFilter: (PaymentStatusFilter) -> Unit,
     onToggleOverdueOnly: () -> Unit,
     onRequestRecordPayment: (PaymentCollectionRow) -> Unit,
-    onSelectSubscriptionStage: (String?) -> Unit,
-    onSelectSubscriptionGrade: (String?) -> Unit,
-    onSubscriptionFeeChange: (String) -> Unit,
-    onApplyGradeFee: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var gradeMenu by remember { mutableStateOf(false) }
@@ -127,15 +119,6 @@ internal fun PaymentStudentsTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item(key = "grade_monthly_subscription_section") {
-            GradeSubscriptionSection(
-                state = state,
-                onSelectStage = onSelectSubscriptionStage,
-                onSelectGrade = onSelectSubscriptionGrade,
-                onFeeChange = onSubscriptionFeeChange,
-                onApply = onApplyGradeFee
-            )
-        }
 
         item(key = "students_search_and_filters") {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -293,177 +276,6 @@ internal fun PaymentStudentsTab(
                     row = row,
                     busy = state.isProcessing,
                     onPayment = { onRequestRecordPayment(row) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun GradeSubscriptionSection(
-    state: PaymentManagementUiState,
-    onSelectStage: (String?) -> Unit,
-    onSelectGrade: (String?) -> Unit,
-    onFeeChange: (String) -> Unit,
-    onApply: () -> Unit
-) {
-    var subscriptionGradeMenu by remember { mutableStateOf(false) }
-    val availableStages = state.availableStages
-    val subGrades = filterGradesByStage(state.grades, state.selectedSubscriptionStage)
-    val currentFeeObj = state.selectedSubscriptionGradeId?.let { state.gradeFees[it] }
-    val activeCount = state.selectedSubscriptionGradeId?.let { gId ->
-        state.students.filter { it.gradeId == gId && it.deletedAt == null }.size
-    } ?: 0
-
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("grade_subscription_section")
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "اشتراك الصف لهذا الشهر",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                val periodName = state.period.month.getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.forLanguageTag("ar")) + " " + state.period.year
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer
-                ) {
-                    Text(
-                        text = periodName,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            EducationalStagePickerField(
-                stages = availableStages,
-                selectedStage = state.selectedSubscriptionStage,
-                onSelectStage = onSelectStage,
-                label = "المرحلة التعليمية",
-                fieldTestTag = "sub_stage_picker"
-            )
-
-            Box(modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { subscriptionGradeMenu = true },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("sub_grade_picker")
-                ) {
-                    Text(
-                        text = subGrades.firstOrNull { it.id == state.selectedSubscriptionGradeId }?.name ?: "اختر الصف الدراسي",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                }
-                DropdownMenu(expanded = subscriptionGradeMenu, onDismissRequest = { subscriptionGradeMenu = false }) {
-                    subGrades.forEach { grade ->
-                        DropdownMenuItem(
-                            text = { Text(grade.name) },
-                            onClick = { onSelectGrade(grade.id); subscriptionGradeMenu = false }
-                        )
-                    }
-                }
-            }
-
-            if (state.selectedSubscriptionGradeId != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "الطلاب النشطون: $activeCount طالب",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    currentFeeObj?.let {
-                        Text(
-                            text = "المسجل حالياً: ${formatMoneyPlain(it.monthlyFee)} ج.م",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = state.subscriptionFeeInput,
-                    onValueChange = onFeeChange,
-                    label = { Text("قيمة الاشتراك الشهري (ج.م)") },
-                    placeholder = { Text("0 = بدون اشتراك") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("sub_fee_input")
-                )
-
-                Button(
-                    onClick = onApply,
-                    enabled = !state.isApplyingGradeFee && state.selectedSubscriptionGradeId != null,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .heightIn(min = 52.dp)
-                        .testTag("sub_save_apply_btn")
-                ) {
-                    if (state.isApplyingGradeFee) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary
-                        )
-                    } else {
-                        Text("حفظ وتطبيق", fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            state.gradeFeesMessage?.let { msg ->
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = EmeraldGreen,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            state.gradeFeesError?.let { err ->
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = DangerRed,
-                    fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -678,37 +490,4 @@ private fun StudentAmountTile(
     }
 }
 
-@Composable
-private fun StudentAmountTile(
-    label: String,
-    value: String,
-    valueColor: Color,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = value,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = valueColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
+

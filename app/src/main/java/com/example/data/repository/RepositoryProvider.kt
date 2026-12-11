@@ -6,11 +6,24 @@ object RepositoryProvider {
     @Volatile
     private var appContext: Context? = null
 
+    @Volatile
+    private var cachedPinManager: com.example.data.security.FinancialPrivacyPinManager? = null
+
     fun init(context: Context) {
         appContext = context.applicationContext
+        cachedPinManager = com.example.data.security.FinancialPrivacyPinManager(context.applicationContext)
         com.example.data.local.DatabaseProvider.init(context)
         com.example.data.sync.OutboxSyncScheduler.init(context)
     }
+
+    val financialPrivacyPinManager: com.example.data.security.FinancialPrivacyPinManager?
+        get() = cachedPinManager ?: appContext?.let { ctx ->
+            synchronized(this) {
+                cachedPinManager ?: com.example.data.security.FinancialPrivacyPinManager(ctx).also {
+                    cachedPinManager = it
+                }
+            }
+        }
 
     val teacherRepository: TeacherRepository by lazy {
         val cache = appContext?.let { PersistentTeacherProfileCache(it) }

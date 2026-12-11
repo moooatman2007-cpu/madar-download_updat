@@ -24,21 +24,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudQueue
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.School
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,21 +44,29 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.core.model.EducationalStages
 import com.example.core.model.Grade
 import com.example.core.model.GradeMonthlyFee
 import com.example.core.model.GradeMonthlyFeeSyncStatus
+import com.example.ui.components.EducationalStagePickerField
+import com.example.ui.components.filterGradesByStage
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.AmberWarningLight
 import com.example.ui.theme.DangerRed
@@ -71,32 +76,54 @@ import com.example.ui.theme.EmeraldGreenLight
 
 @Composable
 internal fun GradeMonthlyFeesScreen(
+    periodTitle: String,
+    availableStages: List<String>,
     grades: List<Grade>,
     gradeFees: Map<String, GradeMonthlyFee>,
     activeStudentCountsByGrade: Map<String, Int>,
-    isAmountsUnlocked: Boolean,
-    unlockRemainingSeconds: Int,
     savingGradeId: String?,
+    isBusy: Boolean,
     statusMessage: String?,
     errorMessage: String?,
-    onSaveGradeFee: (gradeId: String, amount: Double) -> Unit,
+    onRefreshFees: () -> Unit,
+    onPreviousMonth: () -> Unit,
+    onNextMonth: () -> Unit,
+    onSaveAndApplyGradeFee: (gradeId: String, amount: Double) -> Unit,
     onRetryGradeSync: (gradeId: String) -> Unit,
-    onTogglePrivacy: () -> Unit,
-    onRequestUnlock: () -> Unit,
     onBack: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
+    var selectedStage by remember { mutableStateOf<String?>(null) }
+    val dirtyGrades = remember { mutableStateMapOf<String, Boolean>() }
+    var showUnsavedDialog by remember { mutableStateOf(false) }
 
-    val sortedGrades = remember(grades) {
-        grades.sortedWith(compareBy<Grade> { it.displayOrder }.thenBy { it.name })
+    val hasUnsavedEdits = dirtyGrades.values.any { it }
+
+    fun requestNavigateBack() {
+        if (hasUnsavedEdits) {
+            showUnsavedDialog = true
+        } else {
+            onBack()
+        }
     }
-    val safeMessage = statusMessage?.takeUnless {
-        !isAmountsUnlocked && it.any { ch -> ch in '0'..'9' }
+
+    LaunchedEffect(Unit) {
+        onRefreshFees()
+    }
+
+    BackHandler {
+        requestNavigateBack()
+    }
+
+    val filteredGrades = remember(grades, selectedStage) {
+        filterGradesByStage(grades, selectedStage)
+            .sortedWith(compareBy<Grade> { it.displayOrder }.thenBy { it.name })
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)
+        contentWindowInsets = WindowInsets.safeDrawing.only(
+            WindowInsetsSides.Horizontal + WindowInsetsSides.Top + WindowInsetsSides.Bottom
+        )
     ) { padding ->
         Column(
             modifier = Modifier
@@ -112,7 +139,7 @@ internal fun GradeMonthlyFeesScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = onBack,
+                    onClick = ::requestNavigateBack,
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("grade_fees_back_btn")
@@ -129,103 +156,84 @@ internal fun GradeMonthlyFeesScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "تحديد قيمة الاشتراك الشهري لكل صف دراسي",
+                        text = "تحديد وتطبيق الاشتراك الشهري لكل صف دراسي",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-
-                FilledTonalButton(
-                    onClick = onTogglePrivacy,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("grade_fees_privacy_toggle")
-                ) {
-                    Icon(
-                        imageVector = if (isAmountsUnlocked) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                        contentDescription = if (isAmountsUnlocked) "إخفاء الأسعار" else "إظهار الأسعار",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = if (isAmountsUnlocked) "إخفاء" else "إظهار",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
             }
 
-            if (!isAmountsUnlocked) {
+            // Period selector & Stage filter
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Lock,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "قيم اشتراكات الصفوف محمية برمز الخصوصية. أدخل الرمز لعرضها أو تعديلها.",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            onClick = onRequestUnlock,
-                            shape = RoundedCornerShape(10.dp),
+                        IconButton(
+                            onClick = onPreviousMonth,
+                            enabled = !isBusy,
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("grade_fees_unlock_btn")
+                                .size(48.dp)
+                                .testTag("grade_fees_prev_month_btn")
                         ) {
-                            Text("فتح", fontWeight = FontWeight.Bold)
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "الشهر السابق")
+                        }
+
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = periodTitle,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.testTag("grade_fees_period_title")
+                            )
+                            Text(
+                                text = "الشهر المستهدف للتطبيق",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onNextMonth,
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("grade_fees_next_month_btn")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "الشهر التالي")
                         }
                     }
                 }
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.LockOpen,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text(
-                            text = "الأسعار ظاهرة (${unlockRemainingSeconds} ث) • 0 = بدون اشتراك شهري",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
+
+                if (availableStages.isNotEmpty()) {
+                    EducationalStagePickerField(
+                        stages = availableStages,
+                        selectedStage = selectedStage,
+                        onSelectStage = { selectedStage = it },
+                        allowAllOption = true,
+                        allOptionLabel = "كل المراحل التعليمية",
+                        label = "المرحلة التعليمية",
+                        fieldTestTag = "sub_stage_picker"
+                    )
                 }
             }
 
-            safeMessage?.let { msg ->
+            statusMessage?.let { msg ->
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primaryContainer,
@@ -238,7 +246,9 @@ internal fun GradeMonthlyFeesScreen(
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("grade_fees_status_msg")
                     )
                 }
             }
@@ -255,7 +265,9 @@ internal fun GradeMonthlyFeesScreen(
                         text = err,
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .testTag("grade_fees_error_msg")
                     )
                 }
             }
@@ -275,7 +287,7 @@ internal fun GradeMonthlyFeesScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
                     ) {
                         Text(
-                            text = "تُنشأ مستحقات الشهر تلقائيًا للطلاب النشطين في كل صف حسب اشتراكه المحدد. تعديل الاشتراك لا يغيّر الأشهر السابقة أو الإيصالات المسجلة.",
+                            text = "لكل صف سعر اشتراك مستقل. الحفظ يطبّق الاشتراك على طلاب الصف في الشهر المختار ($periodTitle) دون تغيير أي إيصال سابق.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(12.dp)
@@ -283,7 +295,7 @@ internal fun GradeMonthlyFeesScreen(
                     }
                 }
 
-                if (sortedGrades.isEmpty()) {
+                if (filteredGrades.isEmpty()) {
                     item(key = "grade_fees_empty") {
                         Card(
                             shape = RoundedCornerShape(18.dp),
@@ -313,47 +325,110 @@ internal fun GradeMonthlyFeesScreen(
                         }
                     }
                 } else {
-                    items(sortedGrades, key = { it.id }) { grade ->
+                    items(filteredGrades, key = { it.id }) { grade ->
                         val fee = gradeFees[grade.id]
                         val activeCount = activeStudentCountsByGrade[grade.id] ?: grade.studentCount
+                        val stageLabel = remember(grade.name) {
+                            EducationalStages.ALL_STAGES.firstOrNull {
+                                EducationalStages.isGradeMatchingStage(grade.name, it)
+                            }
+                        }
                         GradeMonthlyFeeCard(
                             grade = grade,
+                            stageLabel = stageLabel,
+                            periodTitle = periodTitle,
                             fee = fee,
                             activeStudentsCount = activeCount,
-                            isUnlocked = isAmountsUnlocked,
                             isSaving = savingGradeId == grade.id,
-                            onSave = { amount -> onSaveGradeFee(grade.id, amount) },
-                            onRetrySync = { onRetryGradeSync(grade.id) },
-                            onRequestUnlock = onRequestUnlock
+                            isAnyBusy = isBusy || savingGradeId != null,
+                            onDirtyChanged = { isDirty -> dirtyGrades[grade.id] = isDirty },
+                            onSaveAndApply = { amount -> onSaveAndApplyGradeFee(grade.id, amount) },
+                            onRetrySync = { onRetryGradeSync(grade.id) }
                         )
                     }
                 }
             }
         }
     }
+
+    if (showUnsavedDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnsavedDialog = false },
+            modifier = Modifier.testTag("unsaved_grade_fees_dialog"),
+            title = { Text("تعديلات غير محفوظة", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("قمت بتعديل سعر اشتراك صف أو أكثر دون حفظه وتطبيقه بعد. هل تريد المغادرة وتجاهل التعديلات؟")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUnsavedDialog = false
+                        dirtyGrades.clear()
+                        onBack()
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("discard_grade_fees_btn")
+                ) {
+                    Text("مغادرة وتجاهل التعديلات")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showUnsavedDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("stay_on_grade_fees_btn")
+                ) {
+                    Text("البقاء للحفظ")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun GradeMonthlyFeeCard(
     grade: Grade,
+    stageLabel: String?,
+    periodTitle: String,
     fee: GradeMonthlyFee?,
     activeStudentsCount: Int,
-    isUnlocked: Boolean,
     isSaving: Boolean,
-    onSave: (Double) -> Unit,
-    onRetrySync: () -> Unit,
-    onRequestUnlock: () -> Unit
+    isAnyBusy: Boolean,
+    onDirtyChanged: (Boolean) -> Unit,
+    onSaveAndApply: (Double) -> Unit,
+    onRetrySync: () -> Unit
 ) {
-    var feeInput by remember(grade.id, fee?.monthlyFee, isUnlocked) {
-        mutableStateOf(
-            if (!isUnlocked || fee == null) "" else formatMoneyPlain(fee.monthlyFee)
-        )
+    val savedText = remember(fee?.monthlyFee) {
+        if (fee == null) "" else formatMoneyPlain(fee.monthlyFee)
     }
-    var validationError by remember(grade.id, fee?.monthlyFee, isUnlocked) { mutableStateOf<String?>(null) }
+    var feeInput by remember(grade.id, fee?.monthlyFee) {
+        mutableStateOf(savedText)
+    }
+    var validationError by remember(grade.id, fee?.monthlyFee) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(feeInput, savedText) {
+        val currentNormalized = feeInput.trim().replace(',', '.')
+        val currentDouble = currentNormalized.toDoubleOrNull()
+        val savedDouble = fee?.monthlyFee
+        val isDirty = when {
+            currentNormalized.isEmpty() && fee == null -> false
+            currentNormalized.isEmpty() && fee != null -> true
+            savedDouble == null -> currentNormalized.isNotEmpty()
+            currentDouble == null -> true
+            else -> kotlin.math.abs(currentDouble - savedDouble) > 0.0001
+        }
+        onDirtyChanged(isDirty)
+    }
+
+    DisposableEffect(grade.id) {
+        onDispose { onDirtyChanged(false) }
+    }
 
     val statusText: String
-    val statusBg: androidx.compose.ui.graphics.Color
-    val statusFg: androidx.compose.ui.graphics.Color
+    val statusBg: Color
+    val statusFg: Color
     when {
         fee == null -> {
             statusText = "غير محدد"
@@ -399,8 +474,13 @@ private fun GradeMonthlyFeeCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val subtitle = if (stageLabel != null) {
+                        "المرحلة: $stageLabel • $activeStudentsCount طالب نشط"
+                    } else {
+                        "$activeStudentsCount طالب نشط"
+                    }
                     Text(
-                        text = "$activeStudentsCount طالب نشط",
+                        text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -425,8 +505,6 @@ private fun GradeMonthlyFeeCard(
                 Text(
                     text = if (fee == null) {
                         "الاشتراك الحالي: غير محدد"
-                    } else if (!isUnlocked) {
-                        "الاشتراك الحالي: $MASKED_AMOUNT"
                     } else if (fee.monthlyFee <= 0.0) {
                         "الاشتراك الحالي: 0.00 ج.م (بدون اشتراك)"
                     } else {
@@ -463,7 +541,7 @@ private fun GradeMonthlyFeeCard(
                         )
                         OutlinedButton(
                             onClick = onRetrySync,
-                            enabled = !isSaving,
+                            enabled = !isAnyBusy,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -477,79 +555,65 @@ private fun GradeMonthlyFeeCard(
                 }
             }
 
-            if (!isUnlocked) {
-                OutlinedButton(
-                    onClick = onRequestUnlock,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("grade_fee_unlock_edit_${grade.id}")
-                ) {
-                    Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("أدخل رمز الخصوصية لتحديد أو تعديل الاشتراك")
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = feeInput,
-                        onValueChange = { next ->
-                            feeInput = next
-                            validationError = null
-                        },
-                        label = { Text("الاشتراك الشهري (ج.م)") },
-                        placeholder = { Text("0 = بدون اشتراك") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        isError = validationError != null,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("grade_fee_input_${grade.id}")
-                    )
+            OutlinedTextField(
+                value = feeInput,
+                onValueChange = { next ->
+                    feeInput = next
+                    validationError = null
+                },
+                label = { Text("سعر الاشتراك الشهري (ج.م)") },
+                placeholder = { Text("0 = بدون اشتراك") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                isError = validationError != null,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("grade_fee_input_${grade.id}")
+            )
 
-                    Button(
-                        onClick = {
-                            val normalized = feeInput.trim().replace(',', '.')
-                            val parsed = normalized.toDoubleOrNull()
-                            if (parsed == null || !parsed.isFinite() || parsed < 0.0) {
-                                validationError = "أدخل رقمًا صحيحًا أكبر من أو يساوي 0"
-                            } else {
-                                validationError = null
-                                onSave(parsed)
-                            }
-                        },
-                        enabled = !isSaving,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .heightIn(min = 52.dp)
-                            .testTag("grade_fee_save_btn_${grade.id}")
-                    ) {
-                        if (isSaving) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
-                        } else {
-                            Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("حفظ", fontWeight = FontWeight.Bold)
-                        }
+            Button(
+                onClick = {
+                    val normalized = feeInput.trim().replace(',', '.')
+                    val parsed = normalized.toDoubleOrNull()
+                    if (parsed == null || !parsed.isFinite() || parsed < 0.0) {
+                        validationError = "أدخل رقمًا صحيحًا أكبر من أو يساوي 0"
+                    } else {
+                        validationError = null
+                        onSaveAndApply(parsed)
                     }
-                }
-                validationError?.let { err ->
+                },
+                enabled = !isAnyBusy,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("grade_fee_save_btn_${grade.id}")
+            ) {
+                if (isSaving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                } else {
+                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        text = err,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
+                        text = "حفظ وتطبيق على $periodTitle",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+            }
+
+            validationError?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }

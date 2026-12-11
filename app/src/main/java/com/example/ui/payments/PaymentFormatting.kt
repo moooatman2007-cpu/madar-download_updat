@@ -16,19 +16,17 @@ import com.example.ui.theme.AvatarYellowText
 import java.util.Locale
 import kotlin.math.abs
 
-internal const val MASKED_AMOUNT = "••••••"
+internal const val MASKED_AMOUNT = "•••••• ج.م"
 internal const val MASKED_PERCENT = "--%"
 
 internal fun formatMoneyPlain(value: Double): String =
     String.format(Locale.US, "%.2f", value)
 
-internal fun formatDisplayMoney(value: Double, isUnlocked: Boolean, prefix: String = ""): String {
-    return if (isUnlocked) {
-        "$prefix${formatMoneyPlain(value)} ج.م"
-    } else {
-        MASKED_AMOUNT
-    }
-}
+internal fun formatDisplayMoney(
+    value: Double,
+    prefix: String = "",
+    isUnlocked: Boolean = true
+): String = if (isUnlocked) "$prefix${formatMoneyPlain(value)} ج.م" else MASKED_AMOUNT
 
 internal fun paymentMethodLabel(method: String): String = when (method) {
     "cash" -> "نقدي"

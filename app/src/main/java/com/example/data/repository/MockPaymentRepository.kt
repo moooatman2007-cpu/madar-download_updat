@@ -74,31 +74,35 @@ class MockPaymentRepository(
         return Result.success(gradeFees.value.filter { it.teacherId == tId })
     }
 
+    private fun saveGradeMonthlyFeeLocked(gradeId: String, monthlyFee: Double): Result<GradeMonthlyFee> {
+        if (gradeId.isBlank()) {
+            return Result.failure(IllegalArgumentException("يرجى اختيار الصف الدراسي."))
+        }
+        if (!monthlyFee.isFinite() || monthlyFee < 0.0 || monthlyFee > 9_999_999_999.99) {
+            return Result.failure(IllegalArgumentException("قيمة الاشتراك غير صالحة."))
+        }
+        val tId = currentTeacherId()
+        val now = System.currentTimeMillis()
+        val existing = gradeFees.value.firstOrNull { it.teacherId == tId && it.gradeId == gradeId }
+        val saved = GradeMonthlyFee(
+            teacherId = tId,
+            gradeId = gradeId,
+            organizationId = existing?.organizationId,
+            monthlyFee = monthlyFee,
+            syncStatus = GradeMonthlyFeeSyncStatus.SYNCED,
+            lastError = null,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now
+        )
+        gradeFees.update { list ->
+            list.filterNot { it.teacherId == tId && it.gradeId == gradeId } + saved
+        }
+        return Result.success(saved)
+    }
+
     override suspend fun saveGradeMonthlyFee(gradeId: String, monthlyFee: Double): Result<GradeMonthlyFee> =
         mutationMutex.withLock {
-            if (gradeId.isBlank()) {
-                return@withLock Result.failure(IllegalArgumentException("يرجى اختيار الصف الدراسي."))
-            }
-            if (!monthlyFee.isFinite() || monthlyFee < 0.0 || monthlyFee > 9_999_999_999.99) {
-                return@withLock Result.failure(IllegalArgumentException("قيمة الاشتراك غير صالحة."))
-            }
-            val tId = currentTeacherId()
-            val now = System.currentTimeMillis()
-            val existing = gradeFees.value.firstOrNull { it.teacherId == tId && it.gradeId == gradeId }
-            val saved = GradeMonthlyFee(
-                teacherId = tId,
-                gradeId = gradeId,
-                organizationId = existing?.organizationId,
-                monthlyFee = monthlyFee,
-                syncStatus = GradeMonthlyFeeSyncStatus.SYNCED,
-                lastError = null,
-                createdAt = existing?.createdAt ?: now,
-                updatedAt = now
-            )
-            gradeFees.update { list ->
-                list.filterNot { it.teacherId == tId && it.gradeId == gradeId } + saved
-            }
-            Result.success(saved)
+            saveGradeMonthlyFeeLocked(gradeId, monthlyFee)
         }
 
     override suspend fun retryGradeMonthlyFeeSync(gradeId: String): Result<GradeMonthlyFee> {
@@ -114,10 +118,14 @@ class MockPaymentRepository(
         month: Int,
         monthlyFee: Double
     ): Result<ApplyGradeFeeResult> = mutationMutex.withLock {
-        val tId = currentTeacherId()
-        val feeResult = saveGradeMonthlyFee(gradeId, monthlyFee)
-        if (feeResult.isFailure) return@withLock Result.failure(feeResult.exceptionOrNull()!!)
+        if (gradeId.isBlank()) {
+            return@withLock Result.failure(IllegalArgumentException("يرجى اختيار الصف الدراسي."))
+        }
+        if (!monthlyFee.isFinite() || monthlyFee < 0.0 || monthlyFee > 9_999_999_999.99) {
+            return@withLock Result.failure(IllegalArgumentException("قيمة الاشتراك غير صالحة."))
+        }
 
+        val tId = currentTeacherId()
         val students = studentRepository?.getStudents()?.first().orEmpty()
             .filter { it.gradeId == gradeId && it.deletedAt == null && (it.teacherId.isNullOrBlank() || it.teacherId == tId || tId == "mock-teacher-id") }
 
@@ -131,8 +139,12 @@ class MockPaymentRepository(
             }
         }
 
+        val feeResult = saveGradeMonthlyFeeLocked(gradeId, monthlyFee)
+        if (feeResult.isFailure) return@withLock Result.failure(feeResult.exceptionOrNull()!!)
+
         var created = 0
         var updated = 0
+        var retained = 0
         val now = System.currentTimeMillis()
         val updatedPayments = mutableListOf<LessonPayment>()
 
@@ -157,12 +169,15 @@ class MockPaymentRepository(
             } else {
                 val paid = existing.paidAmount ?: if (existing.isPaid) existing.amount else 0.0
                 val isPaid = paid >= monthlyFee - 0.0001 && monthlyFee > 0.0
+                val changed = kotlin.math.abs(existing.amount - monthlyFee) > 0.0001 || existing.isPaid != isPaid
                 updatedPayments += existing.copy(
                     amount = monthlyFee,
+                    paidAmount = paid,
                     isPaid = isPaid,
+                    paidAt = if (isPaid) existing.paidAt else null,
                     updatedAt = now
                 )
-                updated++
+                if (changed) updated++ else retained++
             }
         }
 
@@ -171,7 +186,7 @@ class MockPaymentRepository(
             untouched + updatedPayments
         }
 
-        Result.success(ApplyGradeFeeResult(year, month, created, updated, 0, true))
+        Result.success(ApplyGradeFeeResult(year, month, created, updated, retained, true))
     }
 
     override suspend fun ensureMonthlyDues(year: Int, month: Int): Result<EnsureDuesResult> =

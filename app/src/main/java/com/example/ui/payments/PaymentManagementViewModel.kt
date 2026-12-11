@@ -1,6 +1,5 @@
 package com.example.ui.payments
 
-import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.Grade
@@ -23,16 +22,10 @@ import com.example.data.security.FinancialPrivacyPinManager
 import com.example.data.security.PinChangeResult
 import com.example.data.security.PinSetupResult
 import com.example.data.security.PinVerifyResult
-import com.example.data.security.ReauthAvailability
-import com.example.data.security.ReauthResult
-import com.example.data.security.SupabaseTeacherReauthenticator
-import com.example.data.security.TeacherReauthenticator
 import com.example.ui.components.deriveTeacherStages
 import com.example.ui.components.filterGradesByStage
 import com.example.ui.components.filterGroupsByStageAndGrade
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,7 +35,6 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.YearMonth
-import kotlin.math.ceil
 
 enum class PaymentStatusFilter(val label: String) {
     ALL("الكل"),
@@ -93,7 +85,11 @@ data class PaymentManagementUiState(
     val selectedSubscriptionStage: String? = null,
     val selectedSubscriptionGradeId: String? = null,
     val subscriptionFeeInput: String = "",
-    val isApplyingGradeFee: Boolean = false
+    val isApplyingGradeFee: Boolean = false,
+    val isTotalsUnlocked: Boolean = false,
+    val isPinConfigured: Boolean = false,
+    val pinError: String? = null,
+    val pinLockoutRemainingSeconds: Long = 0L
 ) {
     val totalDue: Double get() = rows.sumOf { it.dueAmount }
     val totalCollected: Double get() = rows.sumOf { it.paidAmount }
@@ -104,36 +100,6 @@ data class PaymentManagementUiState(
     val collectionPercentage: Int get() = if (totalDue <= 0.0) 0 else ((totalCollected / totalDue) * 100.0).toInt().coerceIn(0, 100)
 }
 
-enum class FinancialPrivacyDialogMode {
-    NONE,
-    CREATE_PIN,
-    UNLOCK_PIN,
-    CHANGE_PIN,
-    FORGOT_PIN_REAUTH
-}
-
-sealed interface PendingFinancialAction {
-    data object RevealOnly : PendingFinancialAction
-    data class OpenRecordPayment(val studentId: String) : PendingFinancialAction
-    data class OpenEditDue(val studentId: String) : PendingFinancialAction
-    data class OpenCollectGroup(val groupId: String?) : PendingFinancialAction
-    data class ShareReceipt(val transactionId: String) : PendingFinancialAction
-}
-
-data class FinancialPrivacyUiState(
-    val isPinConfigured: Boolean = false,
-    val isAmountsUnlocked: Boolean = false,
-    val unlockRemainingSeconds: Int = 0,
-    val dialogMode: FinancialPrivacyDialogMode = FinancialPrivacyDialogMode.NONE,
-    val dialogError: String? = null,
-    val lockoutRemainingSeconds: Long = 0L,
-    val isVerifyingReauth: Boolean = false,
-    val reauthEmail: String? = null,
-    val reauthUnavailableReason: String? = null,
-    val pendingAction: PendingFinancialAction? = null,
-    val approvedAction: PendingFinancialAction? = null
-)
-
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaymentManagementViewModel(
     private val studentRepository: StudentRepository = RepositoryProvider.studentRepository,
@@ -143,37 +109,21 @@ class PaymentManagementViewModel(
     @Suppress("unused")
     private val settingsRepository: SettingsRepository = RepositoryProvider.settingsRepository,
     private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository,
-    pinManager: FinancialPrivacyPinManager? = null,
-    reauthenticator: TeacherReauthenticator? = null,
-    private val clock: () -> Long = System::currentTimeMillis,
-    private val autoLockDurationMs: Long = DEFAULT_AUTO_LOCK_DURATION_MS,
-    private val countdownTickMs: Long = 1_000L
+    private val pinManager: FinancialPrivacyPinManager? = RepositoryProvider.financialPrivacyPinManager
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(PaymentManagementUiState())
     val uiState: StateFlow<PaymentManagementUiState> = _uiState.asStateFlow()
-
-    private var _pinManager: FinancialPrivacyPinManager? = pinManager
-    private var _reauthenticator: TeacherReauthenticator = reauthenticator ?: SupabaseTeacherReauthenticator()
-
-    private val _privacyState = MutableStateFlow(
-        FinancialPrivacyUiState(
-            isPinConfigured = pinManager?.isPinConfigured() ?: false,
-            isAmountsUnlocked = false,
-            lockoutRemainingSeconds = pinManager?.getLockoutStatus()?.remainingSeconds ?: 0L
-        )
-    )
-    val privacyState: StateFlow<FinancialPrivacyUiState> = _privacyState.asStateFlow()
 
     private val _period = MutableStateFlow(YearMonth.now())
     private val _isPeriodCloudConfirmed = MutableStateFlow(true)
     private var activeTeacherId: String? = null
     private var teacherStage: String? = null
     private val ensuredPeriodsInSession = mutableSetOf<String>()
-    private var autoLockJob: Job? = null
-    private var lockoutTickerJob: Job? = null
+    private var isSubscriptionFeeDirty: Boolean = false
 
     init {
+        refreshPinState()
         viewModelScope.launch {
             val teacher = runCatching { teacherRepository.fetchCurrentTeacher() }.getOrNull()
             activeTeacherId = teacher?.id?.takeIf { it.isNotBlank() }
@@ -211,7 +161,9 @@ class PaymentManagementViewModel(
                 }
 
                 combine(baseDataFlow, paymentDataFlow) { base, payData ->
-                    val activeStudents = base.students.filter { it.deletedAt == null }
+                    val activeStudents = base.students
+                        .filter { it.deletedAt == null }
+                        .distinctBy { it.studentId }
                     val paymentMap = payData.payments.associateBy { it.studentId }
                     val gradeMap = base.grades.associateBy { it.id }
                     val groupMap = base.groups.associateBy { it.id }
@@ -230,6 +182,7 @@ class PaymentManagementViewModel(
                     val rows = activeStudents.map { student ->
                         val payment = paymentMap[student.studentId]
                         val gradeFee = gradeFeeMap[student.gradeId]
+                        val resolvedGroup = student.groupId?.let { groupMap[it] }
                         val due: Double
                         val isPendingCloudSync: Boolean
                         val isZeroFeeGrade: Boolean
@@ -254,8 +207,8 @@ class PaymentManagementViewModel(
                         PaymentCollectionRow(
                             student = student,
                             gradeName = gradeMap[student.gradeId]?.name ?: "صف غير محدد",
-                            groupName = student.groupId?.let { groupMap[it]?.name } ?: "بدون مجموعة",
-                            groupId = student.groupId,
+                            groupName = resolvedGroup?.name ?: "بدون مجموعة",
+                            groupId = resolvedGroup?.id,
                             dueAmount = due,
                             paidAmount = paid.coerceAtLeast(0.0),
                             remainingAmount = (due - paid).coerceAtLeast(0.0),
@@ -292,6 +245,17 @@ class PaymentManagementViewModel(
                         selectedGradeId = sanitizedGradeId
                     )
                     val sanitizedGroupId = state.selectedGroupId?.takeIf { grpId -> validGroups.any { it.id == grpId } }
+                    val sanitizedSubStage = state.selectedSubscriptionStage?.takeIf { it in snapshot.availableStages }
+                    val subStageGrades = filterGradesByStage(snapshot.grades, sanitizedSubStage).ifEmpty { snapshot.grades }
+                    val sanitizedSubGradeId = state.selectedSubscriptionGradeId?.takeIf { gId -> subStageGrades.any { it.id == gId } }
+                        ?: subStageGrades.firstOrNull()?.id
+                    val subGradeChanged = sanitizedSubGradeId != state.selectedSubscriptionGradeId
+                    val nextFeeInput = if (subGradeChanged || !isSubscriptionFeeDirty) {
+                        isSubscriptionFeeDirty = false
+                        formatFeeInput(sanitizedSubGradeId?.let { snapshot.gradeFees[it]?.monthlyFee })
+                    } else {
+                        state.subscriptionFeeInput
+                    }
                     state.copy(
                         period = _period.value,
                         students = snapshot.students,
@@ -303,6 +267,9 @@ class PaymentManagementViewModel(
                         selectedStage = sanitizedStage,
                         selectedGradeId = sanitizedGradeId,
                         selectedGroupId = sanitizedGroupId,
+                        selectedSubscriptionStage = sanitizedSubStage,
+                        selectedSubscriptionGradeId = sanitizedSubGradeId,
+                        subscriptionFeeInput = nextFeeInput,
                         rows = snapshot.rows,
                         transactions = snapshot.transactions,
                         isDuesSyncedFromCloud = snapshot.isDuesSyncedFromCloud,
@@ -353,343 +320,7 @@ class PaymentManagementViewModel(
         }
     }
 
-    fun attachPrivacyDependencies(context: Context) {
-        if (_pinManager == null) {
-            _pinManager = FinancialPrivacyPinManager(context.applicationContext, clock = clock)
-        }
-        syncPinConfiguredAndLockout()
-    }
 
-    private fun syncPinConfiguredAndLockout() {
-        val manager = _pinManager ?: return
-        val configured = manager.isPinConfigured()
-        val lockout = manager.getLockoutStatus()
-        _privacyState.update {
-            it.copy(
-                isPinConfigured = configured,
-                lockoutRemainingSeconds = lockout.remainingSeconds
-            )
-        }
-        if (lockout.isLockedOut) {
-            startLockoutTicker()
-        }
-    }
-
-    fun requestProtectedAction(action: PendingFinancialAction) {
-        if (_privacyState.value.isAmountsUnlocked) {
-            if (action != PendingFinancialAction.RevealOnly) {
-                _privacyState.update { it.copy(approvedAction = action) }
-            }
-            return
-        }
-        val manager = _pinManager
-        val configured = manager?.isPinConfigured() ?: false
-        val lockout = manager?.getLockoutStatus()
-        _privacyState.update {
-            it.copy(
-                isPinConfigured = configured,
-                dialogMode = if (configured) FinancialPrivacyDialogMode.UNLOCK_PIN else FinancialPrivacyDialogMode.CREATE_PIN,
-                dialogError = null,
-                lockoutRemainingSeconds = lockout?.remainingSeconds ?: 0L,
-                pendingAction = action
-            )
-        }
-        if (lockout?.isLockedOut == true) {
-            startLockoutTicker()
-        }
-    }
-
-    fun requestRevealToggle() {
-        if (_privacyState.value.isAmountsUnlocked) {
-            lockAmounts()
-        } else {
-            requestProtectedAction(PendingFinancialAction.RevealOnly)
-        }
-    }
-
-    fun openChangePinDialog() {
-        val manager = _pinManager
-        val configured = manager?.isPinConfigured() ?: false
-        val lockout = manager?.getLockoutStatus()
-        _privacyState.update {
-            it.copy(
-                isPinConfigured = configured,
-                dialogMode = if (configured) FinancialPrivacyDialogMode.CHANGE_PIN else FinancialPrivacyDialogMode.CREATE_PIN,
-                dialogError = null,
-                lockoutRemainingSeconds = lockout?.remainingSeconds ?: 0L,
-                pendingAction = null
-            )
-        }
-        if (lockout?.isLockedOut == true) {
-            startLockoutTicker()
-        }
-    }
-
-    fun openForgotPinDialog() {
-        val availability = _reauthenticator.checkAvailability()
-        _privacyState.update {
-            it.copy(
-                dialogMode = FinancialPrivacyDialogMode.FORGOT_PIN_REAUTH,
-                dialogError = null,
-                isVerifyingReauth = false,
-                reauthEmail = (availability as? ReauthAvailability.Available)?.email,
-                reauthUnavailableReason = (availability as? ReauthAvailability.Unavailable)?.reasonAr
-            )
-        }
-    }
-
-    fun dismissPrivacyDialog() {
-        _privacyState.update {
-            it.copy(
-                dialogMode = FinancialPrivacyDialogMode.NONE,
-                dialogError = null,
-                isVerifyingReauth = false,
-                pendingAction = null
-            )
-        }
-    }
-
-    fun consumeApprovedAction() {
-        _privacyState.update { it.copy(approvedAction = null) }
-    }
-
-    fun createPin(pin: String, confirmPin: String) {
-        val manager = _pinManager ?: run {
-            _privacyState.update { it.copy(dialogError = "وحدة الأمان غير جاهزة بعد. أعد المحاولة.") }
-            return
-        }
-        when (val result = manager.createPin(pin, confirmPin)) {
-            is PinSetupResult.Success -> {
-                val pending = _privacyState.value.pendingAction
-                _privacyState.update {
-                    it.copy(
-                        isPinConfigured = true,
-                        isAmountsUnlocked = true,
-                        unlockRemainingSeconds = 0,
-                        dialogMode = FinancialPrivacyDialogMode.NONE,
-                        dialogError = null,
-                        lockoutRemainingSeconds = 0L,
-                        pendingAction = null,
-                        approvedAction = pending?.takeUnless { act -> act == PendingFinancialAction.RevealOnly }
-                    )
-                }
-            }
-            is PinSetupResult.ValidationError -> {
-                _privacyState.update { it.copy(dialogError = result.messageAr) }
-            }
-            is PinSetupResult.SecurityStorageError -> {
-                _privacyState.update { it.copy(dialogError = result.messageAr, isAmountsUnlocked = false) }
-            }
-        }
-    }
-
-    fun verifyPinAndUnlock(pin: String) {
-        val manager = _pinManager ?: run {
-            _privacyState.update { it.copy(dialogError = "وحدة الأمان غير جاهزة بعد. تظل المبالغ مخفية.") }
-            return
-        }
-        when (val result = manager.verifyPin(pin)) {
-            is PinVerifyResult.Success -> {
-                lockoutTickerJob?.cancel()
-                val pending = _privacyState.value.pendingAction
-                _privacyState.update {
-                    it.copy(
-                        isPinConfigured = true,
-                        isAmountsUnlocked = true,
-                        unlockRemainingSeconds = 0,
-                        dialogMode = FinancialPrivacyDialogMode.NONE,
-                        dialogError = null,
-                        lockoutRemainingSeconds = 0L,
-                        pendingAction = null,
-                        approvedAction = pending?.takeUnless { act -> act == PendingFinancialAction.RevealOnly }
-                    )
-                }
-            }
-            is PinVerifyResult.NotConfigured -> {
-                _privacyState.update {
-                    it.copy(
-                        isPinConfigured = false,
-                        dialogMode = FinancialPrivacyDialogMode.CREATE_PIN,
-                        dialogError = "لم يتم إنشاء رمز خصوصية بعد."
-                    )
-                }
-            }
-            is PinVerifyResult.WrongPin -> {
-                _privacyState.update {
-                    it.copy(
-                        isAmountsUnlocked = false,
-                        dialogError = "رمز الخصوصية غير صحيح. المحاولات المتبقية قبل الإيقاف المؤقت: ${result.remainingAttemptsBeforeLockout}"
-                    )
-                }
-            }
-            is PinVerifyResult.LockedOut -> {
-                _privacyState.update {
-                    it.copy(
-                        isAmountsUnlocked = false,
-                        lockoutRemainingSeconds = result.remainingSeconds,
-                        dialogError = "تم إيقاف المحاولات مؤقتًا لحماية الخصوصية. حاول بعد ${result.remainingSeconds} ثانية."
-                    )
-                }
-                startLockoutTicker()
-            }
-            is PinVerifyResult.SecurityStorageError -> {
-                _privacyState.update {
-                    it.copy(
-                        isAmountsUnlocked = false,
-                        dialogError = result.messageAr
-                    )
-                }
-            }
-        }
-    }
-
-    fun changePin(currentPin: String, newPin: String, confirmNewPin: String) {
-        val manager = _pinManager ?: run {
-            _privacyState.update { it.copy(dialogError = "وحدة الأمان غير جاهزة بعد.") }
-            return
-        }
-        when (val result = manager.changePin(currentPin, newPin, confirmNewPin)) {
-            is PinChangeResult.Success -> {
-                lockoutTickerJob?.cancel()
-                _privacyState.update {
-                    it.copy(
-                        isPinConfigured = true,
-                        dialogMode = FinancialPrivacyDialogMode.NONE,
-                        dialogError = null,
-                        lockoutRemainingSeconds = 0L
-                    )
-                }
-                _uiState.update { it.copy(message = "تم تحديث رمز الخصوصية بنجاح.") }
-            }
-            is PinChangeResult.NotConfigured -> {
-                _privacyState.update {
-                    it.copy(
-                        isPinConfigured = false,
-                        dialogMode = FinancialPrivacyDialogMode.CREATE_PIN,
-                        dialogError = null
-                    )
-                }
-            }
-            is PinChangeResult.CurrentPinWrong -> {
-                _privacyState.update {
-                    it.copy(
-                        isAmountsUnlocked = false,
-                        dialogError = "الرمز الحالي غير صحيح. المحاولات المتبقية قبل الإيقاف المؤقت: ${result.remainingAttemptsBeforeLockout}"
-                    )
-                }
-            }
-            is PinChangeResult.LockedOut -> {
-                autoLockJob?.cancel()
-                _privacyState.update {
-                    it.copy(
-                        isAmountsUnlocked = false,
-                        unlockRemainingSeconds = 0,
-                        lockoutRemainingSeconds = result.remainingSeconds,
-                        dialogError = "تم إيقاف المحاولات مؤقتًا لحماية الخصوصية. حاول بعد ${result.remainingSeconds} ثانية."
-                    )
-                }
-                startLockoutTicker()
-            }
-            is PinChangeResult.NewPinInvalid -> {
-                _privacyState.update { it.copy(dialogError = result.messageAr) }
-            }
-            is PinChangeResult.SecurityStorageError -> {
-                _privacyState.update { it.copy(isAmountsUnlocked = false, dialogError = result.messageAr) }
-            }
-        }
-    }
-
-    fun reauthenticateAndResetPin(password: String) {
-        if (_privacyState.value.isVerifyingReauth) return
-        val manager = _pinManager ?: return
-        viewModelScope.launch {
-            _privacyState.update { it.copy(isVerifyingReauth = true, dialogError = null) }
-            when (val result = _reauthenticator.verifyTeacherPassword(password)) {
-                is ReauthResult.Verified -> {
-                    manager.resetPinAfterVerifiedReauth()
-                    lockAmounts()
-                    lockoutTickerJob?.cancel()
-                    _privacyState.update {
-                        it.copy(
-                            isPinConfigured = false,
-                            isAmountsUnlocked = false,
-                            unlockRemainingSeconds = 0,
-                            isVerifyingReauth = false,
-                            lockoutRemainingSeconds = 0L,
-                            dialogMode = FinancialPrivacyDialogMode.CREATE_PIN,
-                            dialogError = null
-                        )
-                    }
-                }
-                is ReauthResult.Failed -> {
-                    _privacyState.update {
-                        it.copy(
-                            isVerifyingReauth = false,
-                            isAmountsUnlocked = false,
-                            dialogError = result.messageAr
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun lockAmounts() {
-        autoLockJob?.cancel()
-        autoLockJob = null
-        _privacyState.update {
-            it.copy(
-                isAmountsUnlocked = false,
-                unlockRemainingSeconds = 0,
-                pendingAction = null,
-                approvedAction = null
-            )
-        }
-        _uiState.update { state ->
-            val currentMsg = state.message
-            val sanitized = if (currentMsg != null && currentMsg.any { ch -> ch in '0'..'9' }) null else currentMsg
-            val currentFeeMsg = state.gradeFeesMessage
-            val sanitizedFeeMsg = if (currentFeeMsg != null && currentFeeMsg.any { ch -> ch in '0'..'9' }) null else currentFeeMsg
-            state.copy(message = sanitized, gradeFeesMessage = sanitizedFeeMsg)
-        }
-    }
-
-    fun onScreenExitedOrBackgrounded() {
-        lockAmounts()
-        _privacyState.update {
-            it.copy(
-                dialogMode = FinancialPrivacyDialogMode.NONE,
-                dialogError = null,
-                isVerifyingReauth = false,
-                pendingAction = null,
-                approvedAction = null
-            )
-        }
-    }
-
-
-
-    private fun startLockoutTicker() {
-        val manager = _pinManager ?: return
-        lockoutTickerJob?.cancel()
-        lockoutTickerJob = viewModelScope.launch {
-            while (true) {
-                val status = manager.getLockoutStatus()
-                if (!status.isLockedOut) {
-                    _privacyState.update { it.copy(lockoutRemainingSeconds = 0L) }
-                    break
-                }
-                _privacyState.update { it.copy(lockoutRemainingSeconds = status.remainingSeconds) }
-                delay(countdownTickMs.coerceAtLeast(20L))
-            }
-        }
-    }
-
-    override fun onCleared() {
-        autoLockJob?.cancel()
-        lockoutTickerJob?.cancel()
-        super.onCleared()
-    }
 
     fun previousMonth() = moveMonth(-1)
     fun nextMonth() = moveMonth(1)
@@ -778,6 +409,210 @@ class PaymentManagementViewModel(
 
     fun clearMessage() {
         _uiState.update { it.copy(message = null, error = null, gradeFeesMessage = null, gradeFeesError = null) }
+    }
+
+    fun refreshPinState() {
+        val configured = pinManager?.isPinConfigured() ?: false
+        val lockout = pinManager?.getLockoutStatus()
+        _uiState.update {
+            it.copy(
+                isPinConfigured = configured,
+                pinLockoutRemainingSeconds = if (lockout?.isLockedOut == true) lockout.remainingSeconds else 0L
+            )
+        }
+    }
+
+    fun lockTotals() {
+        _uiState.update { it.copy(isTotalsUnlocked = false, pinError = null) }
+    }
+
+    fun clearPinError() {
+        _uiState.update { it.copy(pinError = null) }
+    }
+
+    fun setupTotalsPin(pin: String, confirmPin: String): Boolean {
+        val manager = pinManager ?: run {
+            _uiState.update {
+                it.copy(isTotalsUnlocked = false, pinError = "تعذر تهيئة وحدة الحماية المحلية.")
+            }
+            return false
+        }
+        return when (val result = manager.createPin(pin, confirmPin)) {
+            is PinSetupResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        isPinConfigured = true,
+                        isTotalsUnlocked = true,
+                        pinError = null,
+                        pinLockoutRemainingSeconds = 0L
+                    )
+                }
+                true
+            }
+            is PinSetupResult.ValidationError -> {
+                _uiState.update { it.copy(isTotalsUnlocked = false, pinError = result.messageAr) }
+                false
+            }
+            is PinSetupResult.SecurityStorageError -> {
+                _uiState.update { it.copy(isTotalsUnlocked = false, pinError = result.messageAr) }
+                false
+            }
+        }
+    }
+
+    fun unlockTotalsWithPin(pin: String): Boolean {
+        val manager = pinManager ?: run {
+            _uiState.update {
+                it.copy(
+                    isTotalsUnlocked = false,
+                    pinError = "تعذر التحقق من وحدة الأمان المحلية. تظل الإجماليات مخفية لحمايتك."
+                )
+            }
+            return false
+        }
+        return when (val result = manager.verifyPin(pin)) {
+            is PinVerifyResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        isPinConfigured = true,
+                        isTotalsUnlocked = true,
+                        pinError = null,
+                        pinLockoutRemainingSeconds = 0L
+                    )
+                }
+                true
+            }
+            is PinVerifyResult.NotConfigured -> {
+                _uiState.update {
+                    it.copy(
+                        isPinConfigured = false,
+                        isTotalsUnlocked = false,
+                        pinError = "يرجى تعيين رمز PIN مكون من 6 أرقام أولًا."
+                    )
+                }
+                false
+            }
+            is PinVerifyResult.WrongPin -> {
+                _uiState.update {
+                    it.copy(
+                        isTotalsUnlocked = false,
+                        pinLockoutRemainingSeconds = 0L,
+                        pinError = "رمز PIN غير صحيح. المحاولات المتبقية قبل الحظر المؤقت: ${result.remainingAttemptsBeforeLockout}"
+                    )
+                }
+                false
+            }
+            is PinVerifyResult.LockedOut -> {
+                _uiState.update {
+                    it.copy(
+                        isTotalsUnlocked = false,
+                        pinLockoutRemainingSeconds = result.remainingSeconds,
+                        pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
+                    )
+                }
+                false
+            }
+            is PinVerifyResult.SecurityStorageError -> {
+                _uiState.update { it.copy(isTotalsUnlocked = false, pinError = result.messageAr) }
+                false
+            }
+        }
+    }
+
+    fun verifyCurrentPinForChange(currentPin: String): Boolean {
+        val manager = pinManager ?: run {
+            _uiState.update { it.copy(pinError = "تعذر الوصول لوحدة الحماية المحلية.") }
+            return false
+        }
+        return when (val result = manager.verifyPin(currentPin)) {
+            is PinVerifyResult.Success -> {
+                _uiState.update {
+                    it.copy(pinError = null, pinLockoutRemainingSeconds = 0L)
+                }
+                true
+            }
+            is PinVerifyResult.NotConfigured -> {
+                _uiState.update {
+                    it.copy(isPinConfigured = false, pinError = "لم يتم تعيين رمز الخصوصية بعد.")
+                }
+                false
+            }
+            is PinVerifyResult.WrongPin -> {
+                _uiState.update {
+                    it.copy(
+                        pinLockoutRemainingSeconds = 0L,
+                        pinError = "الرمز الحالي غير صحيح. المحاولات المتبقية: ${result.remainingAttemptsBeforeLockout}"
+                    )
+                }
+                false
+            }
+            is PinVerifyResult.LockedOut -> {
+                _uiState.update {
+                    it.copy(
+                        isTotalsUnlocked = false,
+                        pinLockoutRemainingSeconds = result.remainingSeconds,
+                        pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
+                    )
+                }
+                false
+            }
+            is PinVerifyResult.SecurityStorageError -> {
+                _uiState.update { it.copy(pinError = result.messageAr) }
+                false
+            }
+        }
+    }
+
+    fun changeTotalsPin(currentPin: String, newPin: String, confirmNewPin: String): Boolean {
+        val manager = pinManager ?: run {
+            _uiState.update { it.copy(pinError = "تعذر الوصول لوحدة الحماية المحلية.") }
+            return false
+        }
+        return when (val result = manager.changePin(currentPin, newPin, confirmNewPin)) {
+            is PinChangeResult.Success -> {
+                _uiState.update {
+                    it.copy(
+                        isPinConfigured = true,
+                        pinError = null,
+                        pinLockoutRemainingSeconds = 0L,
+                        message = "تم تغيير رمز PIN للإجماليات بنجاح."
+                    )
+                }
+                true
+            }
+            is PinChangeResult.NotConfigured -> {
+                _uiState.update {
+                    it.copy(isPinConfigured = false, pinError = "لم يتم تعيين رمز PIN بعد.")
+                }
+                false
+            }
+            is PinChangeResult.CurrentPinWrong -> {
+                _uiState.update {
+                    it.copy(
+                        pinError = "الرمز الحالي غير صحيح. المحاولات المتبقية: ${result.remainingAttemptsBeforeLockout}"
+                    )
+                }
+                false
+            }
+            is PinChangeResult.LockedOut -> {
+                _uiState.update {
+                    it.copy(
+                        isTotalsUnlocked = false,
+                        pinLockoutRemainingSeconds = result.remainingSeconds,
+                        pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
+                    )
+                }
+                false
+            }
+            is PinChangeResult.NewPinInvalid -> {
+                _uiState.update { it.copy(pinError = result.messageAr) }
+                false
+            }
+            is PinChangeResult.SecurityStorageError -> {
+                _uiState.update { it.copy(pinError = result.messageAr) }
+                false
+            }
+        }
     }
 
     fun saveGradeMonthlyFee(gradeId: String, monthlyFee: Double) {
@@ -897,9 +732,26 @@ class PaymentManagementViewModel(
 
     fun recordPayment(row: PaymentCollectionRow, amount: Double?, method: String, note: String?) {
         if (_uiState.value.isProcessing) return
-        val finalAmount = if (amount == null || amount <= 0.0) row.remainingAmount else amount
+        if (row.remainingAmount <= 0.0001) {
+            _uiState.update { it.copy(message = null, error = "الطالب ${row.student.fullName} مسدد بالكامل بالفعل.") }
+            return
+        }
+        val finalAmount = amount ?: row.remainingAmount
+        if (!finalAmount.isFinite() || finalAmount <= 0.0) {
+            _uiState.update { it.copy(message = null, error = "يجب إدخال مبلغ أكبر من صفر.") }
+            return
+        }
+        if (finalAmount > row.remainingAmount + 0.0001) {
+            _uiState.update {
+                it.copy(
+                    message = null,
+                    error = "المبلغ المدخل (${money(finalAmount)} ج.م) أكبر من المتبقي (${money(row.remainingAmount)} ج.م)."
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(isProcessing = true, message = null, error = null) }
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true, message = null, error = null) }
             val period = _period.value
             val result = paymentRepository.recordPayment(
                 studentId = row.student.studentId,
@@ -914,7 +766,7 @@ class PaymentManagementViewModel(
                 it.copy(
                     isProcessing = false,
                     message = result.fold(
-                        { "تم تسجيل دفعة ${money(finalAmount)} للطالب ${row.student.fullName}." },
+                        { "تم تسجيل دفعة ${money(finalAmount)} ج.م للطالب ${row.student.fullName}." },
                         { null }
                     ),
                     error = result.exceptionOrNull()?.localizedMessage
@@ -924,10 +776,12 @@ class PaymentManagementViewModel(
     }
 
     fun selectSubscriptionStage(stage: String?) {
+        isSubscriptionFeeDirty = false
         _uiState.update { state ->
-            val stageGrades = filterGradesByStage(state.grades, stage)
-            val nextGradeId = state.selectedSubscriptionGradeId?.takeIf { gId -> stageGrades.any { it.id == gId } } ?: stageGrades.firstOrNull()?.id
-            val initialFee = nextGradeId?.let { gId -> state.gradeFees[gId]?.monthlyFee?.let { if (it > 0.0) formatMoneyPlain(it) else "" } } ?: ""
+            val stageGrades = filterGradesByStage(state.grades, stage).ifEmpty { state.grades }
+            val nextGradeId = state.selectedSubscriptionGradeId?.takeIf { gId -> stageGrades.any { it.id == gId } }
+                ?: stageGrades.firstOrNull()?.id
+            val initialFee = formatFeeInput(nextGradeId?.let { gId -> state.gradeFees[gId]?.monthlyFee })
             state.copy(
                 selectedSubscriptionStage = stage,
                 selectedSubscriptionGradeId = nextGradeId,
@@ -939,8 +793,9 @@ class PaymentManagementViewModel(
     }
 
     fun selectSubscriptionGrade(gradeId: String?) {
+        isSubscriptionFeeDirty = false
         _uiState.update { state ->
-            val initialFee = gradeId?.let { gId -> state.gradeFees[gId]?.monthlyFee?.let { if (it > 0.0) formatMoneyPlain(it) else "" } } ?: ""
+            val initialFee = formatFeeInput(gradeId?.let { gId -> state.gradeFees[gId]?.monthlyFee })
             state.copy(
                 selectedSubscriptionGradeId = gradeId,
                 subscriptionFeeInput = initialFee,
@@ -951,21 +806,22 @@ class PaymentManagementViewModel(
     }
 
     fun updateSubscriptionFeeInput(input: String) {
+        isSubscriptionFeeDirty = true
         _uiState.update { it.copy(subscriptionFeeInput = input, gradeFeesMessage = null, gradeFeesError = null) }
     }
 
-    fun applyGradeFeeForCurrentPeriod() {
+    fun refreshGradeMonthlyFees() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(gradeFeesError = null) }
+            gradeRepository.refreshGrades()
+            paymentRepository.fetchGradeMonthlyFeesResult()
+        }
+    }
+
+    fun applyGradeFeeForGradeAndPeriod(gradeId: String, fee: Double) {
         val state = _uiState.value
-        val gradeId = state.selectedSubscriptionGradeId ?: run {
-            _uiState.update { it.copy(gradeFeesError = "يرجى اختيار الصف الدراسي.") }
-            return
-        }
-        val normalized = state.subscriptionFeeInput.trim().replace(',', '.')
-        val fee = normalized.toDoubleOrNull() ?: run {
-            _uiState.update { it.copy(gradeFeesError = "أدخل قيمة اشتراك صحيحة.") }
-            return
-        }
-        if (fee < 0.0) {
+        if (state.isApplyingGradeFee || state.savingGradeFeeId != null) return
+        if (!fee.isFinite() || fee < 0.0) {
             _uiState.update { it.copy(gradeFeesError = "قيمة الاشتراك لا يمكن أن تكون سالبة.") }
             return
         }
@@ -981,46 +837,58 @@ class PaymentManagementViewModel(
             return
         }
 
+        _uiState.update {
+            it.copy(
+                savingGradeFeeId = gradeId,
+                isApplyingGradeFee = true,
+                gradeFeesMessage = null,
+                gradeFeesError = null
+            )
+        }
         viewModelScope.launch {
-            _uiState.update { it.copy(isApplyingGradeFee = true, gradeFeesMessage = null, gradeFeesError = null) }
             val result = paymentRepository.applyGradeMonthlyFeeToPeriod(gradeId, period.year, period.monthValue, fee)
             result.onSuccess { res ->
-                val gradeName = state.grades.firstOrNull { it.id == gradeId }?.name ?: "الصف"
+                _isPeriodCloudConfirmed.value = res.isSyncedFromCloud
+                isSubscriptionFeeDirty = false
+                val gradeName = _uiState.value.grades.firstOrNull { it.id == gradeId }?.name ?: "الصف"
+                val msg = if (res.isSyncedFromCloud) {
+                    "تم حفظ وتطبيق اشتراك $gradeName لشهر ${period.monthValue}/${period.year}. (جديد: ${res.createdCount}، محدث: ${res.updatedCount})"
+                } else {
+                    "تم حفظ وتطبيق اشتراك $gradeName محليًا لشهر ${period.monthValue}/${period.year} (بانتظار المزامنة مع السيرفر)."
+                }
                 _uiState.update {
                     it.copy(
+                        savingGradeFeeId = null,
                         isApplyingGradeFee = false,
-                        gradeFeesMessage = "تم حفظ وتطبيق اشتراك $gradeName لشهر ${period.monthValue}/${period.year} بنجاح. (مستحقات جديدة: ${res.createdCount}، مُحدثة: ${res.updatedCount})",
+                        gradeFeesMessage = msg,
                         gradeFeesError = null
                     )
                 }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
+                        savingGradeFeeId = null,
                         isApplyingGradeFee = false,
-                        gradeFeesError = err.localizedMessage ?: "تعذر تطبيق اشتراك الصف."
+                        gradeFeesError = err.localizedMessage ?: "تعذر حفظ وتطبيق اشتراك الصف."
                     )
                 }
             }
         }
     }
 
-    // Legacy stubs for tests
-    fun requestProtectedAction(action: PendingFinancialAction) {
-        if (action is PendingFinancialAction.OpenRecordPayment || action is PendingFinancialAction.OpenEditDue || action is PendingFinancialAction.OpenCollectGroup || action is PendingFinancialAction.ShareReceipt) {
-            _privacyState.update { it.copy(approvedAction = action) }
+    fun applyGradeFeeForCurrentPeriod() {
+        val state = _uiState.value
+        val gradeId = state.selectedSubscriptionGradeId ?: run {
+            _uiState.update { it.copy(gradeFeesError = "يرجى اختيار الصف الدراسي.") }
+            return
         }
+        val normalized = state.subscriptionFeeInput.trim().replace(',', '.')
+        val fee = normalized.toDoubleOrNull() ?: run {
+            _uiState.update { it.copy(gradeFeesError = "أدخل قيمة اشتراك صحيحة.") }
+            return
+        }
+        applyGradeFeeForGradeAndPeriod(gradeId, fee)
     }
-    fun requestRevealToggle() {}
-    fun openChangePinDialog() {}
-    fun openForgotPinDialog() {}
-    fun dismissPrivacyDialog() {}
-    fun consumeApprovedAction() { _privacyState.update { it.copy(approvedAction = null) } }
-    fun createPin(p: String, c: String) {}
-    fun verifyPinAndUnlock(p: String) { _privacyState.update { it.copy(isAmountsUnlocked = true) } }
-    fun changePin(c: String, n: String, cn: String) {}
-    fun reauthenticateAndResetPin(p: String) {}
-    fun lockAmounts() {}
-    fun onScreenExitedOrBackgrounded() {}
 
     fun collectGroup(groupId: String?) {
         if (_uiState.value.processingGroupId != null) return
@@ -1054,24 +922,17 @@ class PaymentManagementViewModel(
                 }
             }
             val skippedPaid = snapshot.rows.count { it.groupId == groupId && it.remainingAmount <= 0.0001 }
-            val unlockedNow = _privacyState.value.isAmountsUnlocked
             _uiState.update {
                 it.copy(
                     processingGroupId = null,
-                    message = if (unlockedNow) {
-                        "تم تحصيل ${money(totalCollected)} من $successCount طالب. تم استثناء $skippedPaid مسدد بالكامل."
-                    } else {
-                        "تم تحصيل $successCount طالب واستثناء $skippedPaid مسدد بالكامل."
-                    },
+                    message = "تم تحصيل ${money(totalCollected)} ج.م من $successCount طالب. تم استثناء $skippedPaid مسدد بالكامل.",
                     error = if (failedCount > 0) "تعذر تسجيل دفعات $failedCount طالب؛ راجع حالتهم وحاول مرة أخرى." else null
                 )
             }
         }
     }
 
-    private fun money(value: Double): String = "%.2f".format(java.util.Locale.US, value)
+    private fun formatFeeInput(fee: Double?): String = fee?.let { formatMoneyPlain(it) } ?: ""
 
-    companion object {
-        const val DEFAULT_AUTO_LOCK_DURATION_MS = 60_000L
-    }
+    private fun money(value: Double): String = "%.2f".format(java.util.Locale.US, value)
 }

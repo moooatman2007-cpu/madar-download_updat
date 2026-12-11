@@ -3,6 +3,8 @@ package com.example
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.example.core.model.ApplyGradeFeeResult
+import com.example.core.model.ApplyGradeMonthlyFeeToPeriodRpcRequest
 import com.example.core.model.Attendance
 import com.example.core.model.AttendanceStatus
 import com.example.core.model.Exam
@@ -582,6 +584,133 @@ class OutboxSyncWorkerTest {
         assertEquals("SYNCED", db.outboxDao().getOperationById("op_teacher_a")?.status)
         assertEquals("PENDING", db.outboxDao().getOperationById("op_teacher_b")?.status)
         assertEquals(1, log.size)
+    }
+
+    @Test
+    fun gradeFeeApplyDefersWithoutBurningRetriesWhenParentFailsThenSyncsOnceDepsClearAndMarksPermanentErrorsFailed() = runBlocking {
+        val log = mutableListOf<String>()
+        var failGradeTemporarily = true
+        var permanentRejectApply = false
+        val baseRemotes = buildFakeRemotes(
+            log = log,
+            onInsertGrade = { id ->
+                if (id == "grade_dep" && failGradeTemporarily) {
+                    throw IOException("temporary timeout")
+                }
+            }
+        )
+        val remotes = baseRemotes.copy(
+            paymentRemote = object : PaymentRemoteDataSource {
+                override suspend fun fetchMonthlyPayments(teacherId: String, year: Int, month: Int): List<LessonPayment> {
+                    log.add("FETCH_MONTHLY:$year:$month")
+                    return listOf(
+                        LessonPayment(
+                            paymentId = "p_synced",
+                            studentId = "st_dep",
+                            teacherId = teacherId,
+                            year = year,
+                            month = month,
+                            amount = 200.0,
+                            paidAmount = 0.0,
+                            isPaid = false
+                        )
+                    )
+                }
+
+                override suspend fun fetchPaymentsForStudent(teacherId: String, studentId: String) = emptyList<LessonPayment>()
+                override suspend fun fetchPaymentForStudent(teacherId: String, studentId: String, year: Int, month: Int) = null
+                override suspend fun upsertPayment(request: UpsertLessonPaymentRequest) = baseRemotes.paymentRemote.upsertPayment(request)
+
+                override suspend fun applyGradeMonthlyFeeToPeriod(
+                    teacherId: String,
+                    gradeId: String,
+                    year: Int,
+                    month: Int,
+                    monthlyFee: Double
+                ): ApplyGradeFeeResult {
+                    if (permanentRejectApply) {
+                        throw IllegalArgumentException("paid_amount أكبر من الاشتراك الجديد")
+                    }
+                    log.add("APPLY_GRADE_FEE:$gradeId:$year:$month:$monthlyFee")
+                    return ApplyGradeFeeResult(year, month, 1, 0, 0, true)
+                }
+            }
+        )
+
+        db.outboxDao().insertOperations(
+            listOf(
+                OutboxEntity(
+                    id = "op_grade_dep",
+                    operationType = "INSERT",
+                    entityType = "GRADE",
+                    entityId = "grade_dep",
+                    payload = json.encodeToString(Grade(id = "grade_dep", name = "الأول الإعدادي", displayOrder = 1, teacherId = "teacher_A")),
+                    createdAt = 100L,
+                    status = "PENDING",
+                    teacherId = "teacher_A"
+                ),
+                OutboxEntity(
+                    id = "op_apply_dep",
+                    operationType = "APPLY_TO_PERIOD",
+                    entityType = "GRADE_FEE_APPLY",
+                    entityId = "grade_dep_2026_11",
+                    payload = json.encodeToString(ApplyGradeMonthlyFeeToPeriodRpcRequest("teacher_A", "grade_dep", 2026, 11, 200.0)),
+                    createdAt = 200L,
+                    status = "PENDING",
+                    teacherId = "teacher_A"
+                )
+            )
+        )
+
+        // Pass 1: parent GRADE fails transiently -> GRADE_FEE_APPLY MUST be deferred without burning retryCount!
+        val pass1 = OutboxSyncWorker.syncPendingOperations(
+            teacherId = "teacher_A",
+            db = db,
+            remotes = remotes,
+            sessionChecker = { true }
+        )
+        assertEquals(0, pass1.syncedCount)
+        assertEquals(1, pass1.retryableFailureCount)
+        assertTrue(log.none { it.startsWith("APPLY_GRADE_FEE") })
+        val deferredApply = db.outboxDao().getOperationById("op_apply_dep")!!
+        assertEquals("PENDING", deferredApply.status)
+        assertEquals(0, deferredApply.retryCount)
+
+        // Pass 2: parent GRADE succeeds -> GRADE_FEE_APPLY invokes RPC once and refreshes Room
+        failGradeTemporarily = false
+        val pass2 = OutboxSyncWorker.syncPendingOperations(
+            teacherId = "teacher_A",
+            db = db,
+            remotes = remotes,
+            sessionChecker = { true }
+        )
+        assertEquals(2, pass2.syncedCount)
+        assertEquals(listOf("GRADE:INSERT", "APPLY_GRADE_FEE:grade_dep:2026:11:200.0", "FETCH_MONTHLY:2026:11"), log)
+        assertEquals("SYNCED", db.outboxDao().getOperationById("op_apply_dep")?.status)
+        assertEquals(200.0, db.paymentDao().getPaymentSync("teacher_A", "st_dep", 2026, 11)?.amount ?: 0.0, 0.001)
+
+        // Pass 3: permanent validation rejection marks GRADE_FEE_APPLY as FAILED cleanly
+        permanentRejectApply = true
+        db.outboxDao().insertOperation(
+            OutboxEntity(
+                id = "op_apply_fail",
+                operationType = "APPLY_TO_PERIOD",
+                entityType = "GRADE_FEE_APPLY",
+                entityId = "grade_dep_2026_12",
+                payload = json.encodeToString(ApplyGradeMonthlyFeeToPeriodRpcRequest("teacher_A", "grade_dep", 2026, 12, 50.0)),
+                createdAt = 300L,
+                status = "PENDING",
+                teacherId = "teacher_A"
+            )
+        )
+        val pass3 = OutboxSyncWorker.syncPendingOperations(
+            teacherId = "teacher_A",
+            db = db,
+            remotes = remotes,
+            sessionChecker = { true }
+        )
+        assertEquals(1, pass3.permanentFailureCount)
+        assertEquals("FAILED", db.outboxDao().getOperationById("op_apply_fail")?.status)
     }
 
     private fun outbox(id: String, op: String, entity: String, entityId: String, createdAt: Long) =

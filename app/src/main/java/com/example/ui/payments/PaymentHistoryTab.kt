@@ -8,7 +8,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -24,7 +23,6 @@ import com.example.core.model.PaymentTransaction
 @Composable
 internal fun PaymentHistoryTab(
     state: PaymentManagementUiState,
-    isAmountsUnlocked: Boolean,
     onRequestShareReceipt: (PaymentTransaction) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -70,7 +68,6 @@ internal fun PaymentHistoryTab(
                 TransactionHistoryCard(
                     transaction = transaction,
                     studentName = studentRow?.student?.fullName ?: "طالب",
-                    isUnlocked = isAmountsUnlocked,
                     onShareReceipt = { onRequestShareReceipt(transaction) }
                 )
             }
@@ -82,7 +79,6 @@ internal fun PaymentHistoryTab(
 private fun TransactionHistoryCard(
     transaction: PaymentTransaction,
     studentName: String,
-    isUnlocked: Boolean,
     onShareReceipt: () -> Unit
 ) {
     val timestampText = transaction.paidAt.take(16).replace('T', ' ')
@@ -140,7 +136,7 @@ private fun TransactionHistoryCard(
                     color = MaterialTheme.colorScheme.secondaryContainer
                 ) {
                     Text(
-                        text = formatDisplayMoney(transaction.amount, isUnlocked, prefix = "+"),
+                        text = formatDisplayMoney(transaction.amount, prefix = "+"),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -166,7 +162,7 @@ private fun TransactionHistoryCard(
                     .testTag("share_receipt_btn_" + transaction.transactionId)
             ) {
                 Icon(
-                    imageVector = if (isUnlocked) Icons.AutoMirrored.Filled.ReceiptLong else Icons.Default.Lock,
+                    imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                     contentDescription = null,
                     modifier = Modifier.size(17.dp)
                 )

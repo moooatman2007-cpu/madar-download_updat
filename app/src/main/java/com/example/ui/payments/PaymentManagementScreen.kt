@@ -10,13 +10,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.filled.LockReset
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,7 +24,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -59,13 +54,79 @@ fun PaymentManagementScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
 
     var selectedTab by remember { mutableStateOf(PaymentsInnerTab.OVERVIEW) }
     var rowForPayment by remember { mutableStateOf<PaymentCollectionRow?>(null) }
     var groupForConfirm by remember { mutableStateOf<GroupCollectionSummary?>(null) }
+    var showGradeFeesPage by remember { mutableStateOf(false) }
+    var activePinFlow by remember { mutableStateOf<PinScreenMode?>(null) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.lockTotals()
+                activePinFlow = null
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.lockTotals()
+            activePinFlow = null
+        }
+    }
 
     val periodTitle = state.period.month.getDisplayName(TextStyle.FULL, Locale.forLanguageTag("ar")) + " " + state.period.year
+
+    val activePinMode = activePinFlow
+    if (activePinMode != null) {
+        FinancialPrivacyPinScreen(
+            mode = activePinMode,
+            pinError = state.pinError,
+            lockoutRemainingSeconds = state.pinLockoutRemainingSeconds,
+            onRefreshLockout = viewModel::refreshPinState,
+            onClearError = viewModel::clearPinError,
+            onDismiss = {
+                viewModel.clearPinError()
+                activePinFlow = null
+            },
+            onCreatePin = { pin, confirmPin -> viewModel.setupTotalsPin(pin, confirmPin) },
+            onUnlock = { pin -> viewModel.unlockTotalsWithPin(pin) },
+            onVerifyCurrentPin = { currentPin -> viewModel.verifyCurrentPinForChange(currentPin) },
+            onChangePin = { currentPin, newPin, confirmPin ->
+                viewModel.changeTotalsPin(currentPin, newPin, confirmPin)
+            }
+        )
+        return
+    }
+
+    if (showGradeFeesPage) {
+        val activeStudentCountsByGrade = remember(state.students) {
+            state.students.filter { it.deletedAt == null }.groupingBy { it.gradeId }.eachCount()
+        }
+        GradeMonthlyFeesScreen(
+            periodTitle = periodTitle,
+            availableStages = state.availableStages,
+            grades = state.grades,
+            gradeFees = state.gradeFees,
+            activeStudentCountsByGrade = activeStudentCountsByGrade,
+            savingGradeId = state.savingGradeFeeId,
+            isBusy = state.isApplyingGradeFee,
+            statusMessage = state.gradeFeesMessage,
+            errorMessage = state.gradeFeesError,
+            onRefreshFees = viewModel::refreshGradeMonthlyFees,
+            onPreviousMonth = viewModel::previousMonth,
+            onNextMonth = viewModel::nextMonth,
+            onSaveAndApplyGradeFee = viewModel::applyGradeFeeForGradeAndPeriod,
+            onRetryGradeSync = viewModel::retryGradeMonthlyFeeSync,
+            onBack = {
+                viewModel.clearMessage()
+                showGradeFeesPage = false
+            }
+        )
+        return
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -84,6 +145,15 @@ fun PaymentManagementScreen(
                 onRefresh = viewModel::refresh,
                 onPreviousMonth = viewModel::previousMonth,
                 onNextMonth = viewModel::nextMonth
+            )
+
+            GradeSubscriptionsEntryCard(
+                configuredCount = state.grades.count { state.gradeFees.containsKey(it.id) },
+                totalGradesCount = state.grades.size,
+                onClick = {
+                    viewModel.clearMessage()
+                    showGradeFeesPage = true
+                }
             )
 
             PaymentsTabBar(
@@ -134,7 +204,6 @@ fun PaymentManagementScreen(
                 when (selectedTab) {
                     PaymentsInnerTab.OVERVIEW -> PaymentOverviewTab(
                         state = state,
-                        isAmountsUnlocked = true,
                         periodTitle = periodTitle,
                         onRequestCollectGroup = { summary ->
                             val targetRows = state.rows.filter { it.groupId == summary.groupId }
@@ -142,30 +211,42 @@ fun PaymentManagementScreen(
                                 groupForConfirm = GroupCollectionSummary(
                                     key = summary.groupId ?: "__no_group__",
                                     groupId = summary.groupId,
-                                    groupName = targetRows.first().groupName,
-                                    gradeName = targetRows.first().gradeName,
+                                    groupName = summary.groupName,
+                                    gradeName = summary.gradeName,
                                     rows = targetRows
                                 )
                             }
+                        },
+                        onToggleTotalsPrivacy = {
+                            if (state.isTotalsUnlocked) {
+                                viewModel.lockTotals()
+                            } else {
+                                viewModel.refreshPinState()
+                                viewModel.clearPinError()
+                                activePinFlow = if (viewModel.uiState.value.isPinConfigured) {
+                                    PinScreenMode.UNLOCK
+                                } else {
+                                    PinScreenMode.CREATE
+                                }
+                            }
+                        },
+                        onOpenChangePin = {
+                            viewModel.refreshPinState()
+                            viewModel.clearPinError()
+                            activePinFlow = PinScreenMode.CHANGE
                         }
                     )
                     PaymentsInnerTab.STUDENTS -> PaymentStudentsTab(
                         state = state,
                         onSearchChange = viewModel::updateSearchQuery,
-                        onSelectStage = viewModel::selectStage,
                         onSelectGrade = viewModel::selectGrade,
                         onSelectGroup = viewModel::selectGroup,
                         onSelectStatusFilter = viewModel::selectStatusFilter,
                         onToggleOverdueOnly = viewModel::toggleOverdueOnly,
-                        onRequestRecordPayment = { row -> rowForPayment = row },
-                        onSelectSubscriptionStage = viewModel::selectSubscriptionStage,
-                        onSelectSubscriptionGrade = viewModel::selectSubscriptionGrade,
-                        onSubscriptionFeeChange = viewModel::updateSubscriptionFeeInput,
-                        onApplyGradeFee = viewModel::applyGradeFeeForCurrentPeriod
+                        onRequestRecordPayment = { row -> rowForPayment = row }
                     )
                     PaymentsInnerTab.HISTORY -> PaymentHistoryTab(
                         state = state,
-                        isAmountsUnlocked = true,
                         onRequestShareReceipt = { transaction ->
                             shareTransactionReceiptPdf(context, state, transaction)
                         }
@@ -176,7 +257,7 @@ fun PaymentManagementScreen(
     }
 
     rowForPayment?.let { row ->
-        RecordPaymentDialog(
+        RecordPaymentBottomSheet(
             row = row,
             busy = state.isProcessing,
             onDismiss = { rowForPayment = null },
@@ -212,8 +293,8 @@ private fun PaymentsScreenHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 16.dp, vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -298,6 +379,76 @@ private fun PaymentsScreenHeader(
                     Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "الشهر التالي")
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun GradeSubscriptionsEntryCard(
+    configuredCount: Int,
+    totalGradesCount: Int,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .heightIn(min = 52.dp)
+            .testTag("open_grade_subscriptions_btn")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.School,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "إعداد اشتراكات الصفوف",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (totalGradesCount > 0) {
+                        "تحديد أسعار الصفوف ($configuredCount من $totalGradesCount محدد)"
+                    } else {
+                        "تحديد الاشتراك الشهري لكل صف"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = "فتح إعداد اشتراكات الصفوف",
+                tint = MaterialTheme.colorScheme.primary
+            )
         }
     }
 }
@@ -411,159 +562,6 @@ private fun GroupCollectConfirmDialog(
     )
 }
 
-@Composable
-private fun RecordPaymentDialog(
-    row: PaymentCollectionRow,
-    busy: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (Double?, String, String?) -> Unit
-) {
-    var amountText by remember(row.student.studentId) { mutableStateOf("") }
-    var method by remember { mutableStateOf("cash") }
-    var note by remember { mutableStateOf("") }
-    var menu by remember { mutableStateOf(false) }
-    val amount = amountText.toDoubleOrNull()
-    val isValid = amountText.isBlank() || (amount != null && amount > 0.0 && amount <= row.remainingAmount + 0.0001)
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .widthIn(max = 420.dp),
-        title = { Text("تسجيل دفع - ${row.student.fullName}", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("الاشتراك الشهري: ${formatMoneyPlain(row.dueAmount)} ج.م")
-                Text("المدفوع سابقًا: ${formatMoneyPlain(row.paidAmount)} ج.م")
-                Text("المتبقي الحالي: ${formatMoneyPlain(row.remainingAmount)} ج.م", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error)
-
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("المبلغ المستلم الآن (اتركه فارغًا لتحصيل المتبقي)") },
-                    placeholder = { Text(formatMoneyPlain(row.remainingAmount)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("record_payment_amount_input")
-                )
-
-                OutlinedButton(
-                    onClick = { amountText = formatMoneyPlain(row.remainingAmount) },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("تحصيل المتبقي كاملًا (${formatMoneyPlain(row.remainingAmount)} ج.م)")
-                }
-
-                Box {
-                    OutlinedButton(onClick = { menu = true }, modifier = Modifier.fillMaxWidth()) {
-                        Text(paymentMethodLabel(method))
-                    }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        listOf(
-                            "cash" to "نقدي",
-                            "bank_transfer" to "تحويل بنكي",
-                            "mobile_wallet" to "محفظة إلكترونية",
-                            "other" to "أخرى"
-                        ).forEach { choice ->
-                            DropdownMenuItem(
-                                text = { Text(choice.second) },
-                                onClick = { method = choice.first; menu = false }
-                            )
-                        }
-                    }
-                }
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    label = { Text("ملاحظات (اختياري)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("record_payment_note_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onConfirm(amountText.toDoubleOrNull(), method, note.trim().ifBlank { null }) },
-                enabled = !busy && isValid,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("record_payment_confirm_btn")
-            ) {
-                Text("تأكيد الدفع")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("إلغاء")
-            }
-        }
-    )
-}
-
-@Composable
-private fun DueAmountDialog(
-    row: PaymentCollectionRow,
-    busy: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: (Double) -> Unit
-) {
-    var amountText by remember(row.student.studentId, row.dueAmount) {
-        mutableStateOf(formatMoneyPlain(row.dueAmount))
-    }
-    val amount = amountText.toDoubleOrNull()
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .widthIn(max = 420.dp),
-        title = { Text("تعديل المستحق الشهري", fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("لا يمكن جعل المستحق أقل من إجمالي المبلغ الذي تم تحصيله.")
-                OutlinedTextField(
-                    value = amountText,
-                    onValueChange = { amountText = it },
-                    label = { Text("قيمة الاشتراك") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_due_amount_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { amount?.let(onConfirm) },
-                enabled = !busy && amount != null && amount >= row.paidAmount,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("edit_due_confirm_btn")
-            ) {
-                Text("حفظ القيمة")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("إلغاء")
-            }
-        }
-    )
-}
 
 private fun shareTransactionReceiptPdf(
     context: Context,

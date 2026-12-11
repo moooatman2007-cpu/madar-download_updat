@@ -12,6 +12,7 @@ import com.example.core.model.LessonPayment
 import com.example.core.model.PaymentRecordResult
 import com.example.core.model.PaymentTransaction
 import com.example.core.model.RecordLessonPaymentRequest
+import com.example.core.model.ApplyGradeFeeResult
 import com.example.core.model.Student
 import com.example.core.model.Teacher
 import com.example.core.model.UpsertLessonPaymentRequest
@@ -33,7 +34,6 @@ import com.example.data.repository.PaymentRemoteDataSource
 import com.example.data.repository.RecitationRemoteDataSource
 import com.example.data.repository.StudentRemoteDataSource
 import com.example.data.repository.SupabasePaymentRepository
-import com.example.data.security.FinancialPrivacyPinManager
 import com.example.data.sync.OutboxRemoteDependencies
 import com.example.data.sync.OutboxSyncWorker
 import com.example.ui.components.deriveTeacherStages
@@ -91,17 +91,6 @@ class GradeSubscriptionsAndDuesTest {
         Dispatchers.resetMain()
     }
 
-    private fun createPinManager(): FinancialPrivacyPinManager {
-        val prefsName = "grade_subs_test_prefs"
-        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().clear().commit()
-        val key = SecretKeySpec(ByteArray(32) { (it + 9).toByte() }, "HmacSHA256")
-        return FinancialPrivacyPinManager(
-            context = context,
-            prefsName = prefsName,
-            keyProvider = FinancialPrivacyPinManager.HmacKeyProvider { key }
-        )
-    }
-
     private fun setupGradesRepo(grades: List<Grade> = listOf(
         Grade("g_prep1", "الأول الإعدادي", 1, teacherId = "t_1"),
         Grade("g_prep2", "الثاني الإعدادي", 2, teacherId = "t_1"),
@@ -142,8 +131,7 @@ class GradeSubscriptionsAndDuesTest {
             groupRepository = groupRepo,
             paymentRepository = paymentRepo,
             settingsRepository = settingsRepo,
-            teacherRepository = teacherRepo,
-            pinManager = createPinManager()
+            teacherRepository = teacherRepo
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -221,8 +209,7 @@ class GradeSubscriptionsAndDuesTest {
             groupRepository = MockGroupRepository(),
             paymentRepository = paymentRepo,
             settingsRepository = MockSettingsRepository(),
-            teacherRepository = MockTeacherRepository(Teacher(id = "t_1", fullName = "أ. محمد")),
-            pinManager = createPinManager()
+            teacherRepository = MockTeacherRepository(Teacher(id = "t_1", fullName = "أ. محمد"))
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -441,8 +428,7 @@ class GradeSubscriptionsAndDuesTest {
             groupRepository = groupRepo,
             paymentRepository = MockPaymentRepository(),
             settingsRepository = MockSettingsRepository(),
-            teacherRepository = MockTeacherRepository(Teacher(id = "t_1", fullName = "أ. علي")),
-            pinManager = createPinManager()
+            teacherRepository = MockTeacherRepository(Teacher(id = "t_1", fullName = "أ. علي"))
         )
         testDispatcher.scheduler.advanceUntilIdle()
 
@@ -467,5 +453,156 @@ class GradeSubscriptionsAndDuesTest {
         vm.selectStage(EducationalStages.PRIMARY)
         assertNull(vm.uiState.value.selectedGradeId)
         assertNull(vm.uiState.value.selectedGroupId)
+    }
+
+    @Test
+    fun `applyGradeMonthlyFeeToPeriod defers cloud RPC when dependent Outbox ops exist and updates local cache honestly`() = runBlocking {
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .setTransactionExecutor(Runnable::run)
+            .setQueryExecutor(Runnable::run)
+            .build()
+        DatabaseProvider.setDatabase(db, context)
+
+        try {
+            AccountSessionManager.setActiveTeacherId("teacher_1")
+            db.studentDao().upsertStudent(
+                Student(
+                    studentId = "st_1",
+                    studentCode = "ST-1",
+                    fullName = "سلمى حسن",
+                    gradeId = "g_prep1",
+                    parentPhone = "01012345678",
+                    teacherId = "teacher_1"
+                ).let {
+                    com.example.data.local.entity.StudentEntity(
+                        studentId = it.studentId,
+                        studentCode = it.studentCode,
+                        fullName = it.fullName,
+                        gradeId = it.gradeId,
+                        parentPhone = it.parentPhone,
+                        hasWhatsApp = it.hasWhatsApp,
+                        alternativePhone = it.alternativePhone,
+                        teacherId = it.teacherId ?: "teacher_1",
+                        groupId = it.groupId,
+                        deletedAt = it.deletedAt,
+                        createdAt = 100L,
+                        createdAtRaw = null,
+                        updatedAtRaw = null
+                    )
+                }
+            )
+            // Unsynced STUDENT op must block immediate cloud RPC
+            db.outboxDao().insertOperation(
+                com.example.data.local.entity.OutboxEntity(
+                    id = "STUDENT_INSERT_teacher_1_st_1",
+                    operationType = "INSERT",
+                    entityType = "STUDENT",
+                    entityId = "st_1",
+                    payload = "{}",
+                    createdAt = 100L,
+                    status = "PENDING",
+                    teacherId = "teacher_1"
+                )
+            )
+
+            var applyRpcCalls = 0
+            val fakePaymentRemote = object : PaymentRemoteDataSource {
+                override suspend fun fetchMonthlyPayments(teacherId: String, year: Int, month: Int) = emptyList<LessonPayment>()
+                override suspend fun fetchPaymentsForStudent(teacherId: String, studentId: String) = emptyList<LessonPayment>()
+                override suspend fun fetchPaymentForStudent(teacherId: String, studentId: String, year: Int, month: Int) = null
+                override suspend fun upsertPayment(request: UpsertLessonPaymentRequest) =
+                    LessonPayment(studentId = request.studentId, teacherId = request.teacherId, year = request.year, month = request.month, amount = request.amount)
+                override suspend fun setGradeMonthlyFee(teacherId: String, gradeId: String, monthlyFee: Double) =
+                    GradeMonthlyFee(teacherId = teacherId, gradeId = gradeId, monthlyFee = monthlyFee, syncStatus = GradeMonthlyFeeSyncStatus.SYNCED)
+                override suspend fun applyGradeMonthlyFeeToPeriod(teacherId: String, gradeId: String, year: Int, month: Int, monthlyFee: Double): ApplyGradeFeeResult {
+                    applyRpcCalls++
+                    return ApplyGradeFeeResult(year, month, 1, 0, 0, true)
+                }
+            }
+
+            val repo = SupabasePaymentRepository(
+                remoteDataSource = fakePaymentRemote,
+                teacherIdProvider = { "teacher_1" },
+                sessionActiveChecker = { true },
+                ioDispatcher = Dispatchers.Unconfined,
+                paymentDaoProvider = { db.paymentDao() },
+                outboxDaoProvider = { db.outboxDao() },
+                transactionRunner = { block -> block() },
+                outboxScheduler = {},
+                gradeMonthlyFeeDaoProvider = { db.gradeMonthlyFeeDao() },
+                studentDaoProvider = { db.studentDao() }
+            )
+
+            val res = repo.applyGradeMonthlyFeeToPeriod("g_prep1", 2026, 11, 220.0).getOrThrow()
+            assertFalse(res.isSyncedFromCloud)
+            assertEquals(0, applyRpcCalls)
+            assertEquals(1, res.createdCount)
+
+            val cachedPayment = db.paymentDao().getPaymentSync("teacher_1", "st_1", 2026, 11)
+            assertNotNull(cachedPayment)
+            assertEquals(220.0, cachedPayment?.amount ?: 0.0, 0.001)
+            assertTrue(db.outboxDao().getUnsyncedOperationsForTeacher("teacher_1").any { it.entityType == "GRADE_FEE_APPLY" })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `applyGradeFeeForCurrentPeriod rejects reducing fee below paid amount and recordPayment validates null and invalid inputs`() = runTest {
+        val gradeRepo = setupGradesRepo()
+        val students = listOf(
+            Student("s_1", "ST-1", "عمر خالد", "g_prep1", teacherId = "t_1"),
+            Student("s_2", "ST-2", "مريم سعيد", "g_prep2", teacherId = "t_1")
+        )
+        val studentRepo = MockStudentRepository(gradeRepository = gradeRepo, customStudents = students)
+        val paymentRepo = MockPaymentRepository(
+            initialGradeFees = listOf(GradeMonthlyFee(teacherId = "t_1", gradeId = "g_prep1", monthlyFee = 150.0, syncStatus = GradeMonthlyFeeSyncStatus.SYNCED)),
+            studentRepository = studentRepo,
+            teacherIdProvider = { "t_1" }
+        )
+        val vm = PaymentManagementViewModel(
+            studentRepository = studentRepo,
+            gradeRepository = gradeRepo,
+            groupRepository = MockGroupRepository(),
+            paymentRepository = paymentRepo,
+            settingsRepository = MockSettingsRepository(),
+            teacherRepository = MockTeacherRepository(Teacher(id = "t_1", fullName = "أ. محمد"))
+        )
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        // Grade g_prep1 starts with 150.00; switching to g_prep2 clears input to empty "" (never retains 150.00)
+        assertEquals("150.00", vm.uiState.value.subscriptionFeeInput)
+        vm.selectSubscriptionGrade("g_prep2")
+        assertEquals("", vm.uiState.value.subscriptionFeeInput)
+        vm.selectSubscriptionGrade("g_prep1")
+        assertEquals("150.00", vm.uiState.value.subscriptionFeeInput)
+
+        // Pay 80 on s_1 -> remaining 70
+        val row1 = vm.uiState.value.rows.first { it.student.studentId == "s_1" }
+        vm.recordPayment(row1, 80.0, "cash", null)
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertEquals(80.0, vm.uiState.value.rows.first { it.student.studentId == "s_1" }.paidAmount, 0.001)
+
+        // Reject lowering fee to 60 (< paid 80)
+        vm.updateSubscriptionFeeInput("60")
+        vm.applyGradeFeeForCurrentPeriod()
+        testDispatcher.scheduler.advanceUntilIdle()
+        assertNotNull(vm.uiState.value.gradeFeesError)
+        assertEquals(150.0, vm.uiState.value.rows.first { it.student.studentId == "s_1" }.dueAmount, 0.001)
+
+        // Reject 0 or > remaining on recordPayment
+        val row1After = vm.uiState.value.rows.first { it.student.studentId == "s_1" }
+        vm.recordPayment(row1After, 0.0, "cash", null)
+        assertNotNull(vm.uiState.value.error)
+        vm.recordPayment(row1After, 75.0, "cash", null)
+        assertNotNull(vm.uiState.value.error)
+
+        // Null (blank) amount collects ONLY remaining 70 -> paid becomes 150, remaining 0
+        vm.recordPayment(row1After, null, "cash", null)
+        testDispatcher.scheduler.advanceUntilIdle()
+        val row1Paid = vm.uiState.value.rows.first { it.student.studentId == "s_1" }
+        assertEquals(150.0, row1Paid.paidAmount, 0.001)
+        assertEquals(0.0, row1Paid.remainingAmount, 0.001)
     }
 }

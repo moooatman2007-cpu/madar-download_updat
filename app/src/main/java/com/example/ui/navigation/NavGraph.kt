@@ -372,6 +372,15 @@ fun MainAppNavigation(
                     onNavigateBack = { navController.popBackStack() },
                     onRecordAttendance = { groupId, sessionDate ->
                         navController.navigate(Screen.FastAttendance.createRoute(null, groupId, sessionDate = sessionDate))
+                    },
+                    onNavigateToGroups = {
+                        navController.navigate(Screen.Groups.route)
+                    },
+                    onOpenGroupDetails = { groupId ->
+                        navController.navigate(Screen.GroupDetails.createRoute(groupId))
+                    },
+                    onOpenGroupAssessments = { groupId ->
+                        navController.navigate(Screen.GroupAssessments.createRoute(groupId))
                     }
                 )
             }
@@ -541,7 +550,30 @@ fun MainAppNavigation(
                     },
                     onManageAssessments = { groupId ->
                         navController.navigate(Screen.GroupAssessments.createRoute(groupId))
+                    },
+                    onNavigateToStudentDetail = { studentId ->
+                        navController.navigate(Screen.StudentDetail.createRoute(studentId))
                     }
+                )
+            }
+
+            composable(
+                route = Screen.GroupDetails.route,
+                arguments = listOf(navArgument("groupId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                val groupId = backStackEntry.arguments?.getString("groupId")
+                GroupsScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onStartAttendance = { groupIdArg, groupName ->
+                        navController.navigate(Screen.FastAttendance.createRoute(null, groupIdArg, groupName))
+                    },
+                    onManageAssessments = { groupIdArg ->
+                        navController.navigate(Screen.GroupAssessments.createRoute(groupIdArg))
+                    },
+                    onNavigateToStudentDetail = { studentId ->
+                        navController.navigate(Screen.StudentDetail.createRoute(studentId))
+                    },
+                    initialGroupIdForDetails = groupId
                 )
             }
 

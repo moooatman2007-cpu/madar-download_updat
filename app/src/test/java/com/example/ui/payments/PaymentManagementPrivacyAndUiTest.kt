@@ -3,17 +3,28 @@ package com.example.ui.payments
 import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,7 +33,9 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -41,26 +54,18 @@ import com.example.data.repository.MockStudentRepository
 import com.example.data.repository.MockTeacherRepository
 import com.example.data.repository.ThemeMode
 import com.example.data.security.FinancialPrivacyPinManager
-import com.example.data.security.PinVerifyResult
-import com.example.data.security.ReauthAvailability
-import com.example.data.security.ReauthResult
-import com.example.data.security.TeacherReauthenticator
 import com.example.ui.theme.StudentManagerTheme
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowLog
-import org.robolectric.shadows.ShadowLooper
 import java.time.YearMonth
-import java.util.concurrent.TimeUnit
-import javax.crypto.SecretKey
+import java.util.UUID
 import javax.crypto.spec.SecretKeySpec
 
 @RunWith(RobolectricTestRunner::class)
@@ -70,55 +75,31 @@ class PaymentManagementPrivacyAndUiTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
-    private lateinit var context: Context
-    private val prefsName = "test_payments_screen_privacy_prefs"
-    private val testKey: SecretKey = SecretKeySpec(
-        ByteArray(32) { idx -> (idx + 31).toByte() },
-        "HmacSHA256"
-    )
-    private var nowMs: Long = 1_750_000_000_000L
-
-    @Before
-    fun setUp() {
-        context = ApplicationProvider.getApplicationContext()
-        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().clear().commit()
-        ShadowLog.clear()
-        nowMs = 1_750_000_000_000L
-    }
-
-    private class FakeReauthenticator(
-        var availability: ReauthAvailability = ReauthAvailability.Available("teacher@madar.edu", "t_test"),
-        var expectedPassword: String = "Madar#2026"
-    ) : TeacherReauthenticator {
-        override fun checkAvailability(): ReauthAvailability = availability
-        override suspend fun verifyTeacherPassword(password: String): ReauthResult {
-            return if (availability is ReauthAvailability.Unavailable) {
-                ReauthResult.Failed((availability as ReauthAvailability.Unavailable).reasonAr)
-            } else if (password == expectedPassword) {
-                ReauthResult.Verified
-            } else {
-                ReauthResult.Failed("كلمة المرور غير صحيحة.")
-            }
+    private fun ComposeContentTestRule.enterPinOnKeypad(pin: String) {
+        pin.forEach { ch ->
+            onNodeWithTag("pin_key_$ch").performClick()
         }
+        waitForIdle()
     }
 
-    private fun createPinManager(failingKeystore: Boolean = false): FinancialPrivacyPinManager {
-        return FinancialPrivacyPinManager(
+    private fun createTestPinManager(preconfiguredPin: String? = null): FinancialPrivacyPinManager {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefsName = "test_totals_pin_${UUID.randomUUID()}"
+        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit().clear().commit()
+        val key = SecretKeySpec(ByteArray(32) { idx -> (idx * 11 + 3).toByte() }, "HmacSHA256")
+        val manager = FinancialPrivacyPinManager(
             context = context,
             prefsName = prefsName,
-            keyProvider = FinancialPrivacyPinManager.HmacKeyProvider {
-                if (failingKeystore) throw SecurityException("Keystore error")
-                testKey
-            },
-            clock = { nowMs }
+            keyProvider = FinancialPrivacyPinManager.HmacKeyProvider { key }
         )
+        if (preconfiguredPin != null) {
+            manager.createPin(preconfiguredPin, preconfiguredPin)
+        }
+        return manager
     }
 
     private fun createFixtureViewModel(
-        pinManager: FinancialPrivacyPinManager = createPinManager(),
-        reauthenticator: TeacherReauthenticator = FakeReauthenticator(),
-        autoLockDurationMs: Long = 60_000L,
-        countdownTickMs: Long = 200L
+        pinManager: FinancialPrivacyPinManager = createTestPinManager()
     ): Pair<PaymentManagementViewModel, MockPaymentRepository> {
         val period = YearMonth.now()
         val gradeRepo = MockGradeRepository()
@@ -186,8 +167,8 @@ class PaymentManagementPrivacyAndUiTest {
                 teacherId = "t_test",
                 year = period.year,
                 month = period.monthValue,
-                amount = 250.0,
-                paidAmount = 100.0,
+                amount = 100.0,
+                paidAmount = 40.0,
                 isPaid = false
             ),
             LessonPayment(
@@ -196,7 +177,7 @@ class PaymentManagementPrivacyAndUiTest {
                 teacherId = "t_test",
                 year = period.year,
                 month = period.monthValue,
-                amount = 200.0,
+                amount = 100.0,
                 paidAmount = 0.0,
                 isPaid = false
             )
@@ -211,420 +192,322 @@ class PaymentManagementPrivacyAndUiTest {
             teacherRepository = MockTeacherRepository(
                 Teacher(id = "t_test", fullName = "أستاذ محمد", accountStatus = "active")
             ),
-            pinManager = pinManager,
-            reauthenticator = reauthenticator,
-            clock = { nowMs },
-            autoLockDurationMs = autoLockDurationMs,
-            countdownTickMs = countdownTickMs
+            pinManager = pinManager
         )
         return viewModel to paymentRepo
     }
 
-    private fun enterPinOnKeypad(pin: String) {
-        pin.forEach { digit ->
-            composeTestRule.onNodeWithTag("pin_key_$digit").performClick()
-        }
-        composeTestRule.waitForIdle()
-    }
-
-    private fun unlockWithExistingPin(pin: String) {
-        composeTestRule.onNodeWithTag("payments_privacy_toggle").performClick()
-        composeTestRule.waitForIdle()
-        enterPinOnKeypad(pin)
-    }
-
     @Test
-    fun firstUse_createsPinWithValidation_unlocksAmounts_andMasksOnNextLaunch() {
-        val (vm1, _) = createFixtureViewModel()
+    fun heroAndGroupTotalsAreHiddenUntilPinUnlocked_whileStudentAndCollectionFlowsStayAccessible() {
+        val pinManager = createTestPinManager(preconfiguredPin = "739152")
+        val (vm, _) = createFixtureViewModel(pinManager)
         composeTestRule.setContent {
             StudentManagerTheme {
-                PaymentManagementScreen(onNavigateBack = {}, viewModel = vm1)
+                PaymentManagementScreen(onNavigateBack = {}, viewModel = vm)
             }
         }
         composeTestRule.waitForIdle()
 
-        // Amounts start hidden (remaining 350.00 must NOT appear anywhere)
-        composeTestRule.onNodeWithText("المبالغ مخفية برمز الخصوصية").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("350.00", substring = true).assertCountEquals(0)
-        composeTestRule.onAllNodesWithText("750.00", substring = true).assertCountEquals(0)
+        // 1. Before PIN: hero totals + percentage are masked
+        assertFalse(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onNodeWithTag("hero_remaining_amount").assertTextEquals(MASKED_AMOUNT)
+        composeTestRule.onNodeWithTag("hero_due_amount").assertTextEquals(MASKED_AMOUNT)
+        composeTestRule.onNodeWithTag("hero_collected_amount").assertTextEquals(MASKED_AMOUNT)
+        composeTestRule.onNodeWithText(MASKED_PERCENT).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("payments_totals_privacy_toggle").assertIsDisplayed()
 
-        // Tap Reveal -> First use opens Create PIN dialog
-        composeTestRule.onNodeWithTag("payments_privacy_toggle").performClick()
+        // Group card shows name + student count, while group totals + percentage are masked behind same PIN
+        composeTestRule.onNodeWithTag("payments_overview_list")
+            .performScrollToNode(hasTestTag("group_collection_card_grp_a"))
+        composeTestRule.onNodeWithText("مجموعة الفجر").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("group_students_count_grp_a").assert(hasText("2 طالب", substring = true))
+        composeTestRule.onNodeWithTag("group_due_grp_a").assertTextEquals(MASKED_AMOUNT)
+        composeTestRule.onNodeWithTag("group_collected_grp_a").assertTextEquals(MASKED_AMOUNT)
+        composeTestRule.onNodeWithTag("group_remaining_grp_a").assertTextEquals(MASKED_AMOUNT)
+        composeTestRule.onNodeWithTag("group_pct_grp_a").assertTextEquals(MASKED_PERCENT)
+        composeTestRule.onNodeWithTag("group_unlock_totals_btn_grp_a").assertIsDisplayed()
+
+        // Tapping unlock from the group card opens the phone-lock PIN screen
+        composeTestRule.onNodeWithTag("group_unlock_totals_btn_grp_a").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("أنشئ رمز خصوصية للمبالغ").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("financial_pin_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("pin_screen_title").assertTextEquals("إدخال رمز الخصوصية")
 
-        // Try fewer than 6 digits -> submit disabled
-        enterPinOnKeypad("482")
-        composeTestRule.onNodeWithTag("pin_submit_btn").assertIsNotEnabled()
+        // Wrong PIN keeps totals hidden, shows error, and resets indicator dots
+        composeTestRule.enterPinOnKeypad("111222")
+        assertFalse(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onNodeWithTag("totals_pin_error").assertIsDisplayed()
 
-        // Clear and try weak PIN 123456 -> rejected with clear error
-        composeTestRule.onNodeWithTag("pin_key_clear").performClick()
-        enterPinOnKeypad("123456")
-        composeTestRule.onNodeWithTag("pin_submit_btn").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pin_error_banner").assertIsDisplayed()
+        // 2. Correct PIN auto-unlocks on 6th digit and reveals BOTH hero and group totals
+        composeTestRule.enterPinOnKeypad("739152")
 
-        // Enter strong PIN 482917 -> step 2 mismatch -> error -> confirm properly -> unlocks!
-        composeTestRule.onNodeWithTag("pin_key_clear").performClick()
-        enterPinOnKeypad("482917")
-        composeTestRule.onNodeWithTag("pin_submit_btn").performClick()
-        composeTestRule.waitForIdle()
+        assertTrue(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onAllNodesWithTag("financial_pin_screen").assertCountEquals(0)
+        composeTestRule.onNodeWithTag("hero_remaining_amount").assertTextEquals("160.00 ج.م")
+        composeTestRule.onNodeWithTag("hero_due_amount").assertTextEquals("500.00 ج.م")
+        composeTestRule.onNodeWithTag("hero_collected_amount").assertTextEquals("340.00 ج.م")
 
-        // Masked dots never expose digits
-        composeTestRule.onAllNodesWithText("482917", substring = true).assertCountEquals(0)
-
-        // Mismatch confirmation
-        enterPinOnKeypad("482918")
-        composeTestRule.onNodeWithTag("pin_submit_btn").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pin_error_banner").assertIsDisplayed()
-
-        // Matching confirmation
-        enterPinOnKeypad("482917")
-        composeTestRule.onNodeWithTag("pin_submit_btn").performClick()
-        composeTestRule.waitForIdle()
-
-        // Real totals now visible: due 750.00, collected 400.00, remaining 350.00
-        composeTestRule.onNodeWithTag("hero_remaining_amount").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("350.00 ج.م", substring = true).onFirst().assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("750.00 ج.م", substring = true).onFirst().assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("400.00 ج.م", substring = true).onFirst().assertIsDisplayed()
-
-        // Re-opening screen with a fresh ViewModel (new session) starts LOCKED again!
-        val (vm2, _) = createFixtureViewModel()
-        assertFalse(vm2.privacyState.value.isAmountsUnlocked)
-        assertTrue(vm2.privacyState.value.isPinConfigured)
+        composeTestRule.onNodeWithTag("payments_overview_list")
+            .performScrollToNode(hasTestTag("group_collection_card_grp_a"))
+        composeTestRule.onNodeWithTag("group_due_grp_a").assertTextEquals("400.00 ج.م")
+        composeTestRule.onNodeWithTag("group_collected_grp_a").assertTextEquals("340.00 ج.م")
+        composeTestRule.onNodeWithTag("group_remaining_grp_a").assertTextEquals("60.00 ج.م")
+        composeTestRule.onNodeWithTag("group_pct_grp_a").assertTextEquals("85%")
     }
 
     @Test
-    fun sessionPersistence_remainsUnlockedAcrossTabs_locksOnManualButtonAndBackgroundExit() {
-        val pinManager = createPinManager()
-        pinManager.createPin("482917", "482917")
-        val (vm, _) = createFixtureViewModel(pinManager = pinManager)
+    fun studentAmountsAndPaymentRecordingAndReceiptsWorkWithoutPinWhileTotalsLocked() {
+        val pinManager = createTestPinManager(preconfiguredPin = "739152")
+        val (vm, repo) = createFixtureViewModel(pinManager)
+        composeTestRule.setContent {
+            StudentManagerTheme {
+                PaymentManagementScreen(onNavigateBack = {}, viewModel = vm)
+            }
+        }
+        composeTestRule.waitForIdle()
 
+        // Totals start locked
+        assertFalse(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onNodeWithTag("hero_remaining_amount").assertTextEquals(MASKED_AMOUNT)
+
+        // Switch to Students tab while Totals are still locked
+        composeTestRule.onNodeWithTag("payments_tab_students").performClick()
+        composeTestRule.waitForIdle()
+
+        // Student amounts (due, paid, remaining) remain completely visible while totals are locked
+        composeTestRule.onNodeWithTag("payments_students_list")
+            .performScrollToNode(hasTestTag("record_payment_btn_st_2"))
+        composeTestRule.onNode(
+            hasText("100.00") and hasAnyAncestor(hasTestTag("student_payment_card_st_2"))
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("40.00") and hasAnyAncestor(hasTestTag("student_payment_card_st_2"))
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("60.00") and hasAnyAncestor(hasTestTag("student_payment_card_st_2"))
+        ).assertIsDisplayed()
+
+        // No edit-due button on any student card; only "تسجيل دفع"
+        composeTestRule.onAllNodesWithTag("edit_due_btn_st_1").assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag("edit_due_btn_st_2").assertCountEquals(0)
+        composeTestRule.onAllNodesWithTag("edit_due_btn_st_3").assertCountEquals(0)
+        composeTestRule.onAllNodesWithText("تعديل المستحقات", substring = true).assertCountEquals(0)
+
+        // Paid student st_1 has disabled record_payment_btn_st_1
+        composeTestRule.onNodeWithTag("payments_students_list")
+            .performScrollToNode(hasTestTag("record_payment_btn_st_1"))
+        composeTestRule.onNodeWithTag("record_payment_btn_st_1").assertIsNotEnabled()
+
+        // Record full remaining (blank field) for st_2 WITHOUT entering PIN
+        composeTestRule.onNodeWithTag("payments_students_list")
+            .performScrollToNode(hasTestTag("record_payment_btn_st_2"))
+        composeTestRule.onNodeWithTag("record_payment_btn_st_2").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNode(
+            hasText("تسجيل دفعة") and hasAnyAncestor(hasTestTag("record_payment_sheet_container"))
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("سارة محمود فتحي") and hasAnyAncestor(hasTestTag("record_payment_sheet_container"))
+        ).assertIsDisplayed()
+        // Payment sheet summary amounts and input are visible without any PIN prompt
+        composeTestRule.onNode(
+            hasText("100.00 ج.م") and hasAnyAncestor(hasTestTag("summary_due_metric"))
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("40.00 ج.م") and hasAnyAncestor(hasTestTag("summary_paid_metric"))
+        ).assertIsDisplayed()
+        composeTestRule.onNode(
+            hasText("60.00 ج.م") and hasAnyAncestor(hasTestTag("summary_remaining_metric"))
+        ).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("record_payment_amount_input").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString(""))
+        )
+        // Validation rejects 0 or > remaining (60)
+        composeTestRule.onNodeWithTag("record_payment_amount_input").performTextReplacement("0")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("record_payment_confirm_btn").assertIsNotEnabled()
+
+        composeTestRule.onNodeWithTag("record_payment_amount_input").performTextReplacement("75")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("record_payment_confirm_btn").assertIsNotEnabled()
+
+        // Clear back to BLANK and confirm -> collects ONLY remaining 60.00
+        composeTestRule.onNodeWithTag("record_payment_amount_input").performTextReplacement("")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("record_payment_confirm_btn").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        val s2After = vm.uiState.value.rows.first { it.student.studentId == "st_2" }
+        assertEquals(100.0, s2After.paidAmount, 0.001)
+        assertEquals(0.0, s2After.remainingAmount, 0.001)
+
+        // Record partial payment (90) for st_3 WITHOUT entering PIN
+        composeTestRule.onNodeWithTag("payments_students_list")
+            .performScrollToNode(hasTestTag("record_payment_btn_st_3"))
+        composeTestRule.onNodeWithTag("record_payment_btn_st_3").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("record_payment_amount_input").performTextReplacement("90")
+        composeTestRule.onNodeWithTag("payment_method_chip_bank_transfer").performClick()
+        composeTestRule.onNodeWithTag("record_payment_note_input").performTextInput("دفعة أولى")
+        composeTestRule.onNodeWithTag("record_payment_confirm_btn").assertIsEnabled().performClick()
+        composeTestRule.waitForIdle()
+
+        val s3Partial = vm.uiState.value.rows.first { it.student.studentId == "st_3" }
+        assertEquals(90.0, s3Partial.paidAmount, 0.001)
+        assertEquals(10.0, s3Partial.remainingAmount, 0.001)
+
+        // History tab & receipts remain visible without PIN even though totals are still locked
+        assertFalse(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onNodeWithTag("payments_tab_history").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("+90.00 ج.م").assertIsDisplayed()
+        composeTestRule.onNodeWithText("+60.00 ج.م").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("حفظ / مشاركة الإيصال PDF").onFirst().assertIsDisplayed()
+
+        // Back to Overview tab: totals are STILL locked, yet group collection works without PIN
+        composeTestRule.onNodeWithTag("payments_tab_overview").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("hero_remaining_amount").assertTextEquals(MASKED_AMOUNT)
+
+        composeTestRule.onNodeWithTag("payments_overview_list")
+            .performScrollToNode(hasTestTag("collect_group_grp_b"))
+        composeTestRule.onNodeWithTag("collect_group_grp_b").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("إجمالي المبلغ الذي سيتم تحصيله: 10.00 ج.م").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("confirm_group_collect_btn").performClick()
+        composeTestRule.waitForIdle()
+
+        val monthlyPayments = runBlocking {
+            repo.getMonthlyPaymentsList(YearMonth.now().year, YearMonth.now().monthValue)
+        }
+        assertTrue(monthlyPayments.all { it.remainingAmount <= 0.0001 })
+    }
+
+    @Test
+    fun collectFullRemainingButtonFillsRemainingInDialog() {
+        val (vm, _) = createFixtureViewModel()
+        composeTestRule.setContent {
+            StudentManagerTheme {
+                PaymentManagementScreen(onNavigateBack = {}, viewModel = vm)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("payments_tab_students").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("payments_students_list")
+            .performScrollToNode(hasTestTag("record_payment_btn_st_2"))
+        composeTestRule.onNodeWithTag("record_payment_btn_st_2").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("تحصيل كامل المتبقي · 60.00 ج.م").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("collect_full_remaining_btn").performClick()
+        composeTestRule.waitForIdle()
+        // Tapping quick-fill populates input ONLY and does NOT confirm automatically
+        composeTestRule.onNodeWithTag("record_payment_sheet_container").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("record_payment_amount_input").assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.EditableText, AnnotatedString("60.00"))
+        )
+        assertEquals(40.0, vm.uiState.value.rows.first { it.student.studentId == "st_2" }.paidAmount, 0.001)
+
+        composeTestRule.onNodeWithTag("record_payment_confirm_btn").performClick()
+        composeTestRule.waitForIdle()
+
+        val s2After = vm.uiState.value.rows.first { it.student.studentId == "st_2" }
+        assertEquals(100.0, s2After.paidAmount, 0.001)
+        assertEquals(0.0, s2After.remainingAmount, 0.001)
+    }
+
+    @Test
+    fun setupPinWhenUnconfigured_unlocksTotals_andRelocksOnBackgroundAndLeavingScreen() {
+        val pinManager = createTestPinManager(preconfiguredPin = null)
+        val (vm, _) = createFixtureViewModel(pinManager)
         val customLifecycleOwner = object : LifecycleOwner {
             val registry = LifecycleRegistry(this)
             override val lifecycle: Lifecycle get() = registry
         }
-        customLifecycleOwner.registry.currentState = Lifecycle.State.RESUMED
+        composeTestRule.runOnUiThread {
+            customLifecycleOwner.registry.currentState = Lifecycle.State.RESUMED
+        }
+        var showPaymentsScreen by mutableStateOf(true)
 
-        var showScreen by mutableStateOf(true)
         composeTestRule.setContent {
             StudentManagerTheme {
                 CompositionLocalProvider(LocalLifecycleOwner provides customLifecycleOwner) {
-                    if (showScreen) {
+                    if (showPaymentsScreen) {
                         PaymentManagementScreen(onNavigateBack = {}, viewModel = vm)
+                    } else {
+                        Text("شاشة أخرى")
                     }
                 }
             }
         }
         composeTestRule.waitForIdle()
 
-        // Unlock with PIN
-        unlockWithExistingPin("482917")
-        composeTestRule.onAllNodesWithText("350.00 ج.م").onFirst().assertIsDisplayed()
-        assertTrue(vm.privacyState.value.isAmountsUnlocked)
-
-        // Switch between tabs -> session remains unlocked (no re-prompt for PIN)
-        composeTestRule.onNodeWithTag("payments_tab_students").performClick()
+        // Initially unconfigured & locked -> tap unlock opens phone-lock Setup screen
+        assertFalse(vm.uiState.value.isPinConfigured)
+        assertFalse(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onNodeWithTag("payments_totals_privacy_toggle").performClick()
         composeTestRule.waitForIdle()
-        assertTrue(vm.privacyState.value.isAmountsUnlocked)
 
-        composeTestRule.onNodeWithTag("payments_tab_history").performClick()
-        composeTestRule.waitForIdle()
-        assertTrue(vm.privacyState.value.isAmountsUnlocked)
+        composeTestRule.onNodeWithTag("pin_screen_title").assertTextEquals("إنشاء رمز الخصوصية")
+        composeTestRule.enterPinOnKeypad("482917")
+        composeTestRule.onNodeWithTag("pin_screen_title").assertTextEquals("تأكيد رمز الخصوصية")
+        composeTestRule.enterPinOnKeypad("482917")
 
-        composeTestRule.onNodeWithTag("payments_tab_overview").performClick()
-        composeTestRule.waitForIdle()
-        assertTrue(vm.privacyState.value.isAmountsUnlocked)
+        assertTrue(vm.uiState.value.isPinConfigured)
+        assertTrue(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onNodeWithTag("hero_remaining_amount").assertTextEquals("160.00 ج.م")
 
-        // Advance time by 2 minutes -> session remains unlocked (no 60s auto-lock)
-        nowMs += 120_000L
-        ShadowLooper.idleMainLooper(300, TimeUnit.MILLISECONDS)
-        composeTestRule.waitForIdle()
-        assertTrue(vm.privacyState.value.isAmountsUnlocked)
-
-        // Tap manual lock button ("قفل المبالغ") -> locks immediately
-        composeTestRule.onNodeWithTag("payments_privacy_toggle").performClick()
-        composeTestRule.waitForIdle()
-        assertFalse(vm.privacyState.value.isAmountsUnlocked)
-        composeTestRule.onAllNodesWithText("350.00", substring = true).assertCountEquals(0)
-
-        // Unlock again and send app to background (ON_STOP) -> locks immediately
-        unlockWithExistingPin("482917")
-        assertTrue(vm.privacyState.value.isAmountsUnlocked)
+        // 6a. App goes to background (ON_STOP) -> totals automatically re-lock
         composeTestRule.runOnUiThread {
             customLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
             customLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
         }
         composeTestRule.waitForIdle()
-        assertFalse(vm.privacyState.value.isAmountsUnlocked)
-        composeTestRule.onAllNodesWithText("350.00", substring = true).assertCountEquals(0)
+        assertFalse(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onNodeWithTag("hero_remaining_amount").assertTextEquals(MASKED_AMOUNT)
 
-        // Resume, unlock, and exit screen (dispose) -> locks immediately
+        // Unlock again with configured PIN via keypad
         composeTestRule.runOnUiThread {
             customLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_START)
             customLifecycleOwner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
         }
         composeTestRule.waitForIdle()
-        unlockWithExistingPin("482917")
-        assertTrue(vm.privacyState.value.isAmountsUnlocked)
-        showScreen = false
+        composeTestRule.onNodeWithTag("payments_totals_privacy_toggle").performClick()
         composeTestRule.waitForIdle()
-        assertFalse(vm.privacyState.value.isAmountsUnlocked)
-    }
+        composeTestRule.onNodeWithTag("pin_screen_title").assertTextEquals("إدخال رمز الخصوصية")
+        composeTestRule.enterPinOnKeypad("482917")
+        assertTrue(vm.uiState.value.isTotalsUnlocked)
 
-    @Test
-    fun wrongPinAndLockout_blocksAccessInUiAndPersistsWithoutHints() {
-        val pinManager = createPinManager()
-        pinManager.createPin("739152", "739152")
-        val (vm, _) = createFixtureViewModel(pinManager = pinManager)
-
-        composeTestRule.setContent {
-            StudentManagerTheme {
-                PaymentManagementScreen(onNavigateBack = {}, viewModel = vm)
-            }
+        // 6b. Leaving Collections screen -> onDispose automatically re-locks totals
+        composeTestRule.runOnUiThread {
+            showPaymentsScreen = false
         }
         composeTestRule.waitForIdle()
+        assertFalse(vm.uiState.value.isTotalsUnlocked)
 
-        composeTestRule.onNodeWithTag("payments_privacy_toggle").performClick()
-        composeTestRule.waitForIdle()
-
-        // 4 wrong attempts -> error banner without revealing PIN
-        repeat(4) {
-            enterPinOnKeypad("852741")
-            composeTestRule.onNodeWithTag("pin_error_banner").assertIsDisplayed()
-            composeTestRule.onAllNodesWithText("739152", substring = true).assertCountEquals(0)
-        }
-
-        // 5th wrong attempt -> 30s lockout, keypad disabled
-        enterPinOnKeypad("852741")
-        composeTestRule.onNodeWithText("تم إيقاف المحاولات مؤقتًا", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("pin_key_7").assertIsNotEnabled()
-        assertFalse(vm.privacyState.value.isAmountsUnlocked)
-    }
-
-    @Test
-    fun forgotPin_requiresRealTeacherReauth_andNeverBypassesWhenUnavailable() {
-        val pinManager = createPinManager()
-        pinManager.createPin("739152", "739152")
-
-        // Case 1: Re-auth unavailable -> fails safely, no bypass!
-        val unavailableReauth = FakeReauthenticator(
-            availability = ReauthAvailability.Unavailable("لا توجد جلسة حساب نشطة.")
-        )
-        val (vmUnavailable, _) = createFixtureViewModel(
-            pinManager = pinManager,
-            reauthenticator = unavailableReauth
-        )
-        vmUnavailable.openForgotPinDialog()
-        assertEquals(FinancialPrivacyDialogMode.FORGOT_PIN_REAUTH, vmUnavailable.privacyState.value.dialogMode)
-        assertFalse(vmUnavailable.privacyState.value.isAmountsUnlocked)
-        assertTrue(pinManager.isPinConfigured())
-
-        // Case 2: Valid email session -> wrong password fails safely; valid password clears old PIN and forces creating new PIN
-        val validReauth = FakeReauthenticator(
-            availability = ReauthAvailability.Available("teacher@madar.edu", "t_test"),
-            expectedPassword = "StrongPassword!9"
-        )
-        val (vm, _) = createFixtureViewModel(pinManager = pinManager, reauthenticator = validReauth)
-        composeTestRule.setContent {
-            StudentManagerTheme {
-                PaymentManagementScreen(onNavigateBack = {}, viewModel = vm)
-            }
+        // Returning to Collections screen shows masked totals again
+        composeTestRule.runOnUiThread {
+            showPaymentsScreen = true
         }
         composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("payments_privacy_toggle").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pin_forgot_btn").performClick()
-        composeTestRule.waitForIdle()
-
-        // Wrong password keeps PIN protection active
-        composeTestRule.onNodeWithTag("reauth_password_input").performTextInput("WrongPass")
-        composeTestRule.onNodeWithTag("reauth_verify_btn").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("pin_error_banner").assertIsDisplayed()
-        assertFalse(vm.privacyState.value.isAmountsUnlocked)
-
-        // Correct password verifies identity and transitions ONLY to Create New PIN (amounts still locked!)
-        composeTestRule.onNodeWithTag("reauth_password_input").performTextReplacement("StrongPassword!9")
-        composeTestRule.onNodeWithTag("reauth_verify_btn").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("أنشئ رمز خصوصية للمبالغ").assertIsDisplayed()
-        assertFalse(vm.privacyState.value.isAmountsUnlocked)
-    }
-
-    @Test
-    fun changePinFlow_updatesPinThroughUi() {
-        val pinManager = createPinManager()
-        pinManager.createPin("482917", "482917")
-        val (vm, _) = createFixtureViewModel(pinManager = pinManager)
-
-        composeTestRule.setContent {
-            StudentManagerTheme {
-                PaymentManagementScreen(onNavigateBack = {}, viewModel = vm)
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("payments_change_pin_btn").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("تغيير رمز الخصوصية").assertIsDisplayed()
-
-        // Step 1: current PIN
-        enterPinOnKeypad("482917")
-        composeTestRule.onNodeWithTag("pin_submit_btn").performClick()
-        composeTestRule.waitForIdle()
-
-        // Step 2: new PIN
-        enterPinOnKeypad("917382")
-        composeTestRule.onNodeWithTag("pin_submit_btn").performClick()
-        composeTestRule.waitForIdle()
-
-        // Step 3: confirm new PIN
-        enterPinOnKeypad("917382")
-        composeTestRule.onNodeWithTag("pin_submit_btn").performClick()
-        composeTestRule.waitForIdle()
-
-        assertTrue(vm.privacyState.value.dialogMode == FinancialPrivacyDialogMode.NONE)
-        assertTrue(pinManager.verifyPin("917382") is PinVerifyResult.Success)
-    }
-
-    @Test
-    fun studentsTab_searchFiltersAndGatedPaymentEditDueGroupCollectAndHistoryWork() {
-        val pinManager = createPinManager()
-        pinManager.createPin("482917", "482917")
-        val (vm, repo) = createFixtureViewModel(pinManager = pinManager)
-
-        composeTestRule.setContent {
-            StudentManagerTheme {
-                PaymentManagementScreen(onNavigateBack = {}, viewModel = vm)
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        // Switch to Students tab
-        composeTestRule.onNodeWithTag("payments_tab_students").performClick()
-        composeTestRule.waitForIdle()
-
-        // Search by student name
-        composeTestRule.onNodeWithTag("payments_student_search").performTextInput("سارة")
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("سارة محمود فتحي").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("يوسف علي حسن").assertCountEquals(0)
-
-        // Attempting to record payment while locked -> opens PIN unlock first (no amounts leaked in dialog!)
-        composeTestRule.onNodeWithTag("payments_students_list")
-            .performScrollToNode(hasTestTag("record_payment_btn_st_2"))
-        composeTestRule.onNodeWithTag("record_payment_btn_st_2").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("إظهار المبالغ المحمية").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("150.00", substring = true).assertCountEquals(0)
-
-        // Unlock -> automatically opens RecordPaymentDialog for سارة showing remaining 150.00
-        enterPinOnKeypad("482917")
-        composeTestRule.onNodeWithText("تسجيل دفعة - سارة محمود فتحي").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("record_payment_amount_input").performTextReplacement("50.00")
-        composeTestRule.onNodeWithTag("record_payment_note_input").performTextInput("دفعة مجزأة")
-        composeTestRule.onNodeWithTag("record_payment_confirm_btn").performClick()
-        composeTestRule.waitForIdle()
-
-        // Verify remaining became 100.00
-        composeTestRule.onAllNodesWithText("100.00 ج.م").onFirst().assertIsDisplayed()
-
-        // Clear search & toggle overdue filter -> أحمد (paid) excluded, سارة & يوسف shown
-        composeTestRule.onNodeWithTag("payments_student_search").performTextReplacement("")
-        composeTestRule.onNodeWithTag("payments_overdue_filter").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onAllNodesWithText("أحمد خالد منصور").assertCountEquals(0)
-        composeTestRule.onNodeWithText("يوسف علي حسن").assertIsDisplayed()
-
-        // Edit due on يوسف (increase from 200 to 250)
-        composeTestRule.onNodeWithTag("payments_students_list")
-            .performScrollToNode(hasTestTag("edit_due_btn_st_3"))
-        composeTestRule.onNodeWithTag("edit_due_btn_st_3").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("edit_due_amount_input").performTextReplacement("250.00")
-        composeTestRule.onNodeWithTag("edit_due_confirm_btn").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onAllNodesWithText("250.00 ج.م", substring = true).onFirst().assertIsDisplayed()
-
-        // Switch to History tab -> transaction is visible, and locking masks transaction amount
-        composeTestRule.onNodeWithTag("payments_tab_history").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("+50.00 ج.م").assertIsDisplayed()
-
-        // Hide amounts -> transaction amount masked, tapping Share Receipt requires unlock
-        composeTestRule.onNodeWithTag("payments_privacy_toggle").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onAllNodesWithText("+50.00 ج.م").assertCountEquals(0)
-
-        val firstTxId = vm.uiState.value.transactions.first().transactionId
-        composeTestRule.onNodeWithTag("share_receipt_btn_$firstTxId").performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("إظهار المبالغ المحمية").assertIsDisplayed()
-
-        // Dismiss dialog, go to Overview, test Group Collection confirmation flow
-        composeTestRule.onNodeWithTag("pin_cancel_btn").performClick()
-        composeTestRule.onNodeWithTag("payments_tab_overview").performClick()
-        composeTestRule.waitForIdle()
-
-        composeTestRule.onNodeWithTag("payments_overview_list")
-            .performScrollToNode(hasTestTag("collect_group_grp_a"))
-        composeTestRule.onNodeWithTag("collect_group_grp_a").performClick()
-        composeTestRule.waitForIdle()
-        enterPinOnKeypad("482917")
-        composeTestRule.onAllNodesWithText("تأكيد تحصيل المجموعة").onFirst().assertIsDisplayed()
-        composeTestRule.onNodeWithText("إجمالي المبلغ الذي سيتم تحصيله: 100.00 ج.م").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("confirm_group_collect_btn").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
-
-        // Verify grp_a remaining is now 0 (أحمد skipped, سارة remaining 100 collected)
-        val updatedRows = vm.uiState.value.rows.filter { it.groupId == "grp_a" }
-        assertTrue(updatedRows.all { it.remainingAmount <= 0.0001 })
-        val monthlyPayments = runBlocking {
-            repo.getMonthlyPaymentsList(YearMonth.now().year, YearMonth.now().monthValue)
-        }
-        assertTrue(monthlyPayments.isNotEmpty())
-
-        // Verify PIN never hit Logcat
-        val logs = ShadowLog.getLogs().joinToString("\n") { "${it.tag}: ${it.msg}" }
-        assertFalse(logs.contains("482917"))
-    }
-
-    @Test
-    fun failClosed_onKeystoreError_keepsAmountsHidden() {
-        val brokenPinManager = createPinManager(failingKeystore = true)
-        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).edit()
-            .putBoolean("pin_configured", true)
-            .putString("pin_salt_b64", "AAAAAAAAAAAAAAAAAAAAAA==")
-            .putString("pin_hmac_b64", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=")
-            .commit()
-
-        val (vm, _) = createFixtureViewModel(pinManager = brokenPinManager)
-        composeTestRule.setContent {
-            StudentManagerTheme {
-                PaymentManagementScreen(onNavigateBack = {}, viewModel = vm)
-            }
-        }
-        composeTestRule.waitForIdle()
-
-        unlockWithExistingPin("482917")
-        composeTestRule.onNodeWithTag("pin_error_banner").assertIsDisplayed()
-        assertFalse(vm.privacyState.value.isAmountsUnlocked)
-        composeTestRule.onAllNodesWithText("350.00", substring = true).assertCountEquals(0)
+        assertFalse(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onNodeWithTag("hero_remaining_amount").assertTextEquals(MASKED_AMOUNT)
     }
 
     @Test
     fun smallScreenLargeFont_darkTheme_rendersAllTabsAndHeaderCleanly() {
-        val pinManager = createPinManager()
-        pinManager.createPin("482917", "482917")
-        val (vmSmall, _) = createFixtureViewModel(pinManager = pinManager)
+        val (vmSmall, _) = createFixtureViewModel()
 
         composeTestRule.setContent {
             StudentManagerTheme(themeMode = ThemeMode.DARK) {
-                CompositionLocalProvider(LocalDensity provides Density(density = 1f, fontScale = 1.3f)) {
+                CompositionLocalProvider(
+                    LocalLayoutDirection provides LayoutDirection.Rtl,
+                    LocalDensity provides Density(density = 1f, fontScale = 1.3f)
+                ) {
                     Box(modifier = Modifier.width(320.dp)) {
                         PaymentManagementScreen(onNavigateBack = {}, viewModel = vmSmall)
                     }
@@ -633,6 +516,7 @@ class PaymentManagementPrivacyAndUiTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("الحسابات والتحصيل").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("open_grade_subscriptions_btn").assertIsDisplayed()
         composeTestRule.onNodeWithTag("payments_tab_overview").assertIsDisplayed()
         composeTestRule.onNodeWithTag("payments_tab_students").assertIsDisplayed()
         composeTestRule.onNodeWithTag("payments_tab_history").assertIsDisplayed()

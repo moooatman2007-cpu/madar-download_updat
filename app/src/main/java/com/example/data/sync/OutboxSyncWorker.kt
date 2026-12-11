@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.room.withTransaction
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
+import com.example.core.model.ApplyGradeMonthlyFeeToPeriodRpcRequest
 import com.example.core.model.Grade
 import com.example.core.model.GradeMonthlyFee
 import com.example.core.model.GradeMonthlyFeeSyncStatus
@@ -129,7 +130,8 @@ class OutboxSyncWorker(
                     "HOMEWORK" -> 9
                     "PAYMENT" -> 10
                     "PAYMENT_TRANSACTION" -> 10
-                    else -> 11
+                    "GRADE_FEE_APPLY" -> 11
+                    else -> 12
                 }
             } else {
                 when (entity) {
@@ -171,6 +173,7 @@ class OutboxSyncWorker(
             var retryable = 0
             var permanent = 0
             var syncedGradeFeeOrStudent = false
+            val appliedFeePeriods = mutableSetOf<Pair<Int, Int>>()
 
             for (op in pendingOps) {
                 if (!sessionChecker(teacherId)) {
@@ -178,6 +181,16 @@ class OutboxSyncWorker(
                 }
                 if (op.teacherId != teacherId) {
                     continue
+                }
+                if (op.entityType.equals("GRADE_FEE_APPLY", ignoreCase = true)) {
+                    val hasUnsyncedPrerequisites = outboxDao.getUnsyncedOperationsForTeacher(teacherId).any { other ->
+                        other.id != op.id && other.entityType.uppercase() in setOf(
+                            "GRADE", "GRADE_MONTHLY_FEE", "GROUP", "STUDENT", "PAYMENT", "PAYMENT_TRANSACTION"
+                        )
+                    }
+                    if (hasUnsyncedPrerequisites) {
+                        continue
+                    }
                 }
                 // Atomic compare-and-set prevents two workers from sending the same op.
                 if (outboxDao.claimOperation(op.id, teacherId) != 1) continue
@@ -191,6 +204,11 @@ class OutboxSyncWorker(
                         val type = latest.entityType.uppercase()
                         if (type == "GRADE_MONTHLY_FEE" || (type == "STUDENT" && latest.operationType.equals("INSERT", true))) {
                             syncedGradeFeeOrStudent = true
+                        }
+                        if (type == "GRADE_FEE_APPLY") {
+                            runCatching {
+                                json.decodeFromString<ApplyGradeMonthlyFeeToPeriodRpcRequest>(latest.payload)
+                            }.getOrNull()?.let { appliedFeePeriods.add(it.year to it.month) }
                         }
                     } else {
                         Log.w(TAG, "Outbox op ${latest.id} changed during sync; preserving the newer local operation.")
@@ -230,10 +248,10 @@ class OutboxSyncWorker(
             if (syncedGradeFeeOrStudent && sessionChecker(teacherId)) {
                 val remainingDependencies = outboxDao.getUnsyncedOperationsForTeacher(teacherId).any { op ->
                     val type = op.entityType.uppercase()
-                    type == "GRADE" || type == "GRADE_MONTHLY_FEE" || type == "STUDENT"
+                    type == "GRADE" || type == "GRADE_MONTHLY_FEE" || type == "STUDENT" || type == "GRADE_FEE_APPLY"
                 }
-                if (!remainingDependencies) {
-                    val period = java.time.YearMonth.now()
+                val period = java.time.YearMonth.now()
+                if (!remainingDependencies && (period.year to period.monthValue) !in appliedFeePeriods) {
                     runCatching {
                         remotes.paymentRemote.ensureTeacherMonthlyPaymentDues(
                             teacherId = teacherId,
@@ -254,7 +272,13 @@ class OutboxSyncWorker(
         }
 
         private fun isNonRetryableError(e: Exception): Boolean {
-            return e is SecurityException || e is IllegalArgumentException
+            if (e is SecurityException || e is IllegalArgumentException) return true
+            val msg = e.message?.lowercase().orEmpty()
+            return msg.contains("paid_amount") ||
+                msg.contains("أقل من") ||
+                msg.contains("cannot reduce") ||
+                msg.contains("p0001") ||
+                msg.contains("42501")
         }
 
         private fun isDuplicateKeyError(e: Exception): Boolean {
@@ -317,6 +341,22 @@ class OutboxSyncWorker(
                         lastError = null
                     )
                     db.gradeMonthlyFeeDao().upsertFee(saved.toEntity())
+                }
+
+                "GRADE_FEE_APPLY" -> if (opType == "APPLY_TO_PERIOD") {
+                    val req = json.decodeFromString<ApplyGradeMonthlyFeeToPeriodRpcRequest>(op.payload)
+                        .copy(teacherId = teacherId)
+                    remotes.paymentRemote.applyGradeMonthlyFeeToPeriod(
+                        teacherId = teacherId,
+                        gradeId = req.gradeId,
+                        year = req.year,
+                        month = req.month,
+                        monthlyFee = req.monthlyFee
+                    )
+                    val refreshed = remotes.paymentRemote.fetchMonthlyPayments(teacherId, req.year, req.month)
+                    if (refreshed.isNotEmpty()) {
+                        db.paymentDao().upsertPayments(refreshed.map { it.toEntity() })
+                    }
                 }
 
                 "GROUP" -> when (opType) {
