@@ -197,5 +197,5 @@ class SmartPaymentsRepositoryAdapter(
         )
 
     private fun receiptNumber(transactionId: String): String =
-        "MAD-${transactionId.take(8).uppercase(Locale.ROOT)}"
+        "LP-${transactionId.replace("-", "").uppercase(Locale.ROOT)}"
 }
