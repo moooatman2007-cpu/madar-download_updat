@@ -134,6 +134,12 @@ data class LessonPayment(
 ) {
     val remainingAmount: Double get() = (amount - paidAmount).coerceAtLeast(0.0)
     val isPartiallyPaid: Boolean get() = paidAmount > 0.0 && remainingAmount > 0.0
+    val paymentStatus: String
+        get() = when {
+            isPaid || (amount > 0.0 && remainingAmount <= 0.0001) -> "PAID"
+            paidAmount > 0.0001 -> "PARTIAL"
+            else -> "UNPAID"
+        }
 }
 
 private fun parseIsoToMillis(isoString: String?): Long {
