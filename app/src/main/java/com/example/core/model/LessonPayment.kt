@@ -112,7 +112,9 @@ data class PaymentTransaction(
 
 data class PaymentRecordResult(
     val payment: LessonPayment,
-    val transaction: PaymentTransaction
+    val transaction: PaymentTransaction,
+    /** True while the immutable transaction is waiting in the local Outbox for remote sync. */
+    val isPendingSync: Boolean = false
 )
 
 data class LessonPayment(
