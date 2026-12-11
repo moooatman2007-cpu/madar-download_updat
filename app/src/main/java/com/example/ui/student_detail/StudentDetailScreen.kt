@@ -54,6 +54,7 @@ import com.example.ui.student_detail.tabs.RecitationsTab
 import com.example.ui.student_detail.tabs.FollowUpSummaryCard
 import com.example.ui.student_detail.tabs.StudentProfileInfoTab
 import com.example.ui.student_detail.tabs.YearProgressTab
+import com.example.ui.student_detail.StudentRecordOverviewDashboard
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.Dimens
 import kotlinx.coroutines.flow.collectLatest
@@ -251,6 +252,30 @@ fun StudentDetailScreen(
                     item {
                         when (uiState.selectedTab) {
                             StudentDetailTab.OVERVIEW -> {
+                                val overviewMetrics = remember(
+                                    uiState.globalAttendances,
+                                    uiState.globalExams,
+                                    uiState.globalRecitations,
+                                    uiState.globalHomeworks,
+                                    uiState.studentPaymentHistory
+                                ) {
+                                    StudentRecordAnalyzer.overviewMetrics(
+                                        today = java.time.LocalDate.now(),
+                                        attendance = uiState.globalAttendances,
+                                        exams = uiState.globalExams,
+                                        recitations = uiState.globalRecitations,
+                                        homework = uiState.globalHomeworks,
+                                        payments = uiState.studentPaymentHistory
+                                    )
+                                }
+                                StudentRecordOverviewDashboard(
+                                    student = student,
+                                    grade = uiState.grade,
+                                    group = uiState.group,
+                                    metrics = overviewMetrics,
+                                    onSelectTab = viewModel::selectTab,
+                                    modifier = Modifier.padding(bottom = Dimens.Spacing16)
+                                )
                                 val followUp = remember(
                                     uiState.globalAttendances,
                                     uiState.globalExams,

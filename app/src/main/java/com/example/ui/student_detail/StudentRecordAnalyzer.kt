@@ -167,7 +167,63 @@ object StudentRecordAnalyzer {
         }
     }
 
-    /** The school year runs from September to August. Months without any record are skipped. */
+    
+data class StudentOverviewMetrics(
+    val attendanceRate: Int?,
+    val attendancePresent: Int,
+    val attendanceAbsent: Int,
+    val examAverage: Int?,
+    val examCount: Int,
+    val recitationAverage: Int?,
+    val recitationCount: Int,
+    val homeworkCompleted: Int,
+    val homeworkTotal: Int,
+    val homeworkRate: Int?,
+    val paymentRemaining: Double,
+    val overduePaymentMonths: Int,
+    val followUpRecordCount: Int
+)
+
+fun overviewMetrics(
+    today: LocalDate,
+    attendance: List<Attendance>,
+    exams: List<Exam>,
+    recitations: List<Recitation>,
+    homework: List<Homework>,
+    payments: List<LessonPayment>
+): StudentOverviewMetrics {
+    val recentAttendance = attendance.filter { within(it.date, today, ATTENDANCE_WINDOW_DAYS) }
+    val present = recentAttendance.count {
+        it.status == AttendanceStatus.PRESENT || it.status == AttendanceStatus.LATE
+    }
+    val absent = recentAttendance.count { it.status == AttendanceStatus.ABSENT }
+    val examPercentages = exams.mapNotNull { percent(it.score, it.maxScore) }
+    val recitationPercentages = recitations.mapNotNull { percent(it.score, it.maxScore) }
+    val homeworkCompleted = homework.count { it.status == HomeworkStatus.COMPLETED }
+    val currentMonth = YearMonth.from(today)
+    val overdue = payments.filter {
+        it.month in 1..12 && it.remainingAmount > 0.0 &&
+            YearMonth.of(it.year, it.month).isBefore(currentMonth)
+    }
+    return StudentOverviewMetrics(
+        attendanceRate = recentAttendance.takeIf { it.isNotEmpty() }?.let { present * 100 / it.size },
+        attendancePresent = present,
+        attendanceAbsent = absent,
+        examAverage = examPercentages.takeIf { it.isNotEmpty() }?.average()?.toInt(),
+        examCount = exams.size,
+        recitationAverage = recitationPercentages.takeIf { it.isNotEmpty() }?.average()?.toInt(),
+        recitationCount = recitations.size,
+        homeworkCompleted = homeworkCompleted,
+        homeworkTotal = homework.size,
+        homeworkRate = homework.takeIf { it.isNotEmpty() }?.let { homeworkCompleted * 100 / it.size },
+        paymentRemaining = payments.sumOf { it.remainingAmount },
+        overduePaymentMonths = overdue.size,
+        followUpRecordCount = attendance.size + exams.size + recitations.size + homework.size
+    )
+}
+
+/** The school year runs from September to August. Months without any record are skipped. */
+
     fun schoolYear(
         today: LocalDate,
         attendance: List<Attendance>,

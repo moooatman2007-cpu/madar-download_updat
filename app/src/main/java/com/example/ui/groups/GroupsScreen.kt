@@ -41,7 +41,8 @@ fun GroupsScreen(
     onNavigateBack: () -> Unit,
     onStartAttendance: (String, String) -> Unit,
     viewModel: GroupsViewModel = viewModel(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onManageAssessments: (String) -> Unit = {}
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var isStageFilterExpanded by remember { mutableStateOf(false) }
@@ -279,7 +280,8 @@ fun GroupsScreen(
                             onEdit = { viewModel.openEditDialog(group) },
                             onDelete = { viewModel.requestDeleteGroup(group) },
                             onToggleActive = { viewModel.toggleGroupActive(group) },
-                            onStartAttendance = { onStartAttendance(group.id, group.name) }
+                            onStartAttendance = { onStartAttendance(group.id, group.name) },
+                            onManageAssessments = { onManageAssessments(group.id) }
                         )
                     }
                 }
@@ -409,7 +411,8 @@ fun GroupCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
     onToggleActive: () -> Unit,
-    onStartAttendance: () -> Unit
+    onStartAttendance: () -> Unit,
+    onManageAssessments: () -> Unit = {}
 ) {
     Card(
         modifier = Modifier.fillMaxWidth().testTag("group_card_${group.id}"),
@@ -551,28 +554,28 @@ fun GroupCard(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                Button(
-                    onClick = onStartAttendance,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = EmeraldGreen,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    modifier = Modifier.testTag("attendance_group_btn_${group.id}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CheckCircle,
-                        contentDescription = "حضور المجموعة",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "تسجيل الحضور",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onManageAssessments,
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("group_assessments_btn_${group.id}")
+                    ) {
+                        Icon(Icons.Default.Assignment, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("الامتحانات والواجبات", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                    Button(
+                        onClick = onStartAttendance,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen, contentColor = Color.White),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("attendance_group_btn_${group.id}")
+                    ) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = "حضور المجموعة", modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("تسجيل الحضور", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }

@@ -56,6 +56,7 @@ import com.example.ui.students.StudentBarcodesScreen
 import com.example.ui.attendance.FastAttendanceScreen
 import com.example.ui.start_lesson.StartLessonScreen
 import com.example.ui.groups.GroupsScreen
+import com.example.ui.groups.GroupAssessmentScreen
 import com.example.ui.calendar.LessonCalendarScreen
 import com.example.ui.payments.PaymentManagementScreen
 import com.example.ui.grades.GradesScreen
@@ -554,7 +555,20 @@ fun MainAppNavigation(
                     onNavigateBack = { navController.popBackStack() },
                     onStartAttendance = { groupId, groupName ->
                         navController.navigate(Screen.FastAttendance.createRoute(null, groupId, groupName))
+                    },
+                    onManageAssessments = { groupId ->
+                        navController.navigate(Screen.GroupAssessments.createRoute(groupId))
                     }
+                )
+            }
+
+            composable(
+                route = Screen.GroupAssessments.route,
+                arguments = listOf(navArgument("groupId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                GroupAssessmentScreen(
+                    groupId = backStackEntry.arguments?.getString("groupId").orEmpty(),
+                    onNavigateBack = { navController.popBackStack() }
                 )
             }
 

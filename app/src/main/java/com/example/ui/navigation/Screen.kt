@@ -56,6 +56,9 @@ sealed class Screen(val route: String) {
     data object LessonCalendar : Screen("lesson_calendar")
     data object Payments : Screen("payments")
     data object Groups : Screen("groups")
+    data object GroupAssessments : Screen("group_assessments/{groupId}") {
+        fun createRoute(groupId: String): String = "group_assessments/$groupId"
+    }
     data object Grades : Screen("grades")
     data object AddGroup : Screen("add_group")
     data object EditGroup : Screen("edit_group/{groupId}") {
