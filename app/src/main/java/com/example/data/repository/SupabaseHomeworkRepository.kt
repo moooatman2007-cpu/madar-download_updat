@@ -276,6 +276,37 @@ class SupabaseHomeworkRepository(
         }
     }.flowOn(ioDispatcher)
 
+    override suspend fun refreshHomeworkForStudent(studentId: String): Result<Unit> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        try {
+            val list = remoteDataSource.fetchHomeworkForStudent(teacherId, studentId)
+            if (!isStillAuthorized(teacherId)) {
+                clearCache()
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة."))
+            }
+            val pendingIds = outboxDaoProvider()
+                ?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("HOMEWORK", ignoreCase = true) }
+                ?.map { it.entityId }
+                ?.toSet()
+                ?: emptySet()
+            val safeRemote = list.filterNot { it.homeworkId in pendingIds }
+            if (safeRemote.isNotEmpty()) {
+                homeworkDaoProvider()?.upsertHomeworkList(safeRemote.map { it.toEntity() })
+            }
+            replaceScopedHomeworkInMemory(teacherId, safeRemote) {
+                it.studentId == studentId && it.homeworkId !in pendingIds
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("SupabaseHomeworkRepository", "refreshHomeworkForStudent failed: ${e.javaClass.simpleName}")
+            Result.failure(e)
+        }
+    }
+
     override suspend fun fetchHomeworkForStudentByMonthResult(
         studentId: String,
         year: Int,

@@ -5,6 +5,9 @@ import com.example.core.model.MonthlyReport
 import com.example.core.model.StudentMonthlyPerformance
 
 interface MonthlyReportRepository {
+    /** All monthly reports (teacher notes) of one student, newest first. */
+    suspend fun fetchReportsForStudentResult(studentId: String): Result<List<MonthlyReport>> =
+        Result.success(emptyList())
     suspend fun getMonthlyReport(studentId: String, year: Int, month: Int): MonthlyReport?
     suspend fun fetchMonthlyReportResult(studentId: String, year: Int, month: Int): Result<MonthlyReport?> =
         runCatching { getMonthlyReport(studentId, year, month) }

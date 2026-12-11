@@ -38,6 +38,8 @@ import com.example.util.toArabicErrorMessage
 import android.content.Context
 import java.time.YearMonth
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -64,7 +66,8 @@ enum class StudentDetailTab(val titleAr: String) {
     EXAMS("الامتحانات"),
     PAYMENTS("الدفع الشهري"),
     HOMEWORK("الواجبات"),
-    MONTHLY_REPORT("التقرير الشهري")
+    MONTHLY_REPORT("التقرير الشهري"),
+    YEAR_PROGRESS("تطور السنة")
 }
 
 data class StudentDetailUiState(
@@ -132,6 +135,11 @@ data class StudentDetailUiState(
     val studentMonthlyPerformance: StudentMonthlyPerformance? = null,
     val teacherMonthlyNote: String = "",
     val isSavingReportNote: Boolean = false,
+
+    // Full student record
+    val allMonthlyReports: List<com.example.core.model.MonthlyReport> = emptyList(),
+    val isRefreshingHistory: Boolean = false,
+    val isHistoryIncomplete: Boolean = false,
 
     // Delete Student
     val showDeleteBottomSheet: Boolean = false,
@@ -300,6 +308,9 @@ class StudentDetailViewModel(
                     )
                 }
                 
+                // The student flows below read the local cache only, so pull the full history once.
+                launch { refreshFullHistory(studentId) }
+
                 // Observe default monthly fee setting
                 settingsJob?.cancel()
                 settingsJob = launch {
@@ -418,6 +429,29 @@ class StudentDetailViewModel(
                         error = "عذراً، لم يتم العثور على بيانات الطالب."
                     )
                 }
+            }
+        }
+    }
+
+    private suspend fun refreshFullHistory(studentId: String) {
+        _uiState.update { it.copy(isRefreshingHistory = true, isHistoryIncomplete = false) }
+        coroutineScope {
+            val results = listOf(
+                async { attendanceRepository.refreshAttendanceForStudent(studentId).isSuccess },
+                async { examRepository.refreshExamsForStudent(studentId).isSuccess },
+                async { recitationRepository.refreshRecitationsForStudent(studentId).isSuccess },
+                async { homeworkRepository.refreshHomeworkForStudent(studentId).isSuccess },
+                async { paymentRepository.fetchPaymentsForStudentHistoryResult(studentId).isSuccess },
+                async {
+                    val reports = monthlyReportRepository.fetchReportsForStudentResult(studentId)
+                    reports.getOrNull()?.let { list ->
+                        _uiState.update { it.copy(allMonthlyReports = list) }
+                    }
+                    reports.isSuccess
+                }
+            ).awaitAll()
+            _uiState.update {
+                it.copy(isRefreshingHistory = false, isHistoryIncomplete = results.any { ok -> !ok })
             }
         }
     }
@@ -1204,6 +1238,9 @@ class StudentDetailViewModel(
             _uiState.update { it.copy(isSavingReportNote = false) }
             if (result.isSuccess) {
                 _events.emit(StudentDetailEvent.ShowMessage("تم حفظ التقرير الشهري وملاحظات المدرس بنجاح"))
+                monthlyReportRepository.fetchReportsForStudentResult(studentId).getOrNull()?.let { list ->
+                    _uiState.update { it.copy(allMonthlyReports = list) }
+                }
                 refreshCurrentTabData()
             } else {
                 val errorMsg = result.exceptionOrNull()?.message ?: "تعذر حفظ التقرير الشهري"

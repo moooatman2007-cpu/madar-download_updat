@@ -9,6 +9,8 @@ import com.example.core.model.SyncResult
 import kotlinx.coroutines.flow.Flow
 
 interface AttendanceRepository {
+    /** Pulls the student's whole history from the server into the local cache. */
+    suspend fun refreshAttendanceForStudent(studentId: String): Result<Unit> = Result.success(Unit)
     fun getAttendanceForStudent(studentId: String): Flow<List<Attendance>>
     fun getAttendanceForStudentByMonth(studentId: String, year: Int, month: Int): Flow<List<Attendance>>
     suspend fun getAttendanceSummaryForStudent(studentId: String, year: Int, month: Int): AttendanceSummary

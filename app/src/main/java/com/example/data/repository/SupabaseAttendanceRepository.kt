@@ -375,6 +375,36 @@ class SupabaseAttendanceRepository(
         }
     }.flowOn(ioDispatcher)
 
+    override suspend fun refreshAttendanceForStudent(studentId: String): Result<Unit> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        try {
+            val list = remoteDataSource.fetchAttendanceForStudent(teacherId, studentId)
+            if (!isStillAuthorized(teacherId)) {
+                clearCache()
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة."))
+            }
+            val pendingKeys = pendingAttendanceKeys(teacherId)
+            val safeRemote = list.filterNot { "${it.studentId}_${it.date}" in pendingKeys || it.attendanceId in pendingKeys }
+            val dao = attendanceDaoProvider()
+            if (dao != null && safeRemote.isNotEmpty()) {
+                transactionRunner {
+                    safeRemote.forEach { dao.reconcileAttendance(teacherId, it.toEntity()) }
+                }
+            }
+            replaceScopedAttendanceInMemory(teacherId, safeRemote) {
+                it.studentId == studentId &&
+                    "${it.studentId}_${it.date}" !in pendingKeys && it.attendanceId !in pendingKeys
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("SupabaseAttendanceRepository", "refreshAttendanceForStudent failed: ${e.javaClass.simpleName}")
+            Result.failure(e)
+        }
+    }
+
     override suspend fun fetchAttendanceForStudentByMonthResult(
         studentId: String,
         year: Int,
