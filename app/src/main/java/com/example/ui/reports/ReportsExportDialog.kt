@@ -39,6 +39,11 @@ fun ReportsExportDialog(
     onDismiss: () -> Unit,
     onExport: (ReportExportKind, Boolean) -> Unit
 ) {
+    val usesMonthlySelection = state.isMonthlyReportMode ||
+        state.activeQuickAction == QuickActionType.MONTHLY_REPORTS
+    val reportMonth = if (usesMonthlySelection) state.selectedMonth else state.selectedDate.monthValue
+    val reportYear = if (usesMonthlySelection) state.selectedYear else state.selectedDate.year
+
     val choices = listOf(
         ReportExportChoice(
             ReportExportKind.ALL_STUDENTS_MONTHLY_PDF,
@@ -91,7 +96,7 @@ fun ReportsExportDialog(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("حفظ ومشاركة التقارير", fontWeight = FontWeight.Bold)
                 Text(
-                    "الفترة: ${state.selectedMonth}/${state.selectedYear}",
+                    "الفترة: $reportMonth/$reportYear",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

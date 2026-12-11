@@ -81,7 +81,13 @@ object ReportsExportService {
         kind: ReportExportKind,
         state: ReportsUiState
     ): ReportExportArtifact {
-        val month = YearMonth.of(state.selectedYear, state.selectedMonth.coerceIn(1, 12))
+        val usesMonthlySelection = state.isMonthlyReportMode ||
+            state.activeQuickAction == com.example.ui.reports.QuickActionType.MONTHLY_REPORTS
+        val month = if (usesMonthlySelection) {
+            YearMonth.of(state.selectedYear, state.selectedMonth.coerceIn(1, 12))
+        } else {
+            YearMonth.of(state.selectedDate.year, state.selectedDate.monthValue)
+        }
         val snapshot = loadSnapshot(state, month)
         return when (kind) {
             ReportExportKind.ALL_STUDENTS_MONTHLY_PDF -> createAllStudentsPdfZip(context, snapshot, month)
