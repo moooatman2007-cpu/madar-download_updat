@@ -300,6 +300,32 @@ class SupabaseRecitationRepository(
         }
     }.flowOn(ioDispatcher)
 
+    override suspend fun refreshRecitationsForStudent(studentId: String): Result<Unit> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        try {
+            val list = remoteDataSource.fetchRecitationsForStudent(teacherId, studentId)
+            if (!isStillAuthorized(teacherId)) {
+                clearCache()
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة."))
+            }
+            val pendingIds = pendingRecitationIds(teacherId)
+            val safeRemote = list.filterNot { it.recitationId in pendingIds }
+            if (safeRemote.isNotEmpty()) {
+                recitationDaoProvider()?.upsertRecitations(safeRemote.map { it.toEntity() })
+            }
+            replaceScopedRecitationsInMemory(teacherId, safeRemote) {
+                it.studentId == studentId && it.recitationId !in pendingIds
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("SupabaseRecitationRepository", "refreshRecitationsForStudent failed: ${e.javaClass.simpleName}")
+            Result.failure(e)
+        }
+    }
+
     override suspend fun fetchRecitationsForStudentByMonthResult(
         studentId: String,
         year: Int,

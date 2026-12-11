@@ -6,6 +6,8 @@ import com.example.core.model.SyncResult
 import kotlinx.coroutines.flow.Flow
 
 interface RecitationRepository {
+    /** Pulls the student's whole history from the server into the local cache. */
+    suspend fun refreshRecitationsForStudent(studentId: String): Result<Unit> = Result.success(Unit)
     fun getRecitationsForStudent(studentId: String): Flow<List<Recitation>>
     fun getRecitationsForStudentByMonth(studentId: String, year: Int, month: Int): Flow<List<Recitation>>
     suspend fun getRecitationSummaryForStudent(studentId: String, year: Int, month: Int): RecitationSummary

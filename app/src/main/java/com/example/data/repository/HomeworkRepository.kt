@@ -6,6 +6,8 @@ import com.example.core.model.SyncResult
 import kotlinx.coroutines.flow.Flow
 
 interface HomeworkRepository {
+    /** Pulls the student's whole history from the server into the local cache. */
+    suspend fun refreshHomeworkForStudent(studentId: String): Result<Unit> = Result.success(Unit)
     fun getHomeworkForStudent(studentId: String): Flow<List<Homework>>
     fun getHomeworkForStudentByMonth(studentId: String, year: Int, month: Int): Flow<List<Homework>>
     suspend fun fetchHomeworkForStudentByMonthResult(studentId: String, year: Int, month: Int): Result<List<Homework>> =

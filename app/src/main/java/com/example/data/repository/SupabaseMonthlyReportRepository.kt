@@ -19,6 +19,7 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 interface MonthlyReportRemoteDataSource {
+    suspend fun fetchReportsForStudent(teacherId: String, studentId: String): List<MonthlyReport> = emptyList()
     suspend fun fetchMonthlyReport(teacherId: String, studentId: String, year: Int, month: Int): SupabaseMonthlyReportDto?
     suspend fun updateMonthlyReport(teacherId: String, reportId: String, dto: SupabaseMonthlyReportDto): MonthlyReport
     suspend fun insertMonthlyReport(dto: SupabaseMonthlyReportDto): MonthlyReport
@@ -46,6 +47,18 @@ class SupabaseMonthlyReportRemoteDataSource(
                 }
             }
             .decodeSingleOrNull<SupabaseMonthlyReportDto>()
+    }
+
+    override suspend fun fetchReportsForStudent(teacherId: String, studentId: String): List<MonthlyReport> {
+        return client.postgrest["monthly_reports"]
+            .select {
+                filter {
+                    eq("student_id", studentId)
+                    eq("teacher_id", teacherId)
+                }
+            }
+            .decodeList<SupabaseMonthlyReportDto>()
+            .map { it.toMonthlyReport() }
     }
 
     override suspend fun updateMonthlyReport(
@@ -135,6 +148,25 @@ class SupabaseMonthlyReportRepository(
     fun clearCache() {
         // Pure Online-Only: no persistent or stale report cache stored locally
     }
+
+    override suspend fun fetchReportsForStudentResult(studentId: String): Result<List<MonthlyReport>> =
+        withContext(ioDispatcher) {
+            val teacherId = resolveActiveTeacherId()
+                ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+            try {
+                val reports = remoteDataSource.fetchReportsForStudent(teacherId, studentId)
+                    .sortedWith(compareByDescending<MonthlyReport> { it.year }.thenByDescending { it.month })
+                if (!isStillAuthorized(teacherId)) {
+                    return@withContext Result.failure(IllegalStateException("انتهت الجلسة."))
+                }
+                Result.success(reports)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("SupabaseMonthlyReportRepo", "fetchReportsForStudent failed: ${e.javaClass.simpleName}")
+                Result.failure(e)
+            }
+        }
 
     override suspend fun fetchMonthlyReportResult(
         studentId: String,

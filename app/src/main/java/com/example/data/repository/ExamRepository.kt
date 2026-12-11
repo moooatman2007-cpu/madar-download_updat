@@ -6,6 +6,8 @@ import com.example.core.model.SyncResult
 import kotlinx.coroutines.flow.Flow
 
 interface ExamRepository {
+    /** Pulls the student's whole history from the server into the local cache. */
+    suspend fun refreshExamsForStudent(studentId: String): Result<Unit> = Result.success(Unit)
     fun getExamsForStudent(studentId: String): Flow<List<Exam>>
     fun getExamsForStudentByMonth(studentId: String, year: Int, month: Int): Flow<List<Exam>>
     suspend fun getExamSummaryForStudent(studentId: String, year: Int, month: Int): ExamSummary

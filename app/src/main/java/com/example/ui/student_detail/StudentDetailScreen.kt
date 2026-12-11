@@ -51,7 +51,9 @@ import com.example.ui.student_detail.tabs.HomeworkTab
 import com.example.ui.student_detail.tabs.MonthlyReportTab
 import com.example.ui.student_detail.tabs.PaymentsTab
 import com.example.ui.student_detail.tabs.RecitationsTab
+import com.example.ui.student_detail.tabs.FollowUpSummaryCard
 import com.example.ui.student_detail.tabs.StudentProfileInfoTab
+import com.example.ui.student_detail.tabs.YearProgressTab
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.Dimens
 import kotlinx.coroutines.flow.collectLatest
@@ -80,7 +82,8 @@ fun StudentDetailScreen(
             ),
             "المالية والتقارير" to listOf(
                 StudentDetailTab.PAYMENTS,
-                StudentDetailTab.MONTHLY_REPORT
+                StudentDetailTab.MONTHLY_REPORT,
+                StudentDetailTab.YEAR_PROGRESS
             )
         )
     }
@@ -248,6 +251,29 @@ fun StudentDetailScreen(
                     item {
                         when (uiState.selectedTab) {
                             StudentDetailTab.OVERVIEW -> {
+                                val followUp = remember(
+                                    uiState.globalAttendances,
+                                    uiState.globalExams,
+                                    uiState.globalRecitations,
+                                    uiState.globalHomeworks,
+                                    uiState.studentPaymentHistory
+                                ) {
+                                    StudentRecordAnalyzer.followUp(
+                                        today = java.time.LocalDate.now(),
+                                        attendance = uiState.globalAttendances,
+                                        exams = uiState.globalExams,
+                                        recitations = uiState.globalRecitations,
+                                        homework = uiState.globalHomeworks,
+                                        payments = uiState.studentPaymentHistory
+                                    )
+                                }
+                                FollowUpSummaryCard(
+                                    summary = followUp,
+                                    isRefreshing = uiState.isRefreshingHistory,
+                                    isIncomplete = uiState.isHistoryIncomplete,
+                                    onSelectTab = viewModel::selectTab,
+                                    modifier = Modifier.padding(bottom = Dimens.Spacing16)
+                                )
                                 StudentProfileInfoTab(
                                     student = student,
                                     grade = uiState.grade,
@@ -337,6 +363,27 @@ fun StudentDetailScreen(
                                     onAddHomework = viewModel::openAddHomeworkDialog,
                                     onEditHomework = viewModel::openEditHomeworkDialog,
                                     onDeleteHomework = viewModel::confirmDeleteHomework
+                                )
+                            }
+                            StudentDetailTab.YEAR_PROGRESS -> {
+                                YearProgressTab(
+                                    progress = StudentRecordAnalyzer.schoolYear(
+                                        today = java.time.LocalDate.now(),
+                                        attendance = uiState.globalAttendances,
+                                        exams = uiState.globalExams,
+                                        recitations = uiState.globalRecitations,
+                                        homework = uiState.globalHomeworks
+                                    ),
+                                    notes = StudentRecordAnalyzer.teacherNotes(
+                                        reports = uiState.allMonthlyReports,
+                                        attendance = uiState.globalAttendances,
+                                        exams = uiState.globalExams,
+                                        recitations = uiState.globalRecitations,
+                                        homework = uiState.globalHomeworks
+                                    ),
+                                    isRefreshing = uiState.isRefreshingHistory,
+                                    isIncomplete = uiState.isHistoryIncomplete,
+                                    onAddNote = { viewModel.selectTab(StudentDetailTab.MONTHLY_REPORT) }
                                 )
                             }
                             StudentDetailTab.MONTHLY_REPORT -> {

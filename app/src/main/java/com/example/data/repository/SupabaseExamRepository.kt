@@ -291,6 +291,37 @@ class SupabaseExamRepository(
         }
     }.flowOn(ioDispatcher)
 
+    override suspend fun refreshExamsForStudent(studentId: String): Result<Unit> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        try {
+            val list = remoteDataSource.fetchExamsForStudent(teacherId, studentId)
+            if (!isStillAuthorized(teacherId)) {
+                clearCache()
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة."))
+            }
+            val pendingIds = outboxDaoProvider()
+                ?.getUnsyncedOperationsForTeacher(teacherId)
+                ?.filter { it.entityType.equals("EXAM", ignoreCase = true) }
+                ?.map { it.entityId }
+                ?.toSet()
+                ?: emptySet()
+            val safeRemote = list.filterNot { it.examId in pendingIds }
+            if (safeRemote.isNotEmpty()) {
+                examDaoProvider()?.upsertExams(safeRemote.map { it.toEntity() })
+            }
+            replaceScopedExamsInMemory(teacherId, safeRemote) {
+                it.studentId == studentId && it.examId !in pendingIds
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("SupabaseExamRepository", "refreshExamsForStudent failed: ${e.javaClass.simpleName}")
+            Result.failure(e)
+        }
+    }
+
     override suspend fun fetchExamsForStudentByMonthResult(
         studentId: String,
         year: Int,
