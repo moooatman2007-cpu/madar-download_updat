@@ -525,19 +525,19 @@ class SupabasePaymentRepository(
         outboxScheduler()
         try {
             val remote = remoteDataSource.recordPayment(request)
-            if (!isStillAuthorized(teacherId)) return@withContext Result.success(PaymentRecordResult(updatedPayment, localTransaction))
+            if (!isStillAuthorized(teacherId)) return@withContext Result.success(PaymentRecordResult(updatedPayment, localTransaction, isPendingSync = true))
             val latest = outbox.getOperationById(outboxId)
             if (latest?.createdAt == now) transactionRunner {
                 dao.upsertSinglePayment(remote.payment.toEntity())
                 dao.upsertTransaction(remote.transaction.toEntity())
                 outbox.updateOperation(latest.copy(status = "SYNCED", lastError = null))
             }
-            Result.success(if (latest?.createdAt == now) remote else PaymentRecordResult(updatedPayment, localTransaction))
+            Result.success(if (latest?.createdAt == now) remote else PaymentRecordResult(updatedPayment, localTransaction, isPendingSync = true))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w("SupabasePaymentRepo", "recordPayment remains in Outbox for retry: ${e.message}")
-            Result.success(PaymentRecordResult(updatedPayment, localTransaction))
+            Result.success(PaymentRecordResult(updatedPayment, localTransaction, isPendingSync = true))
         }
         }
     }
