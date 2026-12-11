@@ -143,7 +143,9 @@ object ReportsExportService {
         val exams = repo.examRepository.getAllExamsForTeacher().first()
         val homework = repo.homeworkRepository.getHomeworkForTeacher().first()
         val teacher = runCatching { repo.teacherRepository.fetchCurrentTeacher() }.getOrNull()
+        val activeStudentIds = students.map { it.studentId }.toSet()
         val payments = repo.paymentRepository.getMonthlyPaymentsList(month.year, month.month)
+            .filter { it.studentId in activeStudentIds }
         return Snapshot(students, grades, groups, attendance, recitations, exams, homework, teacher, payments)
     }
 
@@ -374,9 +376,9 @@ object ReportsExportService {
         val studentNames = snapshot.students.associate { it.studentId to it.fullName }
         return SpreadsheetSheet(
             "حركات التحصيل",
-            listOf("رقم الحركة", "التاريخ", "اسم الطالب", "المبلغ", "طريقة الدفع", "ملاحظة", "رقم الإيصال"),
+            listOf("معرّف الحركة", "التاريخ", "اسم الطالب", "المبلغ", "طريقة الدفع", "ملاحظة"),
             transactions.map {
-                listOf(it.transactionId, it.paidAt, studentNames[it.studentId].orEmpty(), it.amount, it.paymentMethod, it.note.orEmpty(), "")
+                listOf(it.transactionId, it.paidAt, studentNames[it.studentId].orEmpty(), it.amount, it.paymentMethod, it.note.orEmpty())
             }
         )
     }
