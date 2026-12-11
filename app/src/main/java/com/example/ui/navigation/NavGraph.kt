@@ -57,7 +57,7 @@ import com.example.ui.attendance.FastAttendanceScreen
 import com.example.ui.start_lesson.StartLessonScreen
 import com.example.ui.groups.GroupsScreen
 import com.example.ui.calendar.LessonCalendarScreen
-import com.example.ui.payments.PaymentManagementScreen
+import com.example.ui.payments.SmartPaymentsScreen
 import com.example.ui.grades.GradesScreen
 import com.example.ui.subscription.SubscriptionPlansScreen
 import com.example.util.isAuthOrForbiddenError
@@ -401,7 +401,7 @@ fun MainAppNavigation(
             }
 
             composable(Screen.Payments.route) {
-                PaymentManagementScreen(onNavigateBack = { navController.popBackStack() })
+                SmartPaymentsScreen(onNavigateBack = { navController.popBackStack() })
             }
 
             // Students Destination
