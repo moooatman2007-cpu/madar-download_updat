@@ -107,7 +107,9 @@ data class PaymentTransaction(
     val note: String? = null,
     val idempotencyKey: String,
     val paidAt: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** True when this immutable transaction still has a pending Outbox operation. */
+    val isPendingSync: Boolean = false
 )
 
 data class PaymentRecordResult(
