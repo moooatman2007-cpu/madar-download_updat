@@ -340,8 +340,13 @@ class SmartPaymentsViewModel(
                 receiptsStudentName = row.fullName,
                 showReceipts = true
             )
-            val receipts = paymentAdapter.getReceipts(row)
-            mutableState.value = mutableState.value.copy(receipts = receipts, isLoading = false)
+            val result = runCatching { paymentAdapter.getReceipts(row) }
+            mutableState.value = mutableState.value.copy(
+                receipts = result.getOrDefault(emptyList()),
+                isLoading = false,
+                message = result.exceptionOrNull()?.localizedMessage
+                    ?: mutableState.value.message
+            )
         }
     }
 
