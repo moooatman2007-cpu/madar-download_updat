@@ -59,6 +59,13 @@ class TeacherMessagingRepository {
         val thread = getInbox().getOrThrow().firstOrNull { it.id == threadId }
             ?: error("هذه المحادثة غير متاحة لهذا المدرس.")
 
+        runCatching {
+            client.postgrest.rpc(
+                function = "mark_family_thread_read",
+                parameters = buildJsonObject { put("p_thread_id", threadId) },
+            )
+        }
+
         val messages = client.postgrest.rpc(
             function = "get_family_thread_messages",
             parameters = buildJsonObject {
@@ -69,12 +76,6 @@ class TeacherMessagingRepository {
         ).decodeList<TeacherFamilyMessageDto>()
 
         if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
-        runCatching {
-            client.postgrest.rpc(
-                function = "mark_family_thread_read",
-                parameters = buildJsonObject { put("p_thread_id", threadId) },
-            )
-        }
         thread.copy(messages = messages.reversed().map { it.toDomain() })
     }
 
