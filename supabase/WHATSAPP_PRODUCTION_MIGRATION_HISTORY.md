@@ -39,6 +39,21 @@ The following registered production migrations did not have a trustworthy, exact
 
 Other notification-related production records were found in the inventory, but their SQL bodies were not reconstructed from live schema snapshots. They remain source-history gaps unless their original migration artifacts are recovered. Do not infer or fabricate historical SQL based only on current function definitions.
 
+## Missing original sources — current-state snapshots only
+
+The exact historical SQL payloads for the following registered production migrations could not be recovered from the repository's branches or commit history:
+
+- `20261126201409_manual_whatsapp_notifications_only_production_ready`
+- `20261126203302_fix_manual_notification_request_claim`
+- `20261208180740_waha_trigger_function_privileges`
+
+To preserve the state that can be observed today, three **current-state reconstruction snapshots** were added under `supabase/production_migration_archive/reconstructed/`. They were generated from read-only production introspection on 12 December 2026:
+- Current manual-send gate columns and `claim_notification_event_v2_core` body.
+- Current `request_manual_whatsapp_notification` function body, including its latest WAHA ACK=-1 handling.
+- Current WAHA ACK trigger function body and observed execute ACL.
+
+These snapshots are **not original migrations** and are not byte-identical proof of what was run historically. They are not deployable SQL and must never be moved into `supabase/migrations/` or executed. The original historical SQL remains unavailable unless an original backup/export or migration artifact is found.
+
 ## Inventory counts and limits
 
 - Production: **143** registered migrations at audit time.
