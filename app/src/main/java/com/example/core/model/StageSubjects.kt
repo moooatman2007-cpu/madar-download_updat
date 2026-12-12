@@ -45,6 +45,7 @@ object StageSubjectCatalog {
 
     const val CUSTOM_SUBJECT_ID = "أخرى"
     const val CUSTOM_SUBJECT_LABEL = "مادة أخرى"
+    const val ALL_PRIMARY_SUBJECTS_LABEL = "جميع مواد المرحلة الابتدائية"
 
     val STAGE_OPTIONS: List<EducationalStageOption> = listOf(
         EducationalStageOption(
@@ -254,6 +255,10 @@ object StageSubjectCatalog {
         }
     }
 
+    fun isMultiSubjectStage(stage: String?): Boolean {
+        return canonicalStageId(stage) == EducationalStages.PRIMARY
+    }
+
     fun getStageOption(stage: String?): EducationalStageOption? {
         val id = canonicalStageId(stage) ?: return null
         return STAGE_OPTIONS.firstOrNull { it.id == id }
@@ -273,10 +278,23 @@ object StageSubjectCatalog {
         return if (includeOtherOption) base + OTHER_SUBJECT_OPTION else base
     }
 
+    fun getCatalogSubjectIds(stage: String?): List<String> {
+        return getSubjectsForStage(stage, includeOtherOption = false).map { it.id }
+    }
+
     fun isSubjectAllowedForStage(stage: String?, subjectId: String?): Boolean {
         if (subjectId.isNullOrBlank()) return false
         return getSubjectsForStage(stage, includeOtherOption = true)
             .any { it.id == subjectId.trim() }
+    }
+
+    fun isAllCatalogSubjectsSelected(
+        stage: String?,
+        selectedSubjectIds: Set<String>
+    ): Boolean {
+        if (!isMultiSubjectStage(stage)) return false
+        val catalogIds = getCatalogSubjectIds(stage)
+        return catalogIds.isNotEmpty() && catalogIds.all { it in selectedSubjectIds }
     }
 
     fun resolveFinalSubject(selectedSubjectId: String, customSubject: String): String {
@@ -285,6 +303,44 @@ object StageSubjectCatalog {
             customSubject.trim()
         } else {
             trimmedId
+        }
+    }
+
+    fun resolveFinalSubjects(
+        stage: String?,
+        selectedSubjectIds: Set<String>,
+        customSubject: String
+    ): List<String> {
+        if (selectedSubjectIds.isEmpty()) return emptyList()
+        val catalogIds = getCatalogSubjectIds(stage)
+        val normalizedSelected = selectedSubjectIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        val ordered = mutableListOf<String>()
+
+        catalogIds.forEach { catalogId ->
+            if (catalogId in normalizedSelected) {
+                ordered.add(catalogId)
+            }
+        }
+
+        if (CUSTOM_SUBJECT_ID in normalizedSelected) {
+            val trimmedCustom = customSubject.trim()
+            if (trimmedCustom.isNotEmpty()) {
+                ordered.add(trimmedCustom)
+            }
+        }
+
+        return if (isMultiSubjectStage(stage)) {
+            ordered.distinct()
+        } else {
+            ordered.take(1)
+        }
+    }
+
+    fun formatSubjectsDisplay(resolvedSubjects: List<String>): String {
+        return when (resolvedSubjects.size) {
+            0 -> ""
+            1 -> resolvedSubjects.first()
+            else -> resolvedSubjects.joinToString("، ")
         }
     }
 

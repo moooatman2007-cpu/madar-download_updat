@@ -213,6 +213,7 @@ fun WizardInputField(
     placeholder: String,
     palette: RegistrationPalette,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     inputTestTag: String? = null,
     errorText: String? = null,
     errorTestTag: String? = null,
@@ -225,6 +226,7 @@ fun WizardInputField(
     val focusRequester = remember { FocusRequester() }
     val borderColor = when {
         errorText != null -> palette.errorText
+        !enabled -> palette.inputBorder.copy(alpha = 0.6f)
         value.isNotBlank() -> palette.accentBlue.copy(alpha = 0.7f)
         else -> palette.inputBorder
     }
@@ -235,7 +237,7 @@ fun WizardInputField(
                 .fillMaxWidth()
                 .height(54.dp),
             shape = RoundedCornerShape(16.dp),
-            color = palette.inputBackground,
+            color = if (enabled) palette.inputBackground else palette.inputBackground.copy(alpha = 0.75f),
             border = BorderStroke(
                 width = if (errorText != null) 1.5.dp else 1.dp,
                 color = borderColor
@@ -245,6 +247,7 @@ fun WizardInputField(
                 modifier = Modifier
                     .fillMaxSize()
                     .clickable(
+                        enabled = enabled,
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
                     ) { focusRequester.requestFocus() }
@@ -259,10 +262,11 @@ fun WizardInputField(
                 BasicTextField(
                     value = value,
                     onValueChange = onValueChange,
+                    enabled = enabled,
                     singleLine = true,
                     textStyle = TextStyle(
                         fontSize = 14.sp,
-                        color = palette.textPrimary,
+                        color = if (enabled) palette.textPrimary else palette.textMuted,
                         fontWeight = FontWeight.Medium
                     ),
                     visualTransformation = visualTransformation,

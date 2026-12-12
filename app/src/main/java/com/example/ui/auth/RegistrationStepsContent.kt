@@ -15,6 +15,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -376,22 +378,34 @@ internal fun SubjectSelectionStep(
     state: RegistrationWizardState,
     palette: RegistrationPalette,
     onSubjectSelected: (String) -> Unit,
+    onSelectAllPrimarySubjects: () -> Unit = {},
+    onClearAllPrimarySubjects: () -> Unit = {},
     onCustomSubjectChange: (String) -> Unit,
     onSubmitStep: () -> Unit
 ) {
     val subjects = remember(state.educationalStage) {
         StageSubjectCatalog.getSubjectsForStage(state.educationalStage, includeOtherOption = true)
     }
+    val catalogSubjectsCount = remember(state.educationalStage) {
+        StageSubjectCatalog.getCatalogSubjectIds(state.educationalStage).size
+    }
     val stageTitle = StageSubjectCatalog.getStageOption(state.educationalStage)?.title ?: "المرحلة المختارة"
+    val isMultiSelect = state.isMultiSubjectStage
+    val selectedIds = state.effectiveSelectedSubjectIds
+    val selectedCount = selectedIds.size
     val rows = remember(subjects) { subjects.chunked(2) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         WizardStepTitleBlock(
-            title = "ما المادة التي تقوم بتدريسها؟",
-            subtitle = "اختر المادة المناسبة لتخصصك حتى نجهز لك تجربة مدار.",
+            title = if (isMultiSelect) "ما المواد التي تقوم بتدريسها؟" else "ما المادة التي تقوم بتدريسها؟",
+            subtitle = if (isMultiSelect) {
+                "يمكنك اختيار مادة واحدة أو أكثر، أو تحديد كل مواد المرحلة الابتدائية."
+            } else {
+                "اختر المادة المناسبة لتخصصك حتى نجهز لك تجربة مدار."
+            },
             palette = palette
         )
 
@@ -412,13 +426,96 @@ internal fun SubjectSelectionStep(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = "المواد المتاحة لـ $stageTitle",
+                    text = if (isMultiSelect) {
+                        "المواد المتاحة لـ $stageTitle (متعدد الاختيار)"
+                    } else {
+                        "المواد المتاحة لـ $stageTitle"
+                    },
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Bold,
                         fontSize = 12.sp
                     ),
                     color = palette.goldAccent
                 )
+            }
+        }
+
+        if (isMultiSelect) {
+            val allSelected = state.isAllPrimarySubjectsSelected
+            val selectAllBg by animateColorAsState(
+                targetValue = if (allSelected) {
+                    palette.navyPrimary.copy(alpha = if (palette.isDark) 0.28f else 0.08f)
+                } else {
+                    palette.elevatedSurface
+                },
+                animationSpec = tween(160),
+                label = "selectAllBg"
+            )
+            val selectAllBorder by animateColorAsState(
+                targetValue = if (allSelected) palette.navyPrimary else palette.goldBorder,
+                animationSpec = tween(160),
+                label = "selectAllBorder"
+            )
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 58.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onSelectAllPrimarySubjects)
+                    .testTag("primary_select_all_subjects_card"),
+                shape = RoundedCornerShape(16.dp),
+                color = selectAllBg,
+                border = BorderStroke(if (allSelected) 2.dp else 1.2.dp, selectAllBorder)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "اختيار كل مواد المرحلة الابتدائية",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            ),
+                            color = palette.textPrimary
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "تحديد المواد الأساسية ($catalogSubjectsCount مواد) بضغطة واحدة",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = palette.textSecondary
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(if (allSelected) palette.navyPrimary else Color.Transparent)
+                            .border(
+                                width = 2.dp,
+                                color = if (allSelected) palette.navyPrimary else palette.textMuted.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(7.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (allSelected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = palette.navyOnPrimary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -431,7 +528,8 @@ internal fun SubjectSelectionStep(
                     rowItems.forEach { subject ->
                         WizardSubjectCard(
                             option = subject,
-                            isSelected = state.selectedSubjectId == subject.id,
+                            isSelected = subject.id in selectedIds,
+                            isMultiSelect = isMultiSelect,
                             palette = palette,
                             onClick = { onSubjectSelected(subject.id) },
                             modifier = Modifier.weight(1f)
@@ -439,6 +537,74 @@ internal fun SubjectSelectionStep(
                     }
                     if (rowItems.size == 1) {
                         Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        if (isMultiSelect && selectedCount > 0) {
+            val summaryText = if (state.isAllPrimarySubjectsSelected) {
+                val customExtra = if (state.isCustomSubjectSelected) " + مادة أخرى" else ""
+                "تم اختيار ${StageSubjectCatalog.ALL_PRIMARY_SUBJECTS_LABEL} ($catalogSubjectsCount مواد)$customExtra"
+            } else {
+                val unit = when (selectedCount) {
+                    1 -> "مادة واحدة"
+                    2 -> "مادتين"
+                    in 3..10 -> "$selectedCount مواد"
+                    else -> "$selectedCount مادة"
+                }
+                "تم اختيار $unit"
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = palette.emeraldSoft,
+                border = BorderStroke(1.dp, palette.emerald.copy(alpha = 0.4f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("primary_selected_subjects_summary")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = palette.emerald,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = summaryText,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp
+                            ),
+                            color = palette.emerald
+                        )
+                    }
+
+                    TextButton(
+                        onClick = onClearAllPrimarySubjects,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("primary_clear_subjects_button")
+                    ) {
+                        Text(
+                            text = "مسح الكل",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.5.sp
+                            ),
+                            color = palette.textSecondary
+                        )
                     }
                 }
             }
@@ -488,6 +654,7 @@ internal fun SubjectSelectionStep(
 private fun WizardSubjectCard(
     option: SubjectOption,
     isSelected: Boolean,
+    isMultiSelect: Boolean,
     palette: RegistrationPalette,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
@@ -521,33 +688,33 @@ private fun WizardSubjectCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
+                .padding(horizontal = 10.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = activeAccent.copy(alpha = if (palette.isDark) 0.22f else 0.12f),
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(32.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = option.iconType.toVectorIcon(),
                         contentDescription = null,
                         tint = activeAccent,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(10.dp))
+            Spacer(modifier = Modifier.width(8.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = option.name,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                        fontSize = 13.sp,
-                        lineHeight = 18.sp
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp
                     ),
                     color = palette.textPrimary,
                     maxLines = 2,
@@ -562,6 +729,31 @@ private fun WizardSubjectCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+
+            if (isMultiSelect || isSelected) {
+                Spacer(modifier = Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(if (isMultiSelect) RoundedCornerShape(6.dp) else CircleShape)
+                        .background(if (isSelected) activeAccent else Color.Transparent)
+                        .border(
+                            width = 1.6.dp,
+                            color = if (isSelected) activeAccent else palette.textMuted.copy(alpha = 0.45f),
+                            shape = if (isMultiSelect) RoundedCornerShape(6.dp) else CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Default.Check,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
                 }
             }
         }
@@ -832,15 +1024,26 @@ internal fun ReviewAndSubmitStep(
 
                 HorizontalDivider(color = palette.cardBorder.copy(alpha = 0.7f))
 
-                ReviewInfoRow(
-                    label = "المادة الدراسية",
-                    value = state.resolvedSubject,
-                    icon = Icons.AutoMirrored.Filled.MenuBook,
-                    palette = palette,
-                    valueTag = "review_subject_value",
-                    editTag = "review_edit_subject_button",
-                    onEdit = { onEditStep(RegistrationStep.SUBJECT_SELECTION) }
-                )
+                val resolvedSubjects = state.resolvedSubjects
+                val isMultiSubjects = resolvedSubjects.size > 1 || state.isAllPrimarySubjectsSelected
+                if (isMultiSubjects) {
+                    ReviewMultiSubjectsRow(
+                        subjects = resolvedSubjects,
+                        isAllPrimarySelected = state.isAllPrimarySubjectsSelected,
+                        palette = palette,
+                        onEdit = { onEditStep(RegistrationStep.SUBJECT_SELECTION) }
+                    )
+                } else {
+                    ReviewInfoRow(
+                        label = "المادة الدراسية",
+                        value = state.resolvedSubject,
+                        icon = Icons.AutoMirrored.Filled.MenuBook,
+                        palette = palette,
+                        valueTag = "review_subject_value",
+                        editTag = "review_edit_subject_button",
+                        onEdit = { onEditStep(RegistrationStep.SUBJECT_SELECTION) }
+                    )
+                }
 
                 HorizontalDivider(color = palette.cardBorder.copy(alpha = 0.7f))
 
@@ -968,6 +1171,124 @@ private fun ReviewInfoRow(
                     maxLines = 1,
                     softWrap = false
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReviewMultiSubjectsRow(
+    subjects: List<String>,
+    isAllPrimarySelected: Boolean,
+    palette: RegistrationPalette,
+    onEdit: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.accentBlue.copy(alpha = if (palette.isDark) 0.2f else 0.1f),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = null,
+                            tint = palette.accentBlue,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "المواد الدراسية (${subjects.size})",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = palette.textMuted
+                    )
+                    if (isAllPrimarySelected) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = palette.goldSoft,
+                            border = BorderStroke(1.dp, palette.goldBorder),
+                            modifier = Modifier.testTag("review_all_primary_badge")
+                        ) {
+                            Text(
+                                text = StageSubjectCatalog.ALL_PRIMARY_SUBJECTS_LABEL,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.5.sp
+                                ),
+                                color = palette.goldAccent,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            TextButton(
+                onClick = onEdit,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                modifier = Modifier.testTag("review_edit_subject_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Edit,
+                    contentDescription = "تعديل المواد الدراسية",
+                    tint = palette.goldAccent,
+                    modifier = Modifier.size(14.dp)
+                )
+                Spacer(modifier = Modifier.width(3.dp))
+                Text(
+                    text = "تعديل",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    ),
+                    color = palette.goldAccent,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        FlowRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 44.dp)
+                .testTag("review_subject_value"),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            subjects.forEach { subjectName ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = palette.accentBlueSoft,
+                    border = BorderStroke(1.dp, palette.accentBlue.copy(alpha = 0.25f))
+                ) {
+                    Text(
+                        text = subjectName,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp
+                        ),
+                        color = palette.textPrimary,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
             }
         }
     }

@@ -23,8 +23,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 sealed interface AuthState {
     data object Loading : AuthState
@@ -52,7 +54,8 @@ data class SignUpMetadata(
     val fullName: String,
     val phone: String,
     val educationalStage: String,
-    val subject: String
+    val subject: String,
+    val subjects: List<String> = if (subject.isBlank()) emptyList() else listOf(subject)
 )
 
 data class RegistrationWizardState(
@@ -61,6 +64,7 @@ data class RegistrationWizardState(
     val phone: String = "",
     val educationalStage: String = "",
     val selectedSubjectId: String = "",
+    val selectedSubjectIds: Set<String> = emptySet(),
     val customSubject: String = "",
     val email: String = "",
     val password: String = "",
@@ -74,11 +78,31 @@ data class RegistrationWizardState(
     val passwordError: String? = null,
     val confirmPasswordError: String? = null
 ) {
+    val effectiveSelectedSubjectIds: Set<String>
+        get() = when {
+            selectedSubjectIds.isNotEmpty() -> selectedSubjectIds
+            selectedSubjectId.isNotBlank() -> setOf(selectedSubjectId)
+            else -> emptySet()
+        }
+
+    val isMultiSubjectStage: Boolean
+        get() = StageSubjectCatalog.isMultiSubjectStage(educationalStage)
+
     val isCustomSubjectSelected: Boolean
-        get() = selectedSubjectId.trim() == StageSubjectCatalog.CUSTOM_SUBJECT_ID
+        get() = StageSubjectCatalog.CUSTOM_SUBJECT_ID in effectiveSelectedSubjectIds
+
+    val isAllPrimarySubjectsSelected: Boolean
+        get() = StageSubjectCatalog.isAllCatalogSubjectsSelected(educationalStage, effectiveSelectedSubjectIds)
+
+    val resolvedSubjects: List<String>
+        get() = StageSubjectCatalog.resolveFinalSubjects(
+            stage = educationalStage,
+            selectedSubjectIds = effectiveSelectedSubjectIds,
+            customSubject = customSubject
+        )
 
     val resolvedSubject: String
-        get() = StageSubjectCatalog.resolveFinalSubject(selectedSubjectId, customSubject)
+        get() = StageSubjectCatalog.formatSubjectsDisplay(resolvedSubjects)
 
     val normalizedPhone: String
         get() = RegistrationValidators.validateAndNormalizeEgyptianPhone(phone).normalizedPhone
@@ -154,6 +178,9 @@ class SupabaseAuthGateway : AuthGateway {
                 put("phone", metadata.phone)
                 put("educational_stage", metadata.educationalStage)
                 put("subject", metadata.subject)
+                putJsonArray("subjects") {
+                    metadata.subjects.forEach { add(it) }
+                }
             }
         }
     }
@@ -287,8 +314,9 @@ class AuthViewModel @JvmOverloads constructor(
             state.copy(
                 educationalStage = canonicalStage,
                 stageError = null,
-                // Reset subject selection whenever the educational stage changes
+                // Reset subject selections whenever the educational stage changes to prevent cross-stage leakage
                 selectedSubjectId = if (stageChanged) "" else state.selectedSubjectId,
+                selectedSubjectIds = if (stageChanged) emptySet() else state.selectedSubjectIds,
                 customSubject = if (stageChanged) "" else state.customSubject,
                 subjectError = if (stageChanged) null else state.subjectError,
                 customSubjectError = if (stageChanged) null else state.customSubjectError
@@ -298,13 +326,76 @@ class AuthViewModel @JvmOverloads constructor(
 
     fun onRegSubjectSelected(subjectId: String) {
         _errorMessage.value = null
+        val trimmedId = subjectId.trim()
         _registrationState.update { state ->
-            val clearCustom = subjectId != StageSubjectCatalog.CUSTOM_SUBJECT_ID
+            if (!StageSubjectCatalog.isSubjectAllowedForStage(state.educationalStage, trimmedId)) {
+                return@update state.copy(
+                    subjectError = "المادة المختارة غير متوافقة مع المرحلة التعليمية الحالية"
+                )
+            }
+            if (StageSubjectCatalog.isMultiSubjectStage(state.educationalStage)) {
+                val currentIds = state.effectiveSelectedSubjectIds
+                val nextIds = if (trimmedId in currentIds) {
+                    currentIds - trimmedId
+                } else {
+                    currentIds + trimmedId
+                }
+                val hasCustom = StageSubjectCatalog.CUSTOM_SUBJECT_ID in nextIds
+                state.copy(
+                    selectedSubjectIds = nextIds,
+                    selectedSubjectId = nextIds.firstOrNull() ?: "",
+                    customSubject = if (hasCustom) state.customSubject else "",
+                    subjectError = null,
+                    customSubjectError = if (hasCustom) state.customSubjectError else null
+                )
+            } else {
+                val nextIds = setOf(trimmedId)
+                val clearCustom = trimmedId != StageSubjectCatalog.CUSTOM_SUBJECT_ID
+                state.copy(
+                    selectedSubjectIds = nextIds,
+                    selectedSubjectId = trimmedId,
+                    customSubject = if (clearCustom) "" else state.customSubject,
+                    subjectError = null,
+                    customSubjectError = if (clearCustom) null else state.customSubjectError
+                )
+            }
+        }
+    }
+
+    fun onRegSelectAllPrimarySubjects() {
+        _errorMessage.value = null
+        _registrationState.update { state ->
+            if (!StageSubjectCatalog.isMultiSubjectStage(state.educationalStage)) {
+                return@update state
+            }
+            val catalogIds = StageSubjectCatalog.getCatalogSubjectIds(state.educationalStage).toSet()
+            val currentIds = state.effectiveSelectedSubjectIds
+            val allSelected = catalogIds.isNotEmpty() && catalogIds.all { it in currentIds }
+            val nextIds = if (allSelected) {
+                currentIds - catalogIds
+            } else {
+                currentIds + catalogIds
+            }
+            val hasCustom = StageSubjectCatalog.CUSTOM_SUBJECT_ID in nextIds
             state.copy(
-                selectedSubjectId = subjectId,
-                customSubject = if (clearCustom) "" else state.customSubject,
+                selectedSubjectIds = nextIds,
+                selectedSubjectId = nextIds.firstOrNull() ?: "",
+                customSubject = if (hasCustom) state.customSubject else "",
                 subjectError = null,
-                customSubjectError = if (clearCustom) null else state.customSubjectError
+                customSubjectError = if (hasCustom) state.customSubjectError else null
+            )
+        }
+    }
+
+    fun onRegClearAllPrimarySubjects() {
+        _errorMessage.value = null
+        _registrationState.update { state ->
+            state.copy(
+                selectedSubjectIds = emptySet(),
+                selectedSubjectId = "",
+                customSubject = "",
+                subjectError = null,
+                customSubjectError = null
             )
         }
     }
@@ -316,9 +407,9 @@ class AuthViewModel @JvmOverloads constructor(
                 customSubject = value,
                 customSubjectError = if (state.customSubjectError != null) {
                     RegistrationValidators.validateSubjectSelection(
-                        state.educationalStage,
-                        state.selectedSubjectId,
-                        value
+                        stage = state.educationalStage,
+                        selectedSubjectIds = state.effectiveSelectedSubjectIds,
+                        customSubject = value
                     ).second
                 } else null
             )
@@ -381,7 +472,7 @@ class AuthViewModel @JvmOverloads constructor(
             RegistrationStep.SUBJECT_SELECTION -> {
                 val (subjectErr, customErr) = RegistrationValidators.validateSubjectSelection(
                     stage = current.educationalStage,
-                    selectedSubjectId = current.selectedSubjectId,
+                    selectedSubjectIds = current.effectiveSelectedSubjectIds,
                     customSubject = current.customSubject
                 )
                 _registrationState.update {
@@ -476,6 +567,7 @@ class AuthViewModel @JvmOverloads constructor(
             .normalizedPhone
         val canonicalStage = StageSubjectCatalog.canonicalStageId(state.educationalStage)
             ?: EducationalStages.PREPARATORY
+        val resolvedSubjects = state.resolvedSubjects
         val resolvedSubject = state.resolvedSubject
         val trimmedEmail = state.email.trim()
         val trimmedName = state.fullName.trim().replace(Regex("\\s+"), " ")
@@ -487,6 +579,7 @@ class AuthViewModel @JvmOverloads constructor(
             passwordInput = state.password,
             educationalStage = canonicalStage,
             subject = resolvedSubject,
+            subjects = resolvedSubjects,
             onSignUpSuccess = {
                 resetRegistrationWizard()
                 onSignUpSuccess(trimmedEmail)
@@ -526,25 +619,55 @@ class AuthViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun isPhoneProviderDisabledError(throwable: Throwable): Boolean {
+        val candidates = listOfNotNull(
+            throwable.message,
+            throwable.localizedMessage,
+            throwable.cause?.message
+        ).joinToString(" ").lowercase()
+        return candidates.contains("phone_provider_disabled") ||
+            candidates.contains("phone logins are disabled") ||
+            candidates.contains("unsupported_provider") ||
+            candidates.contains("sms provider") ||
+            (candidates.contains("phone") && candidates.contains("provider") && candidates.contains("disabled")) ||
+            (candidates.contains("sms") && (candidates.contains("disabled") || candidates.contains("not configured")))
+    }
+
     fun signIn(identifier: String, passwordInput: String, onResult: ((Boolean) -> Unit)? = null) {
         if (_isLoading.value) return
-        _isLoading.value = true
         _errorMessage.value = null
         _successMessage.value = null
 
+        val idResult = RegistrationValidators.validateLoginIdentifier(identifier)
+        if (!idResult.isValid) {
+            _errorMessage.value = idResult.errorMessage
+            onResult?.invoke(false)
+            return
+        }
+
+        val passErr = RegistrationValidators.validateLoginPassword(passwordInput)
+        if (passErr != null) {
+            _errorMessage.value = passErr
+            onResult?.invoke(false)
+            return
+        }
+
+        _isLoading.value = true
         viewModelScope.launch {
             try {
-                val isEmail = identifier.contains("@")
-                if (isEmail) {
-                    authGateway.signInWithEmail(identifier.trim(), passwordInput)
+                if (idResult.isEmail) {
+                    authGateway.signInWithEmail(idResult.normalizedForGateway, passwordInput)
                 } else {
                     try {
-                        authGateway.signInWithPhone(identifier.trim(), passwordInput)
+                        authGateway.signInWithPhone(idResult.normalizedForGateway, passwordInput)
                     } catch (e: Exception) {
-                        SafeAuthLogger.logAuthError("AuthViewModel", "signInPhone", e)
-                        _errorMessage.value = "تسجيل الدخول برقم الهاتف يتطلب تفعيل موفّر SMS في لوحة تحكم Supabase. يرجى استخدام البريد الإلكتروني."
-                        onResult?.invoke(false)
-                        return@launch
+                        if (isPhoneProviderDisabledError(e)) {
+                            SafeAuthLogger.logAuthError("AuthViewModel", "signInPhone", e)
+                            _errorMessage.value = "تسجيل الدخول برقم الهاتف غير مفعّل حالياً ويتطلب تفعيل موفّر SMS. يرجى استخدام البريد الإلكتروني."
+                            onResult?.invoke(false)
+                            return@launch
+                        }
+                        throw e
                     }
                 }
 
@@ -590,6 +713,7 @@ class AuthViewModel @JvmOverloads constructor(
         passwordInput: String,
         educationalStage: String,
         subject: String = "",
+        subjects: List<String> = emptyList(),
         onSignUpSuccess: () -> Unit
     ) {
         if (_isLoading.value) return
@@ -614,8 +738,22 @@ class AuthViewModel @JvmOverloads constructor(
             return
         }
 
-        val trimmedSubject = subject.trim()
-        if (trimmedSubject.isBlank()) {
+        val cleanedSubjects = subjects
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .let { list ->
+                if (list.isNotEmpty()) {
+                    if (StageSubjectCatalog.isMultiSubjectStage(canonicalStage)) list else list.take(1)
+                } else {
+                    val trimmed = subject.trim()
+                    if (trimmed.isNotEmpty()) listOf(trimmed) else emptyList()
+                }
+            }
+        val finalSubjectSummary = subject.trim().ifBlank {
+            StageSubjectCatalog.formatSubjectsDisplay(cleanedSubjects)
+        }
+        if (finalSubjectSummary.isBlank() || cleanedSubjects.isEmpty()) {
             _errorMessage.value = "يرجى اختيار أو كتابة المادة الدراسية."
             return
         }
@@ -647,7 +785,8 @@ class AuthViewModel @JvmOverloads constructor(
                     fullName = fullName.trim().replace(Regex("\\s+"), " "),
                     phone = phoneResult.normalizedPhone,
                     educationalStage = canonicalStage,
-                    subject = trimmedSubject
+                    subject = finalSubjectSummary,
+                    subjects = cleanedSubjects
                 )
 
                 authGateway.signUpWithEmail(
@@ -674,8 +813,15 @@ class AuthViewModel @JvmOverloads constructor(
         }
     }
 
-    fun resetPassword(emailInput: String) {
+    fun resetPassword(emailInput: String, onSuccess: (() -> Unit)? = null) {
         if (_isLoading.value) return
+        val trimmed = emailInput.trim()
+        val emailErr = RegistrationValidators.validateEmail(trimmed)
+        if (emailErr != null) {
+            _errorMessage.value = emailErr
+            return
+        }
+
         _isLoading.value = true
         _errorMessage.value = null
         _successMessage.value = null
@@ -683,10 +829,11 @@ class AuthViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             try {
                 authGateway.resetPasswordForEmail(
-                    email = emailInput.trim(),
+                    email = trimmed,
                     redirectUrl = "studentmanager://login-callback?type=recovery"
                 )
                 _successMessage.value = "إذا كان هذا البريد مسجلاً في النظام، فستصلك رسالة تحتوي على رابط لإعادة تعيين كلمة المرور."
+                onSuccess?.invoke()
             } catch (e: Exception) {
                 SafeAuthLogger.logAuthError("AuthViewModel", "resetPassword", e)
                 _errorMessage.value = SafeAuthErrorMapper.getArabicErrorMessage(e, AuthActionContext.RESET_PASSWORD)

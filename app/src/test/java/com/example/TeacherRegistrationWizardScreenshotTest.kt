@@ -1,13 +1,10 @@
 package com.example
 
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -19,6 +16,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -26,9 +24,12 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.core.model.EducationalStages
+import com.example.core.model.StageSubjectCatalog
 import com.example.data.repository.ThemeMode
+import com.example.ui.auth.LoginScreen
 import com.example.ui.auth.RegistrationStep
 import com.example.ui.auth.RegistrationWizardState
+import com.example.ui.auth.ResetPasswordDialog
 import com.example.ui.auth.SignUpWizardScreen
 import com.example.ui.theme.StudentManagerTheme
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -94,6 +95,8 @@ class TeacherRegistrationWizardScreenshotTest {
                             onPhoneChange = {},
                             onStageSelected = {},
                             onSubjectSelected = {},
+                            onSelectAllPrimarySubjects = {},
+                            onClearAllPrimarySubjects = {},
                             onCustomSubjectChange = {},
                             onEmailChange = {},
                             onPasswordChange = {},
@@ -105,6 +108,56 @@ class TeacherRegistrationWizardScreenshotTest {
                             onSubmitSignUp = {}
                         )
                     }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun HostedLogin(
+        themeMode: ThemeMode = ThemeMode.LIGHT,
+        identifier: String = "mahmoud@madar.edu.eg",
+        password: String = "Strong@2026",
+        errorMessage: String? = null,
+        successMessage: String? = null,
+        simulatedStatusTopDp: Float = 24f,
+        simulatedNavBottomDp: Float = 24f,
+        overlay: @Composable () -> Unit = {}
+    ) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            StudentManagerTheme(themeMode = themeMode) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    Scaffold(
+                        contentWindowInsets = WindowInsets(
+                            left = 0.dp,
+                            top = simulatedStatusTopDp.dp,
+                            right = 0.dp,
+                            bottom = simulatedNavBottomDp.dp
+                        )
+                    ) { innerPadding ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                                .consumeWindowInsets(innerPadding)
+                        ) {
+                            LoginScreen(
+                                identifier = identifier,
+                                onIdentifierChange = {},
+                                password = password,
+                                onPasswordChange = {},
+                                isLoading = false,
+                                errorMessage = errorMessage,
+                                successMessage = successMessage,
+                                isLoginValid = identifier.isNotBlank() && password.isNotBlank(),
+                                onLogin = {},
+                                onSwitchToSignup = {},
+                                onForgotPassword = {},
+                                onWhatsAppClick = {}
+                            )
+                        }
+                    }
+                    overlay()
                 }
             }
         }
@@ -177,10 +230,8 @@ class TeacherRegistrationWizardScreenshotTest {
         }
         composeRule.waitForIdle()
 
-        // Submit & Back buttons remain immediately visible and unclipped on small 320x580 phone
         composeRule.onNodeWithTag("signup_submit_button").assertIsDisplayed()
         composeRule.onNodeWithTag("wizard_back_button").assertIsDisplayed()
-        // All review items and notice banner can be scrolled smoothly without overlap
         composeRule.onNodeWithTag("review_email_value").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("review_notice_banner").performScrollTo().assertIsDisplayed()
         assertLayoutIntegrity()
@@ -292,5 +343,194 @@ class TeacherRegistrationWizardScreenshotTest {
         assertLayoutIntegrity()
 
         composeRule.onRoot().captureRoboImage("src/test/screenshots/wizard_step4_keyboard_light.png")
+    }
+
+    // =========================================================================
+    // New Login & Primary Multi-Subject Screenshots + Layout Integrity
+    // =========================================================================
+
+    @Test
+    fun capture_login_medium_light() {
+        composeRule.setContent {
+            HostedLogin(themeMode = ThemeMode.LIGHT)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("login_title_text").assertIsDisplayed()
+        composeRule.onNodeWithTag("login_submit_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("switch_to_signup_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("login_whatsapp_support_button").assertIsDisplayed()
+
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/login_screen_medium_light.png")
+    }
+
+    @Test
+    fun capture_login_medium_dark() {
+        composeRule.setContent {
+            HostedLogin(
+                themeMode = ThemeMode.DARK,
+                errorMessage = "بيانات الدخول غير صحيحة، يرجى التأكد من البريد وكلمة المرور"
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("login_error_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("login_submit_button").assertIsDisplayed()
+
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/login_screen_medium_dark.png")
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h580dp-xhdpi")
+    fun capture_login_small_light() {
+        composeRule.setContent {
+            HostedLogin(
+                themeMode = ThemeMode.LIGHT,
+                simulatedStatusTopDp = 24f,
+                simulatedNavBottomDp = 16f
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("login_title_text").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("login_submit_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("switch_to_signup_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("login_whatsapp_support_button").performScrollTo().assertIsDisplayed()
+
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/login_screen_small_light.png")
+    }
+
+    @Test
+    fun capture_reset_password_dialog_light() {
+        composeRule.setContent {
+            HostedLogin(
+                themeMode = ThemeMode.LIGHT,
+                overlay = {
+                    ResetPasswordDialog(
+                        emailInput = "mahmoud@madar.edu.eg",
+                        onEmailChange = {},
+                        emailError = null,
+                        serverErrorMessage = null,
+                        isLoading = false,
+                        onDismiss = {},
+                        onSubmit = {}
+                    )
+                }
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("reset_password_dialog").assertIsDisplayed()
+        composeRule.onNodeWithTag("reset_password_submit_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("reset_password_cancel_btn").assertIsDisplayed()
+
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/login_reset_password_dialog_light.png")
+    }
+
+    @Test
+    fun capture_step3_primary_multi_several_light() {
+        val state = RegistrationWizardState(
+            currentStep = RegistrationStep.SUBJECT_SELECTION,
+            educationalStage = EducationalStages.PRIMARY,
+            selectedSubjectIds = setOf("اللغة العربية", "الرياضيات", "العلوم")
+        )
+        composeRule.setContent {
+            HostedWizard(state = state, themeMode = ThemeMode.LIGHT)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("primary_select_all_subjects_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("primary_selected_subjects_summary").performScrollTo().assertIsDisplayed()
+        assertLayoutIntegrity()
+
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/wizard_step3_primary_multi_light.png")
+    }
+
+    @Test
+    fun capture_step3_primary_all_selected_dark() {
+        val allIds = StageSubjectCatalog.getCatalogSubjectIds(EducationalStages.PRIMARY).toSet()
+        val state = RegistrationWizardState(
+            currentStep = RegistrationStep.SUBJECT_SELECTION,
+            educationalStage = EducationalStages.PRIMARY,
+            selectedSubjectIds = allIds
+        )
+        composeRule.setContent {
+            HostedWizard(state = state, themeMode = ThemeMode.DARK)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("primary_select_all_subjects_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("primary_selected_subjects_summary").performScrollTo().assertIsDisplayed()
+        assertLayoutIntegrity()
+
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/wizard_step3_primary_all_dark.png")
+    }
+
+    @Test
+    fun capture_step3_secondary_single_select_light() {
+        val state = RegistrationWizardState(
+            currentStep = RegistrationStep.SUBJECT_SELECTION,
+            educationalStage = EducationalStages.SECONDARY,
+            selectedSubjectIds = setOf("الفيزياء"),
+            selectedSubjectId = "الفيزياء"
+        )
+        composeRule.setContent {
+            HostedWizard(state = state, themeMode = ThemeMode.LIGHT)
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(0, composeRule.onAllNodesWithTag("primary_select_all_subjects_card").fetchSemanticsNodes().size)
+        assertEquals(0, composeRule.onAllNodesWithTag("primary_selected_subjects_summary").fetchSemanticsNodes().size)
+        composeRule.onNodeWithTag("subject_card_الفيزياء").assertIsDisplayed()
+        assertLayoutIntegrity()
+
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/wizard_step3_secondary_single_light.png")
+    }
+
+    @Test
+    fun capture_step5_primary_all_review_light() {
+        val allIds = StageSubjectCatalog.getCatalogSubjectIds(EducationalStages.PRIMARY).toSet()
+        val state = sampleState(RegistrationStep.REVIEW_AND_SUBMIT).copy(
+            educationalStage = EducationalStages.PRIMARY,
+            selectedSubjectIds = allIds,
+            selectedSubjectId = allIds.first()
+        )
+        composeRule.setContent {
+            HostedWizard(state = state, themeMode = ThemeMode.LIGHT)
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("review_all_primary_badge").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("review_subject_value").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("signup_submit_button").assertIsDisplayed()
+        assertLayoutIntegrity()
+
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/wizard_step5_primary_all_review_light.png")
+    }
+
+    @Test
+    @Config(sdk = [36], qualifiers = "w320dp-h580dp-xhdpi")
+    fun capture_step5_primary_multi_small_light() {
+        val state = sampleState(RegistrationStep.REVIEW_AND_SUBMIT).copy(
+            educationalStage = EducationalStages.PRIMARY,
+            selectedSubjectIds = setOf("اللغة العربية", "الرياضيات", "العلوم", "الدراسات الاجتماعية"),
+            selectedSubjectId = "اللغة العربية"
+        )
+        composeRule.setContent {
+            HostedWizard(
+                state = state,
+                themeMode = ThemeMode.LIGHT,
+                simulatedStatusTopDp = 24f,
+                simulatedNavBottomDp = 16f
+            )
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("signup_submit_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("review_subject_value").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("review_notice_banner").performScrollTo().assertIsDisplayed()
+        assertLayoutIntegrity()
+
+        composeRule.onRoot().captureRoboImage("src/test/screenshots/wizard_step5_primary_multi_small_light.png")
     }
 }

@@ -83,6 +83,8 @@ fun SignUpWizardScreen(
     onPhoneChange: (String) -> Unit,
     onStageSelected: (String) -> Unit,
     onSubjectSelected: (String) -> Unit,
+    onSelectAllPrimarySubjects: () -> Unit = {},
+    onClearAllPrimarySubjects: () -> Unit = {},
     onCustomSubjectChange: (String) -> Unit,
     onEmailChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
@@ -337,6 +339,8 @@ fun SignUpWizardScreen(
                                         state = state,
                                         palette = palette,
                                         onSubjectSelected = onSubjectSelected,
+                                        onSelectAllPrimarySubjects = onSelectAllPrimarySubjects,
+                                        onClearAllPrimarySubjects = onClearAllPrimarySubjects,
                                         onCustomSubjectChange = onCustomSubjectChange,
                                         onSubmitStep = {
                                             focusManager.clearFocus()
@@ -490,6 +494,7 @@ fun SignUpWizardScreen(
                                             focusManager.clearFocus()
                                             onPreviousStep()
                                         },
+                                        enabled = !isLoading,
                                         shape = RoundedCornerShape(16.dp),
                                         border = BorderStroke(1.dp, palette.cardBorder),
                                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.textSecondary),
@@ -519,6 +524,7 @@ fun SignUpWizardScreen(
                                         focusManager.clearFocus()
                                         onNextStep()
                                     },
+                                    enabled = !isLoading,
                                     shape = RoundedCornerShape(16.dp),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = palette.navyPrimary,

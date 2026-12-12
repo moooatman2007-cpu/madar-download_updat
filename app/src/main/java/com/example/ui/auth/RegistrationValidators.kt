@@ -30,6 +30,13 @@ data class PhoneValidationResult(
     val errorMessage: String? = null
 )
 
+data class LoginIdentifierValidationResult(
+    val isValid: Boolean,
+    val isEmail: Boolean,
+    val normalizedForGateway: String,
+    val errorMessage: String? = null
+)
+
 object RegistrationValidators {
 
     private val EMAIL_REGEX = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
@@ -132,18 +139,104 @@ object RegistrationValidators {
         } else null
     }
 
+    fun validateLoginIdentifier(rawIdentifier: String): LoginIdentifierValidationResult {
+        val trimmed = rawIdentifier.trim()
+        if (trimmed.isEmpty()) {
+            return LoginIdentifierValidationResult(
+                isValid = false,
+                isEmail = false,
+                normalizedForGateway = "",
+                errorMessage = "يرجى إدخال البريد الإلكتروني أو رقم الهاتف"
+            )
+        }
+        if (trimmed.contains("@")) {
+            val emailErr = validateEmail(trimmed)
+            return if (emailErr != null) {
+                LoginIdentifierValidationResult(
+                    isValid = false,
+                    isEmail = true,
+                    normalizedForGateway = "",
+                    errorMessage = emailErr
+                )
+            } else {
+                LoginIdentifierValidationResult(
+                    isValid = true,
+                    isEmail = true,
+                    normalizedForGateway = trimmed,
+                    errorMessage = null
+                )
+            }
+        }
+        val normalizedDigits = normalizeDigits(trimmed)
+        val hasPhoneCharacters = normalizedDigits.any { it.isDigit() } && !normalizedDigits.any { it.isLetter() }
+        if (!hasPhoneCharacters) {
+            return LoginIdentifierValidationResult(
+                isValid = false,
+                isEmail = false,
+                normalizedForGateway = "",
+                errorMessage = "يرجى إدخال بريد إلكتروني صحيح أو رقم هاتف مصري صالح"
+            )
+        }
+        val phoneResult = validateAndNormalizeEgyptianPhone(trimmed)
+        return if (phoneResult.isValid) {
+            val e164 = "+2${phoneResult.normalizedPhone}"
+            LoginIdentifierValidationResult(
+                isValid = true,
+                isEmail = false,
+                normalizedForGateway = e164,
+                errorMessage = null
+            )
+        } else {
+            LoginIdentifierValidationResult(
+                isValid = false,
+                isEmail = false,
+                normalizedForGateway = "",
+                errorMessage = phoneResult.errorMessage
+            )
+        }
+    }
+
+    fun validateLoginPassword(password: String): String? {
+        return if (password.isEmpty()) {
+            "يرجى إدخال كلمة المرور"
+        } else null
+    }
+
     fun validateSubjectSelection(
         stage: String,
         selectedSubjectId: String,
         customSubject: String
     ): Pair<String?, String?> {
-        if (selectedSubjectId.isBlank()) {
-            return "يرجى اختيار المادة الدراسية" to null
+        val ids = if (selectedSubjectId.isBlank()) emptySet() else setOf(selectedSubjectId.trim())
+        return validateSubjectSelection(
+            stage = stage,
+            selectedSubjectIds = ids,
+            customSubject = customSubject
+        )
+    }
+
+    fun validateSubjectSelection(
+        stage: String,
+        selectedSubjectIds: Set<String>,
+        customSubject: String
+    ): Pair<String?, String?> {
+        val isMulti = StageSubjectCatalog.isMultiSubjectStage(stage)
+        val cleaned = selectedSubjectIds.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        if (cleaned.isEmpty()) {
+            val msg = if (isMulti) {
+                "يرجى اختيار مادة دراسية واحدة على الأقل للمرحلة الابتدائية"
+            } else {
+                "يرجى اختيار المادة الدراسية"
+            }
+            return msg to null
         }
-        if (!StageSubjectCatalog.isSubjectAllowedForStage(stage, selectedSubjectId)) {
+        if (cleaned.any { !StageSubjectCatalog.isSubjectAllowedForStage(stage, it) }) {
             return "المادة المختارة غير متوافقة مع المرحلة التعليمية الحالية" to null
         }
-        if (selectedSubjectId.trim() == StageSubjectCatalog.CUSTOM_SUBJECT_ID) {
+        if (!isMulti && cleaned.size > 1) {
+            return "يمكن اختيار مادة دراسية واحدة فقط لهذه المرحلة" to null
+        }
+        if (StageSubjectCatalog.CUSTOM_SUBJECT_ID in cleaned) {
             val trimmedCustom = customSubject.trim()
             if (trimmedCustom.isEmpty()) {
                 return null to "يرجى كتابة اسم المادة الدراسية"
