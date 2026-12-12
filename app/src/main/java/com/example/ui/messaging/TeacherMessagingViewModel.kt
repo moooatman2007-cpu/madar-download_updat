@@ -1,0 +1,165 @@
+package com.example.ui.messaging
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.TeacherMessageThread
+import com.example.data.repository.TeacherMessagingRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class TeacherMessagingUiState(
+    val threads: List<TeacherMessageThread> = emptyList(),
+    val selectedThread: TeacherMessageThread? = null,
+    val isLoading: Boolean = false,
+    val isSending: Boolean = false,
+    val selectedAttachment: TeacherMessageAttachment? = null,
+    val errorMessage: String? = null,
+    val attachmentUrlToOpen: String? = null,
+)
+
+class TeacherMessagingViewModel(
+    private val repository: TeacherMessagingRepository = TeacherMessagingRepository(),
+) : ViewModel() {
+    private val _uiState = MutableStateFlow(TeacherMessagingUiState())
+    val uiState: StateFlow<TeacherMessagingUiState> = _uiState.asStateFlow()
+
+    fun loadInbox() {
+        if (_uiState.value.isLoading) return
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            repository.getInbox()
+                .onSuccess { threads ->
+                    _uiState.update { current ->
+                        val selectedId = current.selectedThread?.id
+                        current.copy(
+                            threads = threads,
+                            selectedThread = selectedId?.let { id -> threads.firstOrNull { it.id == id } }
+                                ?: current.selectedThread,
+                            isLoading = false,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = error.message ?: "تعذر تحميل رسائل أولياء الأمور.",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun openThread(threadId: String) {
+        _uiState.update { it.copy(isLoading = true, errorMessage = null) }
+        viewModelScope.launch {
+            repository.getThread(threadId)
+                .onSuccess { thread ->
+                    _uiState.update { current ->
+                        current.copy(
+                            threads = current.threads.upsert(thread),
+                            selectedThread = thread,
+                            isLoading = false,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = error.message ?: "هذه المحادثة غير متاحة.",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun refreshThread(threadId: String) {
+        if (_uiState.value.isSending) return
+        viewModelScope.launch {
+            repository.getThread(threadId).onSuccess { thread ->
+                _uiState.update { current ->
+                    current.copy(
+                        threads = current.threads.upsert(thread),
+                        selectedThread = if (current.selectedThread?.id == threadId) thread else current.selectedThread,
+                    )
+                }
+            }
+        }
+    }
+
+    fun sendReply(body: String) {
+        val current = _uiState.value
+        val thread = current.selectedThread ?: return
+        if (current.isSending || (body.isBlank() && current.selectedAttachment == null)) return
+        if (!thread.isOpen) {
+            _uiState.update { it.copy(errorMessage = "هذه المحادثة مغلقة ولا يمكن إرسال رد جديد.") }
+            return
+        }
+
+        _uiState.update { it.copy(isSending = true, errorMessage = null) }
+        viewModelScope.launch {
+            repository.sendReply(thread.id, body, current.selectedAttachment)
+                .onSuccess {
+                    _uiState.update { it.copy(selectedAttachment = null) }
+                    repository.getThread(thread.id).onSuccess { refreshed ->
+                        _uiState.update { state ->
+                            state.copy(
+                                threads = state.threads.upsert(refreshed),
+                                selectedThread = refreshed,
+                            )
+                        }
+                    }
+                }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(errorMessage = error.message ?: "تعذر إرسال الرد. حاول مرة أخرى.")
+                    }
+                }
+            _uiState.update { it.copy(isSending = false) }
+        }
+    }
+
+    fun selectAttachment(attachment: TeacherMessageAttachment?) {
+        if (attachment == null || attachment.isAllowed()) {
+            _uiState.update { it.copy(selectedAttachment = attachment, errorMessage = null) }
+        } else {
+            _uiState.update {
+                it.copy(errorMessage = "الملف غير مسموح. استخدم صورة JPG أو PNG أو WEBP أو PDF بحجم لا يتجاوز 5 ميجابايت.")
+            }
+        }
+    }
+
+    fun openAttachment(storagePath: String) {
+        viewModelScope.launch {
+            repository.createSignedAttachmentUrl(storagePath)
+                .onSuccess { url -> _uiState.update { it.copy(attachmentUrlToOpen = url) } }
+                .onFailure { error ->
+                    _uiState.update {
+                        it.copy(errorMessage = error.message ?: "تعذر فتح المرفق.")
+                    }
+                }
+        }
+    }
+
+    fun clearAttachmentUrl() {
+        _uiState.update { it.copy(attachmentUrlToOpen = null) }
+    }
+
+    fun dismissError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    private fun List<TeacherMessageThread>.upsert(thread: TeacherMessageThread): List<TeacherMessageThread> {
+        val next = if (any { it.id == thread.id }) {
+            map { if (it.id == thread.id) thread else it }
+        } else {
+            listOf(thread) + this
+        }
+        return next.sortedByDescending { it.lastMessageAt }
+    }
+}
