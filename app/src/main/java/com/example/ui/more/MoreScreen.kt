@@ -58,6 +58,7 @@ import android.content.Context
 import com.example.BuildConfig
 import com.example.data.repository.NotificationPreferences
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.Composable
@@ -103,6 +104,7 @@ fun MoreScreen(
     onNavigateToGroups: () -> Unit = {},
     onNavigateToGrades: () -> Unit = {},
     onNavigateToSubscriptions: () -> Unit = {},
+    onNavigateToMessages: () -> Unit = {},
     viewModel: MoreViewModel = viewModel(),
     modifier: Modifier = Modifier
 ) {
@@ -269,6 +271,19 @@ fun MoreScreen(
                         iconColor = Color(0xFF0284C7),
                         onClick = onNavigateToGroups,
                         testTag = "setting_groups"
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(horizontal = Dimens.Spacing16)
+                    )
+                    SettingMenuItem(
+                        icon = Icons.Default.ChatBubbleOutline,
+                        title = "رسائل أولياء الأمور",
+                        subtitle = "صندوق الوارد والرد على استفسارات الأسر",
+                        iconBg = Color(0xFFDCFCE7),
+                        iconColor = Color(0xFF15803D),
+                        onClick = onNavigateToMessages,
+                        testTag = "setting_teacher_messages"
                     )
                 }
             }
