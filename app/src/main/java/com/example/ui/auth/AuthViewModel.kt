@@ -14,6 +14,7 @@ import com.example.data.auth.SafeAuthErrorMapper
 import com.example.data.auth.SafeAuthLogger
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.TeacherRepository
+import com.example.notifications.MadarPushTokenManager
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.providers.builtin.Phone
@@ -263,6 +264,7 @@ class AuthViewModel @JvmOverloads constructor(
                     val status = teacher?.accountStatus ?: "pending"
                     if (status == "active") {
                         _authState.value = AuthState.LoggedIn(userId = userId, email = authGateway.currentUserEmail())
+                        MadarPushTokenManager.scheduleSyncForCurrentSession()
                     } else {
                         _authState.value = AuthState.AccountRestricted(status)
                     }
@@ -686,6 +688,7 @@ class AuthViewModel @JvmOverloads constructor(
                     val status = teacher?.accountStatus ?: "pending"
                     if (status == "active") {
                         _authState.value = AuthState.LoggedIn(userId = userId, email = authGateway.currentUserEmail())
+                        MadarPushTokenManager.scheduleSyncForCurrentSession()
                         onResult?.invoke(true)
                     } else {
                         _authState.value = AuthState.AccountRestricted(status)
