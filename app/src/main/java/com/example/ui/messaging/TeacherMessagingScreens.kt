@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -176,7 +177,16 @@ fun TeacherMessagingListScreen(
                                         color = MaterialTheme.colorScheme.primaryContainer,
                                         modifier = Modifier.size(48.dp),
                                     ) {
-                                        BoxPlaceholder(text = thread.studentName.take(1).ifBlank { "ط" })
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                thread.studentName.take(1).ifBlank { "ط" },
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            )
+                                        }
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Row(
@@ -274,6 +284,10 @@ fun TeacherMessageThreadScreen(
         }
     }
 
+    LaunchedEffect(state.lastSentMessageId) {
+        if (state.lastSentMessageId != null) draft = ""
+    }
+
     LaunchedEffect(threadId) {
         viewModel.openThread(threadId)
         while (true) {
@@ -357,10 +371,7 @@ fun TeacherMessageThreadScreen(
                             maxLines = 4,
                         )
                         IconButton(
-                            onClick = {
-                                viewModel.sendReply(draft)
-                                draft = ""
-                            },
+                            onClick = { viewModel.sendReply(draft) },
                             enabled = !state.isSending && thread?.isOpen == true &&
                                 (draft.isNotBlank() || state.selectedAttachment != null),
                             modifier = Modifier.testTag("teacher_message_send"),
@@ -406,10 +417,16 @@ fun TeacherMessageThreadScreen(
                         }
                     }
                     if (thread.messages.isEmpty()) {
-                        BoxPlaceholder(
-                            "لا توجد رسائل حتى الآن. اكتب أول رد لولي الأمر.",
-                            Modifier.weight(1f),
-                        )
+                        Box(
+                            modifier = Modifier.weight(1f).fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "لا توجد رسائل حتى الآن. اكتب أول رد لولي الأمر.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                     } else {
                         LazyColumn(
                             modifier = Modifier.weight(1f).fillMaxWidth(),
