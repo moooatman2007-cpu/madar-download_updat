@@ -10,13 +10,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
@@ -610,72 +611,75 @@ internal fun TimelineLessonRow(
         else -> "مجدولة" to accent
     }
 
-    Row(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .testTag("lesson_card_${session.id}"),
-        verticalAlignment = Alignment.Top
+            .testTag("lesson_card_${session.id}")
     ) {
         if (showTimelineRail) {
-            Column(
-                modifier = Modifier
-                    .width(54.dp)
-                    .fillMaxHeight()
-                    .padding(top = 2.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = hourPart,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (item.isHappeningNow) accent else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                if (periodPart.isNotBlank()) {
+            Box(modifier = Modifier.matchParentSize()) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .width(54.dp)
+                        .fillMaxHeight()
+                        .padding(top = 2.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
                     Text(
-                        text = periodPart,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = hourPart,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (item.isHappeningNow) accent else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         softWrap = false
                     )
-                }
-                Spacer(Modifier.height(4.dp))
-                Box(
-                    modifier = Modifier
-                        .size(if (item.isHappeningNow) 14.dp else 10.dp)
-                        .clip(CircleShape)
-                        .background(accent.copy(alpha = if (item.isHappeningNow) 0.25f else 1f))
-                        .padding(if (item.isHappeningNow) 3.dp else 0.dp)
-                ) {
-                    if (item.isHappeningNow) {
+                    if (periodPart.isNotBlank()) {
+                        Text(
+                            text = periodPart,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(if (item.isHappeningNow) 14.dp else 10.dp)
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = if (item.isHappeningNow) 0.25f else 1f))
+                            .padding(if (item.isHappeningNow) 3.dp else 0.dp)
+                    ) {
+                        if (item.isHappeningNow) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                            )
+                        }
+                    }
+                    if (!isLast) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(accent)
+                                .width(2.dp)
+                                .weight(1f)
+                                .padding(vertical = 4.dp)
+                                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                         )
                     }
                 }
-                if (!isLast) {
-                    Box(
-                        modifier = Modifier
-                            .width(2.dp)
-                            .weight(1f)
-                            .padding(vertical = 4.dp)
-                            .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
-                    )
-                }
             }
-            Spacer(Modifier.width(6.dp))
         }
 
         Card(
             onClick = onClick,
             modifier = Modifier
-                .weight(1f)
-                .padding(bottom = if (isLast) 2.dp else 10.dp),
+                .fillMaxWidth()
+                .padding(
+                    start = if (showTimelineRail) 60.dp else 0.dp,
+                    bottom = if (isLast) 2.dp else 10.dp
+                ),
             shape = RoundedCornerShape(18.dp),
             colors = CardDefaults.cardColors(
                 containerColor = if (item.isHappeningNow) {
@@ -811,26 +815,26 @@ internal fun TimelineLessonRow(
                         Button(
                             onClick = onRecordAttendance,
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(38.dp)
+                                .heightIn(min = 38.dp)
                         ) {
-                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
                                 text = "تسجيل الحضور",
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                 maxLines = 1,
-                                softWrap = false
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
                         OutlinedButton(
                             onClick = onComplete,
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            modifier = Modifier.height(38.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.heightIn(min = 38.dp)
                         ) {
                             Text(
                                 text = "تمت",
@@ -880,11 +884,17 @@ internal fun TimelineLessonRow(
                     Button(
                         onClick = onRecordAttendance,
                         shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(38.dp)
+                            .heightIn(min = 38.dp)
                     ) {
-                        Text("استكمال حضور هذه الحصة", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                        Text(
+                            text = "استكمال حضور هذه الحصة",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -999,28 +1009,52 @@ internal fun CalendarEmptyDayCard(
                     OutlinedButton(
                         onClick = onSwitchToWeek,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
                     ) {
-                        Text("عرض أيام الأسبوع", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = "عرض أيام الأسبوع",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 } else {
                     OutlinedButton(
                         onClick = onManageGroups,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
                     ) {
-                        Text("مواعيد المجموعات", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = "مواعيد المجموعات",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
                 if (hasActiveGroups) {
                     Button(
                         onClick = onAddExtraSession,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 40.dp)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("حصة إضافية", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = "حصة إضافية",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -1105,6 +1139,7 @@ internal fun LessonSessionDetailsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
@@ -1194,11 +1229,14 @@ internal fun LessonSessionDetailsBottomSheet(
                         onRecordAttendance()
                     },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sheet_record_attendance_button")
                 ) {
-                    Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("تسجيل الحضور")
+                    Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("تسجيل الحضور", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 if (session.status == LessonSession.STATUS_SCHEDULED) {
                     OutlinedButton(
@@ -1207,9 +1245,10 @@ internal fun LessonSessionDetailsBottomSheet(
                             onMarkCompleted()
                         },
                         shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("تأكيد أنها تمت")
+                        Text("تأكيد أنها تمت", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -1224,7 +1263,10 @@ internal fun LessonSessionDetailsBottomSheet(
                         onOpenGroupDetails(session.groupId)
                     },
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("sheet_open_group_details_button")
                 ) {
                     Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
@@ -1236,6 +1278,7 @@ internal fun LessonSessionDetailsBottomSheet(
                         onOpenGroupAssessments(session.groupId)
                     },
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(Icons.Default.Assignment, contentDescription = null, modifier = Modifier.size(16.dp))

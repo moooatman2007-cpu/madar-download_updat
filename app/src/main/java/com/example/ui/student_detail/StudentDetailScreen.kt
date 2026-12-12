@@ -1,39 +1,67 @@
 package com.example.ui.student_detail
 
 import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Assignment
+import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EventAvailable
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.TabRow
-import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -47,19 +75,22 @@ import com.example.ui.student_detail.dialogs.AddEditRecitationDialog
 import com.example.ui.student_detail.dialogs.ItemDeleteConfirmationBottomSheet
 import com.example.ui.student_detail.tabs.AttendanceTab
 import com.example.ui.student_detail.tabs.ExamsTab
+import com.example.ui.student_detail.tabs.FollowUpSummaryCard
 import com.example.ui.student_detail.tabs.HomeworkTab
 import com.example.ui.student_detail.tabs.MonthlyReportTab
 import com.example.ui.student_detail.tabs.PaymentsTab
 import com.example.ui.student_detail.tabs.RecitationsTab
-import com.example.ui.student_detail.tabs.FollowUpSummaryCard
 import com.example.ui.student_detail.tabs.StudentProfileInfoTab
 import com.example.ui.student_detail.tabs.YearProgressTab
-import com.example.ui.student_detail.StudentRecordOverviewDashboard
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.Dimens
 import kotlinx.coroutines.flow.collectLatest
+import java.time.LocalDate
+import java.time.YearMonth
+import java.util.Calendar
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun StudentDetailScreen(
     studentId: String,
@@ -69,37 +100,22 @@ fun StudentDetailScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-
-    val tabGroups = remember {
-        listOf(
-            "بيانات الطالب" to listOf(
-                StudentDetailTab.OVERVIEW,
-                StudentDetailTab.ATTENDANCE
-            ),
-            "التقييم والمتابعة" to listOf(
-                StudentDetailTab.RECITATIONS,
-                StudentDetailTab.EXAMS,
-                StudentDetailTab.HOMEWORK
-            ),
-            "المالية والتقارير" to listOf(
-                StudentDetailTab.PAYMENTS,
-                StudentDetailTab.MONTHLY_REPORT,
-                StudentDetailTab.YEAR_PROGRESS
-            )
-        )
-    }
-    val selectedTabGroupIndex = tabGroups
-        .indexOfFirst { uiState.selectedTab in it.second }
-        .coerceAtLeast(0)
-    val visibleTabs = tabGroups[selectedTabGroupIndex].second
-    val selectedVisibleTabIndex = visibleTabs
-        .indexOf(uiState.selectedTab)
-        .coerceAtLeast(0)
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    var overflowExpanded by remember { mutableStateOf(false) }
+
+    val tabBarListState = rememberLazyListState()
+    val bodyListState = rememberLazyListState()
 
     LaunchedEffect(studentId) {
         viewModel.loadStudent(studentId)
+    }
+
+    LaunchedEffect(uiState.selectedTab) {
+        tabBarListState.animateScrollToItem(uiState.selectedTab.ordinal)
+        if (bodyListState.firstVisibleItemIndex >= 1 && bodyListState.firstVisibleItemScrollOffset > 0) {
+            bodyListState.scrollToItem(1)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -121,7 +137,7 @@ fun StudentDetailScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = uiState.student?.fullName ?: "ملف الطالب",
+                        text = "ملف الطالب",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1
@@ -150,15 +166,58 @@ fun StudentDetailScreen(
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
-                    IconButton(
-                        onClick = viewModel::openDeleteBottomSheet,
-                        modifier = Modifier.testTag("detail_delete_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "حذف",
-                            tint = DangerRed
-                        )
+                    Box {
+                        IconButton(
+                            onClick = { overflowExpanded = true },
+                            modifier = Modifier.testTag("detail_more_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "خيارات إضافية",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = overflowExpanded,
+                            onDismissRequest = { overflowExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("تعديل بيانات الطالب") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                },
+                                onClick = {
+                                    overflowExpanded = false
+                                    onNavigateToEdit(studentId)
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "حذف الطالب",
+                                        color = DangerRed,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = null,
+                                        tint = DangerRed
+                                    )
+                                },
+                                onClick = {
+                                    overflowExpanded = false
+                                    viewModel.openDeleteBottomSheet()
+                                },
+                                modifier = Modifier.testTag("detail_delete_button")
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -182,76 +241,114 @@ fun StudentDetailScreen(
         } else if (uiState.student != null) {
             val student = uiState.student!!
 
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding)
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter
             ) {
-                // Main sections keep the student workspace organized.
-                TabRow(
-                    selectedTabIndex = selectedTabGroupIndex,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary,
+                LazyColumn(
+                    state = bodyListState,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("student_detail_tab_groups")
+                        .fillMaxSize()
+                        .widthIn(max = 760.dp),
+                    contentPadding = PaddingValues(
+                        start = Dimens.Spacing16,
+                        end = Dimens.Spacing16,
+                        top = Dimens.Spacing6,
+                        bottom = Dimens.Spacing32
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
                 ) {
-                    tabGroups.forEachIndexed { index, group ->
-                        Tab(
-                            selected = selectedTabGroupIndex == index,
-                            onClick = { viewModel.selectTab(group.second.first()) },
-                            text = {
-                                Text(
-                                    text = group.first,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = if (selectedTabGroupIndex == index) FontWeight.Bold else FontWeight.Medium
-                                    )
+                    item(key = "hero_header") {
+                        StudentHeroHeader(
+                            student = student,
+                            grade = uiState.grade,
+                            group = uiState.group,
+                            availableGroups = uiState.availableGroups,
+                            formattedCreatedAt = uiState.formattedCreatedAt,
+                            onAssignGroup = viewModel::assignGroup,
+                            onNavigateToEdit = onNavigateToEdit
+                        )
+                    }
+
+                    stickyHeader(key = "detail_tabs_sticky") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.background,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column {
+                                LazyRow(
+                                    state = tabBarListState,
+                                    contentPadding = PaddingValues(vertical = Dimens.Spacing6),
+                                    horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("student_detail_tabs")
+                                ) {
+                                    items(StudentDetailTab.entries, key = { it.name }) { tab ->
+                                        val isSelected = uiState.selectedTab == tab
+                                        val containerColor = if (isSelected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.surface
+                                        }
+                                        val contentColor = if (isSelected) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+
+                                        Surface(
+                                            shape = RoundedCornerShape(Dimens.Radius12),
+                                            color = containerColor,
+                                            border = if (isSelected) null else BorderStroke(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                            ),
+                                            modifier = Modifier
+                                                .height(42.dp)
+                                                .selectable(
+                                                    selected = isSelected,
+                                                    role = Role.Tab,
+                                                    onClick = { viewModel.selectTab(tab) }
+                                                )
+                                                .testTag("tab_" + tab.name.lowercase())
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center,
+                                                modifier = Modifier.padding(horizontal = 12.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = tabIcon(tab),
+                                                    contentDescription = null,
+                                                    tint = contentColor,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    text = tab.titleAr,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                                    ),
+                                                    color = contentColor,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalDivider(
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                 )
                             }
-                        )
+                        }
                     }
-                }
-
-                // Secondary tabs show only the options in the selected section.
-                ScrollableTabRow(
-                    selectedTabIndex = selectedVisibleTabIndex,
-                    edgePadding = Dimens.Spacing12,
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("student_detail_tabs")
-                ) {
-                    visibleTabs.forEach { tab ->
-                        Tab(
-                            selected = uiState.selectedTab == tab,
-                            onClick = { viewModel.selectTab(tab) },
-                            text = {
-                                Text(
-                                    text = tab.titleAr,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = if (uiState.selectedTab == tab) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                )
-                            },
-                            modifier = Modifier.testTag("tab_" + tab.name.lowercase())
-                        )
-                    }
-                }
-
-                // Tab Body
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(
-                        start = Dimens.Spacing20,
-                        end = Dimens.Spacing20,
-                        top = Dimens.Spacing16,
-                        bottom = Dimens.Spacing32
-                    )
-                ) {
-                    item {
-                        when (uiState.selectedTab) {
-                            StudentDetailTab.OVERVIEW -> {
+                    when (uiState.selectedTab) {
+                        StudentDetailTab.OVERVIEW -> {
+                            item(key = "overview_content") {
+                                val today = remember { LocalDate.now() }
                                 val overviewMetrics = remember(
                                     uiState.globalAttendances,
                                     uiState.globalExams,
@@ -260,7 +357,7 @@ fun StudentDetailScreen(
                                     uiState.studentPaymentHistory
                                 ) {
                                     StudentRecordAnalyzer.overviewMetrics(
-                                        today = java.time.LocalDate.now(),
+                                        today = today,
                                         attendance = uiState.globalAttendances,
                                         exams = uiState.globalExams,
                                         recitations = uiState.globalRecitations,
@@ -268,14 +365,6 @@ fun StudentDetailScreen(
                                         payments = uiState.studentPaymentHistory
                                     )
                                 }
-                                StudentRecordOverviewDashboard(
-                                    student = student,
-                                    grade = uiState.grade,
-                                    group = uiState.group,
-                                    metrics = overviewMetrics,
-                                    onSelectTab = viewModel::selectTab,
-                                    modifier = Modifier.padding(bottom = Dimens.Spacing16)
-                                )
                                 val followUp = remember(
                                     uiState.globalAttendances,
                                     uiState.globalExams,
@@ -284,7 +373,7 @@ fun StudentDetailScreen(
                                     uiState.studentPaymentHistory
                                 ) {
                                     StudentRecordAnalyzer.followUp(
-                                        today = java.time.LocalDate.now(),
+                                        today = today,
                                         attendance = uiState.globalAttendances,
                                         exams = uiState.globalExams,
                                         recitations = uiState.globalRecitations,
@@ -292,57 +381,80 @@ fun StudentDetailScreen(
                                         payments = uiState.studentPaymentHistory
                                     )
                                 }
-                                FollowUpSummaryCard(
-                                    summary = followUp,
-                                    isRefreshing = uiState.isRefreshingHistory,
-                                    isIncomplete = uiState.isHistoryIncomplete,
-                                    onSelectTab = viewModel::selectTab,
-                                    modifier = Modifier.padding(bottom = Dimens.Spacing16)
-                                )
-                                StudentProfileInfoTab(
-                                    student = student,
-                                    grade = uiState.grade,
-                                    group = uiState.group,
-                                    formattedCreatedAt = uiState.formattedCreatedAt,
-                                    monthNameAr = uiState.monthNameAr,
-                                    isPaymentPaid = uiState.isPaymentPaid,
-                                    isTogglingPayment = uiState.isTogglingPayment,
-                                    globalAttendances = uiState.globalAttendances,
-                                    globalRecitations = uiState.globalRecitations,
-                                    globalExams = uiState.globalExams,
-                                    globalHomeworks = uiState.globalHomeworks,
-                                    globalAttendanceSummary = uiState.globalAttendanceSummary,
-                                    latestMonthlyPerformance = uiState.studentMonthlyPerformance,
-                                    availableGroups = uiState.availableGroups,
-                                    onTogglePayment = viewModel::toggleMonthlyPayment,
-                                    onNavigateToEdit = onNavigateToEdit,
-                                    onSelectTab = viewModel::selectTab,
-                                    onRecordAttendance = { viewModel.openAddAttendanceDialog() },
-                                    onRecordRecitation = viewModel::openAddRecitationDialog,
-                                    onRecordHomework = viewModel::openAddHomeworkDialog,
-                                    onRecordExam = viewModel::openAddExamDialog,
-                                    onAssignGroup = viewModel::assignGroup
-                                )
+                                val statusSummary = remember(overviewMetrics, followUp) {
+                                    StudentRecordAnalyzer.studentStatusSummary(overviewMetrics, followUp)
+                                }
+                                val recentActivity = remember(
+                                    uiState.globalAttendances,
+                                    uiState.globalExams,
+                                    uiState.globalRecitations,
+                                    uiState.globalHomeworks,
+                                    uiState.studentPaymentHistory,
+                                    uiState.paymentTransactions
+                                ) {
+                                    StudentRecordAnalyzer.recentActivityTimeline(
+                                        attendance = uiState.globalAttendances,
+                                        exams = uiState.globalExams,
+                                        recitations = uiState.globalRecitations,
+                                        homework = uiState.globalHomeworks,
+                                        payments = uiState.studentPaymentHistory,
+                                        transactions = uiState.paymentTransactions
+                                    )
+                                }
+
+                                Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing14)) {
+                                    // Section A: Student Status Summary
+                                    StudentStatusSummaryCard(
+                                        statusSummary = statusSummary,
+                                        onSelectTab = viewModel::selectTab
+                                    )
+
+                                    // Section B: Performance Stats Cards
+                                    OverviewPerformanceGrid(
+                                        metrics = overviewMetrics,
+                                        onSelectTab = viewModel::selectTab
+                                    )
+
+                                    // Section C: Smart Follow-Up
+                                    FollowUpSummaryCard(
+                                        summary = followUp,
+                                        isRefreshing = uiState.isRefreshingHistory,
+                                        isIncomplete = uiState.isHistoryIncomplete,
+                                        onSelectTab = viewModel::selectTab
+                                    )
+
+                                    // Section D: Recent Activity Timeline
+                                    RecentActivityTimelineCard(
+                                        items = recentActivity,
+                                        onSelectTab = viewModel::selectTab
+                                    )
+
+                                    // Section E: Quick Actions Grid
+                                    OverviewQuickActionsCard(
+                                        onRecordAttendance = { viewModel.openAddAttendanceDialog() },
+                                        onRecordRecitation = viewModel::openAddRecitationDialog,
+                                        onRecordExam = viewModel::openAddExamDialog,
+                                        onRecordHomework = viewModel::openAddHomeworkDialog,
+                                        onOpenPayments = { viewModel.selectTab(StudentDetailTab.PAYMENTS) },
+                                        onOpenMonthlyReport = { viewModel.selectTab(StudentDetailTab.MONTHLY_REPORT) }
+                                    )
+
+                                    // Section F: Collapsible Basic Info Section
+                                    StudentProfileInfoTab(
+                                        student = student,
+                                        grade = uiState.grade,
+                                        group = uiState.group,
+                                        formattedCreatedAt = uiState.formattedCreatedAt,
+                                        availableGroups = uiState.availableGroups,
+                                        onNavigateToEdit = onNavigateToEdit,
+                                        onAssignGroup = viewModel::assignGroup
+                                    )
+                                }
                             }
-                            StudentDetailTab.PAYMENTS -> {
-                                PaymentsTab(
-                                    student = student,
-                                    monthNameAr = uiState.monthNameAr,
-                                    monthlyPayment = uiState.monthlyPayment,
-                                    isPaid = uiState.isPaymentPaid,
-                                    isToggling = uiState.isTogglingPayment,
-                                    onNavigateMonth = viewModel::navigateMonth,
-                                    onTogglePayment = viewModel::toggleMonthlyPayment,
-                                    selectedYear = uiState.selectedYear,
-                                    selectedMonth = uiState.selectedMonth,
-                                    defaultMonthlyFee = uiState.defaultMonthlyFee,
-                                    paymentHistory = uiState.studentPaymentHistory,
-                                    selectedYearFilter = uiState.selectedPaymentYearFilter,
-                                    onSelectYearFilter = viewModel::setPaymentYearFilter,
-                                    onSavePaymentDetails = viewModel::saveMonthlyPayment
-                                )
-                            }
-                            StudentDetailTab.ATTENDANCE -> {
+                        }
+
+                        StudentDetailTab.ATTENDANCE -> {
+                            item(key = "attendance_tab") {
                                 AttendanceTab(
                                     student = student,
                                     monthNameAr = uiState.monthNameAr,
@@ -354,7 +466,10 @@ fun StudentDetailScreen(
                                     onDeleteAttendance = viewModel::confirmDeleteAttendance
                                 )
                             }
-                            StudentDetailTab.RECITATIONS -> {
+                        }
+
+                        StudentDetailTab.RECITATIONS -> {
+                            item(key = "recitations_tab") {
                                 RecitationsTab(
                                     student = student,
                                     recitations = uiState.recitations,
@@ -372,7 +487,10 @@ fun StudentDetailScreen(
                                     onDeleteRecitation = viewModel::confirmDeleteRecitation
                                 )
                             }
-                            StudentDetailTab.EXAMS -> {
+                        }
+
+                        StudentDetailTab.EXAMS -> {
+                            item(key = "exams_tab") {
                                 ExamsTab(
                                     student = student,
                                     exams = uiState.exams,
@@ -382,7 +500,10 @@ fun StudentDetailScreen(
                                     onDeleteExam = viewModel::confirmDeleteExam
                                 )
                             }
-                            StudentDetailTab.HOMEWORK -> {
+                        }
+
+                        StudentDetailTab.HOMEWORK -> {
+                            item(key = "homework_tab") {
                                 HomeworkTab(
                                     homeworks = uiState.homeworks,
                                     onAddHomework = viewModel::openAddHomeworkDialog,
@@ -390,29 +511,45 @@ fun StudentDetailScreen(
                                     onDeleteHomework = viewModel::confirmDeleteHomework
                                 )
                             }
-                            StudentDetailTab.YEAR_PROGRESS -> {
-                                YearProgressTab(
-                                    progress = StudentRecordAnalyzer.schoolYear(
-                                        today = java.time.LocalDate.now(),
-                                        attendance = uiState.globalAttendances,
-                                        exams = uiState.globalExams,
-                                        recitations = uiState.globalRecitations,
-                                        homework = uiState.globalHomeworks
-                                    ),
-                                    notes = StudentRecordAnalyzer.teacherNotes(
-                                        reports = uiState.allMonthlyReports,
-                                        attendance = uiState.globalAttendances,
-                                        exams = uiState.globalExams,
-                                        recitations = uiState.globalRecitations,
-                                        homework = uiState.globalHomeworks
-                                    ),
-                                    isRefreshing = uiState.isRefreshingHistory,
-                                    isIncomplete = uiState.isHistoryIncomplete,
-                                    onAddNote = { viewModel.selectTab(StudentDetailTab.MONTHLY_REPORT) }
+                        }
+
+                        StudentDetailTab.PAYMENTS -> {
+                            item(key = "payments_tab") {
+                                PaymentsTab(
+                                    student = student,
+                                    monthNameAr = uiState.monthNameAr,
+                                    monthlyPayment = uiState.monthlyPayment,
+                                    isPaid = uiState.isPaymentPaid,
+                                    isToggling = uiState.isTogglingPayment,
+                                    onNavigateMonth = viewModel::navigateMonth,
+                                    onTogglePayment = viewModel::toggleMonthlyPayment,
+                                    selectedYear = uiState.selectedYear,
+                                    selectedMonth = uiState.selectedMonth,
+                                    defaultMonthlyFee = uiState.defaultMonthlyFee,
+                                    paymentHistory = uiState.studentPaymentHistory,
+                                    paymentTransactions = uiState.paymentTransactions,
+                                    selectedYearFilter = uiState.selectedPaymentYearFilter,
+                                    onSelectYearFilter = viewModel::setPaymentYearFilter,
+                                    onSavePaymentDetails = viewModel::saveMonthlyPayment
                                 )
                             }
-                            StudentDetailTab.MONTHLY_REPORT -> {
-                                val context = androidx.compose.ui.platform.LocalContext.current
+                        }
+
+                        StudentDetailTab.MONTHLY_REPORT -> {
+                            item(key = "monthly_report_tab") {
+                                val reportEval = remember(
+                                    uiState.studentMonthlyPerformance,
+                                    uiState.attendances,
+                                    uiState.recitations,
+                                    uiState.exams
+                                ) {
+                                    StudentRecordAnalyzer.monthlyReportEvaluation(
+                                        performance = uiState.studentMonthlyPerformance,
+                                        attendances = uiState.attendances,
+                                        recitations = uiState.recitations,
+                                        exams = uiState.exams
+                                    )
+                                }
                                 MonthlyReportTab(
                                     student = student,
                                     monthNameAr = uiState.monthNameAr,
@@ -422,10 +559,55 @@ fun StudentDetailScreen(
                                     attendances = uiState.attendances,
                                     recitations = uiState.recitations,
                                     exams = uiState.exams,
+                                    homeworks = uiState.homeworks,
+                                    monthlyPayment = uiState.monthlyPayment,
+                                    defaultMonthlyFee = uiState.defaultMonthlyFee,
+                                    evaluation = reportEval,
                                     onNavigateMonth = viewModel::navigateMonth,
                                     onTeacherNoteChange = viewModel::onTeacherReportNoteChange,
                                     onSaveReportNote = viewModel::saveMonthlyReportNote,
                                     onPreviewPdf = { viewModel.generateAndPreviewMonthlyReportPdf(context) }
+                                )
+                            }
+                        }
+
+                        StudentDetailTab.YEAR_PROGRESS -> {
+                            item(key = "year_progress_tab") {
+                                val progress = remember(
+                                    uiState.globalAttendances,
+                                    uiState.globalExams,
+                                    uiState.globalRecitations,
+                                    uiState.globalHomeworks
+                                ) {
+                                    StudentRecordAnalyzer.schoolYear(
+                                        today = LocalDate.now(),
+                                        attendance = uiState.globalAttendances,
+                                        exams = uiState.globalExams,
+                                        recitations = uiState.globalRecitations,
+                                        homework = uiState.globalHomeworks
+                                    )
+                                }
+                                val notes = remember(
+                                    uiState.allMonthlyReports,
+                                    uiState.globalAttendances,
+                                    uiState.globalExams,
+                                    uiState.globalRecitations,
+                                    uiState.globalHomeworks
+                                ) {
+                                    StudentRecordAnalyzer.teacherNotes(
+                                        reports = uiState.allMonthlyReports,
+                                        attendance = uiState.globalAttendances,
+                                        exams = uiState.globalExams,
+                                        recitations = uiState.globalRecitations,
+                                        homework = uiState.globalHomeworks
+                                    )
+                                }
+                                YearProgressTab(
+                                    progress = progress,
+                                    notes = notes,
+                                    isRefreshing = uiState.isRefreshingHistory,
+                                    isIncomplete = uiState.isHistoryIncomplete,
+                                    onAddNote = { viewModel.selectTab(StudentDetailTab.MONTHLY_REPORT) }
                                 )
                             }
                         }
@@ -435,12 +617,12 @@ fun StudentDetailScreen(
 
             // Dialogs & Bottom Sheets
             if (uiState.showAttendanceDialog) {
-                val todayDay = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_MONTH)
-                val maxDay = java.time.YearMonth.of(uiState.selectedYear, uiState.selectedMonth).lengthOfMonth()
+                val todayDay = Calendar.getInstance().get(Calendar.DAY_OF_MONTH)
+                val maxDay = YearMonth.of(uiState.selectedYear, uiState.selectedMonth).lengthOfMonth()
                 AddEditAttendanceDialog(
                     initialAttendance = uiState.attendanceToEdit,
                     defaultDate = String.format(
-                        java.util.Locale.US,
+                        Locale.US,
                         "%04d-%02d-%02d",
                         uiState.selectedYear,
                         uiState.selectedMonth,
@@ -533,4 +715,15 @@ fun StudentDetailScreen(
             }
         }
     }
+}
+
+private fun tabIcon(tab: StudentDetailTab): ImageVector = when (tab) {
+    StudentDetailTab.OVERVIEW -> Icons.Default.Dashboard
+    StudentDetailTab.ATTENDANCE -> Icons.Default.EventAvailable
+    StudentDetailTab.RECITATIONS -> Icons.AutoMirrored.Filled.MenuBook
+    StudentDetailTab.EXAMS -> Icons.Default.Quiz
+    StudentDetailTab.HOMEWORK -> Icons.AutoMirrored.Filled.Assignment
+    StudentDetailTab.PAYMENTS -> Icons.Default.Payments
+    StudentDetailTab.MONTHLY_REPORT -> Icons.Default.Assessment
+    StudentDetailTab.YEAR_PROGRESS -> Icons.Default.Timeline
 }

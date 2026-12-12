@@ -1,9 +1,11 @@
 package com.example.ui.student_detail.tabs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +28,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,18 +37,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.core.model.Homework
 import com.example.core.model.HomeworkStatus
 import com.example.ui.theme.DangerRed
-import com.example.ui.theme.DangerRedLight
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.EmeraldGreenLight
+import com.example.ui.theme.PrimaryIndigo
 import com.example.ui.theme.WarmAmber
-import com.example.ui.theme.WarmAmberLight
 
 @Composable
 fun HomeworkTab(
@@ -55,56 +58,204 @@ fun HomeworkTab(
     onDeleteHomework: (Homework) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val completedCount = homeworks.count { it.status == HomeworkStatus.COMPLETED }
+    val notCompletedCount = homeworks.count { it.status == HomeworkStatus.NOT_COMPLETED }
+    val pendingCount = homeworks.count { it.status == HomeworkStatus.PENDING }
+    val completionRate = if (homeworks.isNotEmpty()) (completedCount * 100 / homeworks.size) else null
+
     Column(
         verticalArrangement = Arrangement.spacedBy(Dimens.Spacing16),
         modifier = modifier.fillMaxWidth()
     ) {
-        // Add Button Card
-        Button(
-            onClick = onAddHomework,
-            shape = RoundedCornerShape(12.dp),
+        // Homework Summary Card
+        Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("add_homework_card_button")
+                .testTag("homework_summary_card"),
+            shape = RoundedCornerShape(Dimens.Radius20),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
-            Icon(imageVector = Icons.Default.Add, contentDescription = null)
-            Spacer(modifier = Modifier.width(Dimens.Spacing8))
-            Text("إضافة واجب جديد")
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(Dimens.Spacing16),
+                verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "ملخص الواجبات",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = completionRate?.let { "الإنجاز: $it%" } ?: "غير مسجل",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = when {
+                            completionRate == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            completionRate >= 80 -> EmeraldGreen
+                            completionRate >= 60 -> WarmAmber
+                            else -> DangerRed
+                        }
+                    )
+                }
+
+                LinearProgressIndicator(
+                    progress = { (completionRate ?: 0) / 100f },
+                    color = when {
+                        completionRate == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                        completionRate >= 80 -> EmeraldGreen
+                        completionRate >= 60 -> WarmAmber
+                        else -> DangerRed
+                    },
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    strokeCap = StrokeCap.Round,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(7.dp)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8)
+                ) {
+                    HomeworkStatPill("مكتمل", completedCount, EmeraldGreen, Modifier.weight(1f))
+                    HomeworkStatPill("غير مكتمل", notCompletedCount, DangerRed, Modifier.weight(1f))
+                    HomeworkStatPill("قيد المتابعة", pendingCount, WarmAmber, Modifier.weight(1f))
+                }
+            }
+        }
+
+        // Section Header + Add Button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "سجل الواجبات (${homeworks.size})",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+
+            Button(
+                onClick = onAddHomework,
+                shape = RoundedCornerShape(Dimens.Radius12),
+                colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier.testTag("add_homework_card_button")
+            ) {
+                Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = "إضافة واجب",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            }
         }
 
         if (homeworks.isEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                modifier = Modifier.fillMaxWidth()
+            Card(
+                shape = RoundedCornerShape(Dimens.Radius20),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("homework_empty_state")
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(Dimens.Spacing32)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(Dimens.Spacing24)
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Assignment,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(48.dp)
-                    )
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(PrimaryIndigo.copy(alpha = 0.12f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Assignment,
+                            contentDescription = null,
+                            tint = PrimaryIndigo,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                     Spacer(modifier = Modifier.height(Dimens.Spacing12))
                     Text(
                         text = "لا توجد واجبات مسجلة لهذا الشهر",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center
                     )
+                    Spacer(modifier = Modifier.height(Dimens.Spacing6))
+                    Text(
+                        text = "أضف الواجبات المنزلية وتابع التزام الطالب بها",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(Dimens.Spacing16))
+                    Button(
+                        onClick = onAddHomework,
+                        shape = RoundedCornerShape(Dimens.Radius12),
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
+                        modifier = Modifier.testTag("empty_add_homework_button")
+                    ) {
+                        Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("إضافة أول واجب", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         } else {
-            homeworks.forEach { item ->
-                HomeworkItemCard(
-                    homework = item,
-                    onClick = { onEditHomework(item) },
-                    onDelete = { onDeleteHomework(item) }
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing10)) {
+                homeworks.forEach { item ->
+                    HomeworkItemCard(
+                        homework = item,
+                        onClick = { onEditHomework(item) },
+                        onDelete = { onDeleteHomework(item) }
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun HomeworkStatPill(
+    label: String,
+    count: Int,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(Dimens.Radius12),
+        color = color.copy(alpha = 0.12f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = color
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = color
+            )
         }
     }
 }
@@ -116,59 +267,77 @@ fun HomeworkItemCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val (statusColor, statusBg, statusIcon) = when (homework.status) {
-        HomeworkStatus.COMPLETED -> Triple(EmeraldGreen, EmeraldGreenLight, Icons.Default.Check)
-        HomeworkStatus.NOT_COMPLETED -> Triple(DangerRed, DangerRedLight, Icons.Default.Close)
-        HomeworkStatus.PENDING -> Triple(WarmAmber, WarmAmberLight, Icons.Default.HourglassEmpty)
+    val (statusColor, statusIcon) = when (homework.status) {
+        HomeworkStatus.COMPLETED -> EmeraldGreen to Icons.Default.Check
+        HomeworkStatus.NOT_COMPLETED -> DangerRed to Icons.Default.Close
+        HomeworkStatus.PENDING -> WarmAmber to Icons.Default.HourglassEmpty
     }
 
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = modifier
             .fillMaxWidth()
             .testTag("homework_item_${homework.homeworkId}")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(Dimens.Spacing16)
+            modifier = Modifier.padding(Dimens.Spacing14)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(42.dp)
                     .clip(CircleShape)
-                    .background(statusBg)
+                    .background(statusColor.copy(alpha = 0.14f))
             ) {
                 Icon(
                     imageVector = statusIcon,
                     contentDescription = homework.status.labelAr,
                     tint = statusColor,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
-            Spacer(modifier = Modifier.width(Dimens.Spacing16))
+            Spacer(modifier = Modifier.width(Dimens.Spacing12))
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = homework.title,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "${homework.date} • ${homework.status.labelAr}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = homework.date.take(10),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = statusColor.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = homework.status.labelAr,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = statusColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
                 if (!homework.note.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = homework.note,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }

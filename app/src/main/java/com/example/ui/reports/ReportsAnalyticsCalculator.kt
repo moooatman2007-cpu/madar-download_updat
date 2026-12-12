@@ -28,7 +28,11 @@ internal data class ReportsSnapshotInput(
     val attendance: List<Attendance>,
     val recitations: List<Recitation>,
     val exams: List<Exam>,
-    val homework: List<Homework>
+    val homework: List<Homework>,
+    val payments: List<LessonPayment> = emptyList(),
+    val selectedSection: ReportsSection = ReportsSection.ATTENDANCE,
+    val selectedAttendanceSubTab: AttendanceSubTab = AttendanceSubTab.GROUP,
+    val selectedTopRiskSubTab: TopRiskSubTab = TopRiskSubTab.TOP
 )
 
 internal object ReportsAnalyticsCalculator {
@@ -167,7 +171,10 @@ internal object ReportsAnalyticsCalculator {
             }
         }
 
-        val topStudentsReport = if (input.tab == ReportsTab.TOP_STUDENTS && !input.isMonthlyReportMode) {
+        val topStudentsReport = if (
+            (input.tab == ReportsTab.TOP_STUDENTS && !input.isMonthlyReportMode) ||
+            input.selectedSection == ReportsSection.TOP_AND_AT_RISK
+        ) {
             calculateTopStudents(
                 allStudents = filteredStudents,
                 allRecitations = input.recitations,
@@ -184,8 +191,78 @@ internal object ReportsAnalyticsCalculator {
             )
         } else null
 
+        val performanceSummary = buildPerformanceSummary(
+            filteredStudents = filteredStudents,
+            filteredGrades = filteredGrades,
+            filteredGroups = filteredGroups,
+            startDate = input.startDate,
+            endDate = input.endDate,
+            allAttendance = input.attendance,
+            allRecitations = input.recitations,
+            allExams = input.exams,
+            allHomework = input.homework
+        )
+
+        val studentMonthlyProgress = studentId?.let { id ->
+            buildStudentMonthlyProgress(
+                studentId = id,
+                endYearMonth = ym,
+                allAttendance = input.attendance,
+                allRecitations = input.recitations,
+                allExams = input.exams,
+                allHomework = input.homework
+            )
+        } ?: emptyList()
+
+        val atRiskData = buildAtRiskAndFollowUp(
+            filteredStudents = filteredStudents,
+            filteredGrades = filteredGrades,
+            filteredGroups = filteredGroups,
+            startStr = startStr,
+            endStr = endStr,
+            allAttendance = input.attendance,
+            allRecitations = input.recitations,
+            allExams = input.exams,
+            allHomework = input.homework
+        )
+
+        val financeSummary = buildFinanceSummary(
+            year = input.selectedYear,
+            month = input.selectedMonth.coerceIn(1, 12),
+            filteredStudents = filteredStudents,
+            filteredGrades = filteredGrades,
+            filteredGroups = filteredGroups,
+            allPayments = input.payments
+        )
+
+        val now = LocalDate.now()
+        val currentMonthFinanceSummary = if (input.selectedYear == now.year && input.selectedMonth.coerceIn(1, 12) == now.monthValue) {
+            financeSummary
+        } else {
+            buildFinanceSummary(
+                year = now.year,
+                month = now.monthValue,
+                filteredStudents = filteredStudents,
+                filteredGrades = filteredGrades,
+                filteredGroups = filteredGroups,
+                allPayments = input.payments
+            )
+        }
+
+        val monthlyComparison = buildMonthlyComparison(
+            ym = ym,
+            filteredStudents = filteredStudents,
+            allAttendance = input.attendance,
+            allRecitations = input.recitations,
+            allExams = input.exams,
+            allHomework = input.homework
+        )
+
         return ReportsUiState(
             selectedTab = input.tab,
+            selectedSection = input.selectedSection,
+            selectedAttendanceSubTab = input.selectedAttendanceSubTab,
+            selectedTopRiskSubTab = input.selectedTopRiskSubTab,
             isMonthlyReportMode = input.isMonthlyReportMode,
             quickActionScope = input.quickActionScope,
             selectedDate = selectedDate,
@@ -210,10 +287,16 @@ internal object ReportsAnalyticsCalculator {
             gradeDailyReport = gradeDailyReport,
             teacherDailyReport = teacherDailyReport,
             studentReport = studentReport,
+            studentMonthlyProgress = studentMonthlyProgress,
             monthlyStudentReport = monthlyStudentReport,
             groupReport = groupReport,
             topStudentsReport = topStudentsReport,
-            topStudentsMode = input.topStudentsMode
+            topStudentsMode = input.topStudentsMode,
+            performanceSummary = performanceSummary,
+            atRiskData = atRiskData,
+            financeSummary = financeSummary,
+            currentMonthFinanceSummary = currentMonthFinanceSummary,
+            monthlyComparison = monthlyComparison
         )
     }
 
@@ -679,6 +762,469 @@ internal object ReportsAnalyticsCalculator {
             totalHomeworkCount = hwInScope.size,
             isDataSufficient = isDataSufficient,
             sufficientDataMessage = if (!isDataSufficient) "لا توجد بيانات كافية لإعداد ترتيب موثوق للأوائل حاليًا. نحتاج إلى تسجيل المزيد من التسميعات والامتحانات والواجبات." else null
+        )
+    }
+
+    private fun monthLabelAr(month: Int, year: Int): String {
+        val names = listOf(
+            "يناير", "فبراير", "مارس", "أبريل", "مايو", "يونيو",
+            "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر"
+        )
+        val name = names.getOrElse(month - 1) { "$month" }
+        return "$name $year"
+    }
+
+    private fun averagePct(scores: List<Pair<Double, Double>>): Float? {
+        val valid = scores.filter { it.second > 0.0 }
+        if (valid.isEmpty()) return null
+        return valid.map { (it.first / it.second) * 100.0 }.average().toFloat()
+    }
+
+    private fun attendanceRateOrNull(records: List<Attendance>): Float? {
+        if (records.isEmpty()) return null
+        val present = records.count { it.status == AttendanceStatus.PRESENT || it.status == AttendanceStatus.LATE }
+        return (present.toFloat() / records.size) * 100f
+    }
+
+    private fun homeworkRateOrNull(records: List<Homework>): Float? {
+        if (records.isEmpty()) return null
+        val done = records.count { it.status == HomeworkStatus.COMPLETED }
+        return (done.toFloat() / records.size) * 100f
+    }
+
+    fun buildPerformanceSummary(
+        filteredStudents: List<Student>,
+        filteredGrades: List<Grade>,
+        filteredGroups: List<Group>,
+        startDate: LocalDate,
+        endDate: LocalDate,
+        allAttendance: List<Attendance>,
+        allRecitations: List<Recitation>,
+        allExams: List<Exam>,
+        allHomework: List<Homework>
+    ): PerformanceSummaryData {
+        val studentIds = filteredStudents.map { it.studentId }.toSet()
+        val startStr = startDate.toString()
+        val endStr = endDate.toString()
+
+        val days = java.time.temporal.ChronoUnit.DAYS.between(startDate, endDate).coerceAtLeast(0L) + 1L
+        val prevEnd = startDate.minusDays(1)
+        val prevStart = prevEnd.minusDays(days - 1L)
+        val prevStartStr = prevStart.toString()
+        val prevEndStr = prevEnd.toString()
+
+        val att = allAttendance.filter { it.studentId in studentIds && it.date in startStr..endStr }
+        val rec = allRecitations.filter { it.studentId in studentIds && it.date in startStr..endStr }
+        val ex = allExams.filter { it.studentId in studentIds && it.date in startStr..endStr }
+        val hw = allHomework.filter { it.studentId in studentIds && it.date in startStr..endStr }
+
+        val prevAtt = allAttendance.filter { it.studentId in studentIds && it.date in prevStartStr..prevEndStr }
+        val prevRec = allRecitations.filter { it.studentId in studentIds && it.date in prevStartStr..prevEndStr }
+        val prevEx = allExams.filter { it.studentId in studentIds && it.date in prevStartStr..prevEndStr }
+        val prevHw = allHomework.filter { it.studentId in studentIds && it.date in prevStartStr..prevEndStr }
+
+        val validScores = buildList {
+            addAll(rec.filter { it.maxScore > 0.0 }.map { (it.score / it.maxScore) * 100.0 })
+            addAll(ex.filter { it.maxScore > 0.0 }.map { (it.score / it.maxScore) * 100.0 })
+        }
+        val masteryRate = if (validScores.isNotEmpty()) {
+            (validScores.count { it >= 80.0 }.toFloat() / validScores.size) * 100f
+        } else null
+
+        val byGroup = filteredGroups.mapNotNull { group ->
+            val gStudents = filteredStudents.filter { it.groupId == group.id }
+            if (gStudents.isEmpty()) return@mapNotNull null
+            val gIds = gStudents.map { it.studentId }.toSet()
+            PerformanceBreakdownItem(
+                id = group.id,
+                name = group.name,
+                studentCount = gStudents.size,
+                recitationAvg = averagePct(rec.filter { it.studentId in gIds }.map { it.score to it.maxScore }),
+                examAvg = averagePct(ex.filter { it.studentId in gIds }.map { it.score to it.maxScore }),
+                homeworkPercent = homeworkRateOrNull(hw.filter { it.studentId in gIds }),
+                attendancePercent = attendanceRateOrNull(att.filter { it.studentId in gIds })
+            )
+        }
+
+        val byGrade = filteredGrades.mapNotNull { grade ->
+            val gStudents = filteredStudents.filter { it.gradeId == grade.id }
+            if (gStudents.isEmpty()) return@mapNotNull null
+            val gIds = gStudents.map { it.studentId }.toSet()
+            PerformanceBreakdownItem(
+                id = grade.id,
+                name = grade.name,
+                studentCount = gStudents.size,
+                recitationAvg = averagePct(rec.filter { it.studentId in gIds }.map { it.score to it.maxScore }),
+                examAvg = averagePct(ex.filter { it.studentId in gIds }.map { it.score to it.maxScore }),
+                homeworkPercent = homeworkRateOrNull(hw.filter { it.studentId in gIds }),
+                attendancePercent = attendanceRateOrNull(att.filter { it.studentId in gIds })
+            )
+        }
+
+        return PerformanceSummaryData(
+            recitationAvg = averagePct(rec.map { it.score to it.maxScore }),
+            recitationCount = rec.size,
+            examAvg = averagePct(ex.map { it.score to it.maxScore }),
+            examCount = ex.size,
+            homeworkPercent = homeworkRateOrNull(hw),
+            homeworkCompleted = hw.count { it.status == HomeworkStatus.COMPLETED },
+            homeworkIncomplete = hw.count { it.status == HomeworkStatus.NOT_COMPLETED },
+            homeworkTotal = hw.size,
+            masteryRate = masteryRate,
+            attendancePercent = attendanceRateOrNull(att),
+            byGroup = byGroup,
+            byGrade = byGrade,
+            prevRecitationAvg = averagePct(prevRec.map { it.score to it.maxScore }),
+            prevExamAvg = averagePct(prevEx.map { it.score to it.maxScore }),
+            prevHomeworkPercent = homeworkRateOrNull(prevHw),
+            prevAttendancePercent = attendanceRateOrNull(prevAtt)
+        )
+    }
+
+    fun buildStudentMonthlyProgress(
+        studentId: String,
+        endYearMonth: YearMonth,
+        allAttendance: List<Attendance>,
+        allRecitations: List<Recitation>,
+        allExams: List<Exam>,
+        allHomework: List<Homework>,
+        monthsCount: Int = 6
+    ): List<MonthlyMetricPoint> {
+        val monthShortNames = listOf("ينا", "فبر", "مار", "أبر", "ماي", "يون", "يول", "أغس", "سبت", "أكت", "نوف", "ديس")
+        return ((monthsCount - 1) downTo 0).map { offset ->
+            val ym = endYearMonth.minusMonths(offset.toLong())
+            val start = ym.atDay(1).toString()
+            val end = ym.atEndOfMonth().toString()
+            val sAtt = allAttendance.filter { it.studentId == studentId && it.date in start..end }
+            val sRec = allRecitations.filter { it.studentId == studentId && it.date in start..end }
+            val sEx = allExams.filter { it.studentId == studentId && it.date in start..end }
+            val sHw = allHomework.filter { it.studentId == studentId && it.date in start..end }
+            MonthlyMetricPoint(
+                year = ym.year,
+                month = ym.monthValue,
+                labelAr = monthShortNames.getOrElse(ym.monthValue - 1) { "${ym.monthValue}" },
+                attendancePercent = attendanceRateOrNull(sAtt),
+                recitationAvg = averagePct(sRec.map { it.score to it.maxScore }),
+                examAvg = averagePct(sEx.map { it.score to it.maxScore }),
+                homeworkPercent = homeworkRateOrNull(sHw)
+            )
+        }
+    }
+
+    fun buildAtRiskAndFollowUp(
+        filteredStudents: List<Student>,
+        filteredGrades: List<Grade>,
+        filteredGroups: List<Group>,
+        startStr: String,
+        endStr: String,
+        allAttendance: List<Attendance>,
+        allRecitations: List<Recitation>,
+        allExams: List<Exam>,
+        allHomework: List<Homework>
+    ): AtRiskAndFollowUpData {
+        val gradeById = filteredGrades.associateBy { it.id }
+        val groupById = filteredGroups.associateBy { it.id }
+
+        val mostAbsent = mutableListOf<AtRiskStudentItem>()
+        val declining = mutableListOf<AtRiskStudentItem>()
+        var insufficientDeclineCount = 0
+        val incompleteHw = mutableListOf<AtRiskStudentItem>()
+        val followUpMap = linkedMapOf<String, AtRiskStudentItem>()
+
+        for (student in filteredStudents) {
+            val groupName = student.groupId?.let { groupById[it]?.name } ?: "بدون مجموعة"
+            val gradeName = student.gradeId?.let { gradeById[it]?.name } ?: "بدون صف"
+
+            val sAtt = allAttendance.filter { it.studentId == student.studentId && it.date in startStr..endStr }
+            val absents = sAtt.count { it.status == AttendanceStatus.ABSENT }
+            val attRate = attendanceRateOrNull(sAtt)
+
+            if (absents > 0) {
+                val item = AtRiskStudentItem(
+                    student = student,
+                    groupName = groupName,
+                    gradeName = gradeName,
+                    absentCount = absents,
+                    totalAttendanceCount = sAtt.size,
+                    attendanceRate = attRate,
+                    reasonAr = "غياب $absents ${if (absents == 1) "مرة" else "مرات"} من أصل ${sAtt.size} سجل"
+                )
+                mostAbsent.add(item)
+                if (absents >= 2 || (sAtt.size >= 3 && (attRate ?: 100f) < 75f)) {
+                    followUpMap[student.studentId] = item
+                }
+            }
+
+            val sHw = allHomework.filter { it.studentId == student.studentId && it.date in startStr..endStr }
+            val incompleteCount = sHw.count { it.status == HomeworkStatus.NOT_COMPLETED }
+            if (incompleteCount > 0) {
+                val item = AtRiskStudentItem(
+                    student = student,
+                    groupName = groupName,
+                    gradeName = gradeName,
+                    incompleteHomeworkCount = incompleteCount,
+                    totalHomeworkCount = sHw.size,
+                    reasonAr = "$incompleteCount واجب غير مكتمل من أصل ${sHw.size}"
+                )
+                incompleteHw.add(item)
+                if (incompleteCount >= 2 && student.studentId !in followUpMap) {
+                    followUpMap[student.studentId] = item
+                }
+            }
+
+            // Decline detection: strictly requires at least 4 dated scored records in range
+            // so we compare earlier half vs recent half fairly without guessing.
+            val combinedScores = buildList {
+                allRecitations
+                    .filter { it.studentId == student.studentId && it.date in startStr..endStr && it.maxScore > 0.0 }
+                    .forEach { add(it.date to ((it.score / it.maxScore) * 100.0)) }
+                allExams
+                    .filter { it.studentId == student.studentId && it.date in startStr..endStr && it.maxScore > 0.0 }
+                    .forEach { add(it.date to ((it.score / it.maxScore) * 100.0)) }
+            }.sortedBy { it.first }
+
+            if (combinedScores.size < 4) {
+                insufficientDeclineCount++
+            } else {
+                val mid = combinedScores.size / 2
+                val earlierAvg = combinedScores.subList(0, mid).map { it.second }.average().toFloat()
+                val recentAvg = combinedScores.subList(mid, combinedScores.size).map { it.second }.average().toFloat()
+                val delta = recentAvg - earlierAvg
+                if (delta <= -10f) {
+                    val item = AtRiskStudentItem(
+                        student = student,
+                        groupName = groupName,
+                        gradeName = gradeName,
+                        recentScoreAvg = recentAvg,
+                        previousScoreAvg = earlierAvg,
+                        scoreDelta = delta,
+                        reasonAr = "تراجع ${kotlin.math.abs(delta).toInt()}% مقارنة بالفترة السابقة"
+                    )
+                    declining.add(item)
+                    followUpMap[student.studentId] = item
+                }
+            }
+        }
+
+        return AtRiskAndFollowUpData(
+            mostAbsent = mostAbsent.sortedWith(compareByDescending<AtRiskStudentItem> { it.absentCount }.thenBy { it.attendanceRate ?: 100f }),
+            declining = declining.sortedBy { it.scoreDelta ?: 0f },
+            insufficientDeclineDataCount = insufficientDeclineCount,
+            incompleteHomework = incompleteHw.sortedByDescending { it.incompleteHomeworkCount },
+            needsFollowUp = followUpMap.values.toList()
+        )
+    }
+
+    fun buildFinanceSummary(
+        year: Int,
+        month: Int,
+        filteredStudents: List<Student>,
+        filteredGrades: List<Grade>,
+        filteredGroups: List<Group>,
+        allPayments: List<LessonPayment>
+    ): FinanceSummaryData {
+        val studentById = filteredStudents.associateBy { it.studentId }
+        val groupById = filteredGroups.associateBy { it.id }
+        val gradeById = filteredGrades.associateBy { it.id }
+
+        val monthPayments = allPayments.filter {
+            it.year == year && it.month == month && it.studentId in studentById
+        }
+        val paymentByStudent = monthPayments.associateBy { it.studentId }
+
+        val totalDue = monthPayments.sumOf { it.amount }
+        val totalCollected = monthPayments.sumOf { p ->
+            if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+        }
+        val totalRemaining = monthPayments.sumOf { p ->
+            val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+            (p.amount - effectivePaid).coerceAtLeast(0.0)
+        }
+
+        val paidCount = monthPayments.count { p ->
+            val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+            p.isPaid || (p.amount > 0.0 && effectivePaid >= p.amount)
+        }
+        val partialCount = monthPayments.count { p ->
+            val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+            !p.isPaid && effectivePaid > 0.0 && effectivePaid < p.amount
+        }
+        val unpaidCount = monthPayments.count { p ->
+            val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+            !p.isPaid && effectivePaid <= 0.0 && p.amount > 0.0
+        }
+        val studentsWithoutRecord = filteredStudents.count { it.studentId !in paymentByStudent }
+
+        val ym = YearMonth.of(year, month)
+        val byMonth = (5 downTo 0).map { offset ->
+            val m = ym.minusMonths(offset.toLong())
+            val mp = allPayments.filter { it.year == m.year && it.month == m.monthValue && it.studentId in studentById }
+            val mDue = mp.sumOf { it.amount }
+            val mCol = mp.sumOf { p ->
+                if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+            }
+            val mRem = mp.sumOf { p ->
+                val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+                (p.amount - effectivePaid).coerceAtLeast(0.0)
+            }
+            FinanceMonthlyRow(
+                year = m.year,
+                month = m.monthValue,
+                labelAr = monthLabelAr(m.monthValue, m.year),
+                totalDue = mDue,
+                totalCollected = mCol,
+                totalRemaining = mRem,
+                recordCount = mp.size
+            )
+        }.reversed()
+
+        val byGroup = filteredGroups.mapNotNull { group ->
+            val gStudents = filteredStudents.filter { it.groupId == group.id }
+            if (gStudents.isEmpty()) return@mapNotNull null
+            val gPayments = gStudents.mapNotNull { paymentByStudent[it.studentId] }
+            val gDue = gPayments.sumOf { it.amount }
+            val gCol = gPayments.sumOf { p ->
+                if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+            }
+            val gRem = gPayments.sumOf { p ->
+                val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+                (p.amount - effectivePaid).coerceAtLeast(0.0)
+            }
+            val gPaid = gPayments.count { p ->
+                val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+                p.isPaid || (p.amount > 0.0 && effectivePaid >= p.amount)
+            }
+            val gPartial = gPayments.count { p ->
+                val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+                !p.isPaid && effectivePaid > 0.0 && effectivePaid < p.amount
+            }
+            val gUnpaid = gPayments.count { p ->
+                val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+                !p.isPaid && effectivePaid <= 0.0 && p.amount > 0.0
+            }
+            GroupFinanceBreakdown(
+                groupId = group.id,
+                groupName = group.name,
+                totalDue = gDue,
+                totalCollected = gCol,
+                totalRemaining = gRem,
+                paidCount = gPaid,
+                partialCount = gPartial,
+                unpaidCount = gUnpaid,
+                studentsWithoutRecordCount = gStudents.size - gPayments.size
+            )
+        }
+
+        val byGrade = filteredGrades.mapNotNull { grade ->
+            val gStudents = filteredStudents.filter { it.gradeId == grade.id }
+            if (gStudents.isEmpty()) return@mapNotNull null
+            val gPayments = gStudents.mapNotNull { paymentByStudent[it.studentId] }
+            val gDue = gPayments.sumOf { it.amount }
+            val gCol = gPayments.sumOf { p ->
+                if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+            }
+            val gRem = gPayments.sumOf { p ->
+                val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+                (p.amount - effectivePaid).coerceAtLeast(0.0)
+            }
+            val gPaid = gPayments.count { p ->
+                val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+                p.isPaid || (p.amount > 0.0 && effectivePaid >= p.amount)
+            }
+            val gPartial = gPayments.count { p ->
+                val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+                !p.isPaid && effectivePaid > 0.0 && effectivePaid < p.amount
+            }
+            val gUnpaid = gPayments.count { p ->
+                val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+                !p.isPaid && effectivePaid <= 0.0 && p.amount > 0.0
+            }
+            GradeFinanceBreakdown(
+                gradeId = grade.id,
+                gradeName = grade.name,
+                totalDue = gDue,
+                totalCollected = gCol,
+                totalRemaining = gRem,
+                paidCount = gPaid,
+                partialCount = gPartial,
+                unpaidCount = gUnpaid,
+                studentsWithoutRecordCount = gStudents.size - gPayments.size
+            )
+        }
+
+        val remainingList = monthPayments.mapNotNull { p ->
+            val effectivePaid = if (p.isPaid && p.paidAmount <= 0.0 && p.amount > 0.0) p.amount else p.paidAmount
+            val remaining = (p.amount - effectivePaid).coerceAtLeast(0.0)
+            if (remaining <= 0.0) return@mapNotNull null
+            val student = studentById[p.studentId] ?: return@mapNotNull null
+            StudentBalanceItem(
+                student = student,
+                groupName = student.groupId?.let { groupById[it]?.name } ?: "بدون مجموعة",
+                gradeName = student.gradeId?.let { gradeById[it]?.name } ?: "بدون صف",
+                amountDue = p.amount,
+                paidAmount = effectivePaid,
+                remainingAmount = remaining,
+                isPartiallyPaid = effectivePaid > 0.0
+            )
+        }.sortedByDescending { it.remainingAmount }
+
+        return FinanceSummaryData(
+            year = year,
+            month = month,
+            hasRecordsForMonth = monthPayments.isNotEmpty(),
+            recordedPaymentsCount = monthPayments.size,
+            studentsWithoutRecordCount = studentsWithoutRecord,
+            totalDue = totalDue,
+            totalCollected = totalCollected,
+            totalRemaining = totalRemaining,
+            paidCount = paidCount,
+            partialCount = partialCount,
+            unpaidCount = unpaidCount,
+            byMonth = byMonth,
+            byGroup = byGroup,
+            byGrade = byGrade,
+            studentsWithRemaining = remainingList
+        )
+    }
+
+    fun buildMonthlyComparison(
+        ym: YearMonth,
+        filteredStudents: List<Student>,
+        allAttendance: List<Attendance>,
+        allRecitations: List<Recitation>,
+        allExams: List<Exam>,
+        allHomework: List<Homework>
+    ): MonthlyComparisonData {
+        val prevYm = ym.minusMonths(1)
+        val studentIds = filteredStudents.map { it.studentId }.toSet()
+
+        val cStart = ym.atDay(1).toString()
+        val cEnd = ym.atEndOfMonth().toString()
+        val pStart = prevYm.atDay(1).toString()
+        val pEnd = prevYm.atEndOfMonth().toString()
+
+        val cAtt = allAttendance.filter { it.studentId in studentIds && it.date in cStart..cEnd }
+        val pAtt = allAttendance.filter { it.studentId in studentIds && it.date in pStart..pEnd }
+        val cRec = allRecitations.filter { it.studentId in studentIds && it.date in cStart..cEnd }
+        val pRec = allRecitations.filter { it.studentId in studentIds && it.date in pStart..pEnd }
+        val cEx = allExams.filter { it.studentId in studentIds && it.date in cStart..cEnd }
+        val pEx = allExams.filter { it.studentId in studentIds && it.date in pStart..pEnd }
+        val cHw = allHomework.filter { it.studentId in studentIds && it.date in cStart..cEnd }
+        val pHw = allHomework.filter { it.studentId in studentIds && it.date in pStart..pEnd }
+
+        return MonthlyComparisonData(
+            currentLabelAr = monthLabelAr(ym.monthValue, ym.year),
+            previousLabelAr = monthLabelAr(prevYm.monthValue, prevYm.year),
+            currentAttendance = attendanceRateOrNull(cAtt),
+            previousAttendance = attendanceRateOrNull(pAtt),
+            currentRecitation = averagePct(cRec.map { it.score to it.maxScore }),
+            previousRecitation = averagePct(pRec.map { it.score to it.maxScore }),
+            currentExam = averagePct(cEx.map { it.score to it.maxScore }),
+            previousExam = averagePct(pEx.map { it.score to it.maxScore }),
+            currentHomework = homeworkRateOrNull(cHw),
+            previousHomework = homeworkRateOrNull(pHw),
+            currentSessionsCount = cAtt.map { it.date }.distinct().size,
+            previousSessionsCount = pAtt.map { it.date }.distinct().size
         )
     }
 }

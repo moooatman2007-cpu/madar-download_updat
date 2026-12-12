@@ -51,7 +51,6 @@ import com.example.ui.groups.GroupsScreen
 import com.example.ui.groups.GroupsUiState
 import com.example.ui.groups.GroupsViewModel
 import com.example.ui.theme.StudentManagerTheme
-import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
 import com.github.takahirom.roborazzi.captureRoboImage
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -67,7 +66,7 @@ import java.time.ZoneId
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(qualifiers = RobolectricDeviceQualifiers.Pixel8, sdk = [36])
+@Config(qualifiers = "w360dp-h780dp-xhdpi", sdk = [36])
 class CalendarAndGroupsRedesignScreenshotTest {
 
     @get:Rule
@@ -371,6 +370,19 @@ class CalendarAndGroupsRedesignScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi", sdk = [36])
+    fun captureCalendarDayEmpty_w320() {
+        val vm = buildRichCalendarViewModel(emptyDay = true)
+        composeTestRule.setContent {
+            StudentManagerTheme(themeMode = ThemeMode.LIGHT) {
+                LessonCalendarScreen(onNavigateBack = {}, onRecordAttendance = { _, _ -> }, viewModel = vm)
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onRoot().captureRoboImage("src/test/screenshots/redesign_calendar_empty_w320.png")
+    }
+
+    @Test
     fun captureCalendarWeekView_light() {
         val vm = buildRichCalendarViewModel(emptyDay = false).apply { selectMode(LessonCalendarMode.WEEK) }
         composeTestRule.setContent {
@@ -432,6 +444,19 @@ class CalendarAndGroupsRedesignScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi", sdk = [36])
+    fun captureCalendarMonthView_w320() {
+        val vm = buildRichCalendarViewModel(emptyDay = false).apply { selectMode(LessonCalendarMode.MONTH) }
+        composeTestRule.setContent {
+            StudentManagerTheme(themeMode = ThemeMode.LIGHT) {
+                LessonCalendarScreen(onNavigateBack = {}, onRecordAttendance = { _, _ -> }, viewModel = vm)
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onRoot().captureRoboImage("src/test/screenshots/redesign_calendar_month_w320.png")
+    }
+
+    @Test
     fun captureGroupsList_light() {
         val vm = buildRichGroupsViewModel(emptyGroups = false)
         composeTestRule.setContent {
@@ -490,6 +515,19 @@ class CalendarAndGroupsRedesignScreenshotTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onRoot().captureRoboImage("src/test/screenshots/redesign_groups_empty_dark.png")
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi", sdk = [36])
+    fun captureGroupsEmpty_w320() {
+        val vm = buildRichGroupsViewModel(emptyGroups = true)
+        composeTestRule.setContent {
+            StudentManagerTheme(themeMode = ThemeMode.LIGHT) {
+                GroupsScreen(onNavigateBack = {}, onStartAttendance = { _, _ -> }, viewModel = vm)
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onRoot().captureRoboImage("src/test/screenshots/redesign_groups_empty_w320.png")
     }
 
     @Test

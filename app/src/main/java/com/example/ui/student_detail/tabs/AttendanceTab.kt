@@ -1,10 +1,12 @@
 package com.example.ui.student_detail.tabs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -32,6 +33,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -40,27 +42,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.core.model.Attendance
 import com.example.core.model.AttendanceStatus
 import com.example.core.model.AttendanceSummary
 import com.example.core.model.Student
 import com.example.ui.theme.DangerRed
-import com.example.ui.theme.DangerRedLight
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.EmeraldGreenLight
 import com.example.ui.theme.PrimaryIndigo
-import com.example.ui.theme.PrimaryIndigoLight
 import com.example.ui.theme.WarmAmber
-import com.example.ui.theme.WarmAmberLight
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 @Composable
@@ -75,6 +71,14 @@ fun AttendanceTab(
     onDeleteAttendance: (Attendance) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hasAttendanceData = summary.totalDays > 0
+    val rateColor = when {
+        !hasAttendanceData -> MaterialTheme.colorScheme.onSurfaceVariant
+        summary.attendanceRate >= 85f -> EmeraldGreen
+        summary.attendanceRate >= 70f -> WarmAmber
+        else -> DangerRed
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(Dimens.Spacing16)
@@ -86,6 +90,7 @@ fun AttendanceTab(
                 .testTag("attendance_month_header"),
             shape = RoundedCornerShape(Dimens.Radius20),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Row(
@@ -100,7 +105,7 @@ fun AttendanceTab(
                     modifier = Modifier.testTag("attendance_next_month_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack, // In RTL, back arrow points right (next)
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "الشهر القادم",
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -124,7 +129,7 @@ fun AttendanceTab(
                     modifier = Modifier.testTag("attendance_prev_month_button")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowForward, // In RTL, forward arrow points left (previous)
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = "الشهر السابق",
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -139,6 +144,7 @@ fun AttendanceTab(
                 .testTag("attendance_summary_card"),
             shape = RoundedCornerShape(Dimens.Radius20),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(
@@ -154,57 +160,53 @@ fun AttendanceTab(
 
                 Spacer(modifier = Modifier.height(Dimens.Spacing12))
 
-                // Rate progress
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    Column {
+                        Text(
+                            text = "نسبة الحضور والانتظام:",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (hasAttendanceData) {
+                            Text(
+                                text = "يشمل الحاضر والمتأخر من ${summary.totalDays} يوم",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     Text(
-                        text = "نسبة الحضور:",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "${String.format(Locale.ENGLISH, "%.1f", summary.attendanceRate)}%",
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = when {
-                            summary.attendanceRate >= 85f -> EmeraldGreen
-                            summary.attendanceRate >= 70f -> WarmAmber
-                            else -> DangerRed
+                        text = if (hasAttendanceData) {
+                            "${String.format(Locale.ENGLISH, "%.1f", summary.attendanceRate)}%"
+                        } else {
+                            "غير مسجل"
                         },
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = rateColor,
                         modifier = Modifier.testTag("attendance_rate_text")
                     )
                 }
 
-                Spacer(modifier = Modifier.height(Dimens.Spacing6))
+                Spacer(modifier = Modifier.height(Dimens.Spacing8))
 
-                // Progress Bar
-                Box(
+                LinearProgressIndicator(
+                    progress = {
+                        if (hasAttendanceData) (summary.attendanceRate / 100f).coerceIn(0f, 1f) else 0f
+                    },
+                    color = rateColor,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                    strokeCap = StrokeCap.Round,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(8.dp)
-                        .clip(RoundedCornerShape(Dimens.Radius8))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(fraction = (summary.attendanceRate / 100f).coerceIn(0.01f, 1f))
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(Dimens.Radius8))
-                            .background(
-                                when {
-                                    summary.attendanceRate >= 85f -> EmeraldGreen
-                                    summary.attendanceRate >= 70f -> WarmAmber
-                                    else -> DangerRed
-                                }
-                            )
-                    )
-                }
+                )
 
                 Spacer(modifier = Modifier.height(Dimens.Spacing16))
 
-                // 4 Metric Badges
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8)
@@ -213,28 +215,24 @@ fun AttendanceTab(
                         label = "حاضر",
                         count = summary.presentCount,
                         color = EmeraldGreen,
-                        bgColor = EmeraldGreenLight,
                         modifier = Modifier.weight(1f)
                     )
                     AttendanceMetricMiniCard(
                         label = "غائب",
                         count = summary.absentCount,
                         color = DangerRed,
-                        bgColor = DangerRedLight,
                         modifier = Modifier.weight(1f)
                     )
                     AttendanceMetricMiniCard(
                         label = "متأخر",
                         count = summary.lateCount,
                         color = WarmAmber,
-                        bgColor = WarmAmberLight,
                         modifier = Modifier.weight(1f)
                     )
                     AttendanceMetricMiniCard(
                         label = "بعذر",
                         count = summary.excusedCount,
                         color = ElectricBlue,
-                        bgColor = ElectricBlue.copy(alpha = 0.12f),
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -257,7 +255,7 @@ fun AttendanceTab(
                 onClick = onAddAttendance,
                 shape = RoundedCornerShape(Dimens.Radius12),
                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryIndigo),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("add_attendance_button")
             ) {
                 Icon(
@@ -281,31 +279,32 @@ fun AttendanceTab(
                     .testTag("attendance_empty_state"),
                 shape = RoundedCornerShape(Dimens.Radius20),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(Dimens.Spacing32),
+                        .padding(Dimens.Spacing24),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(56.dp)
                             .clip(CircleShape)
-                            .background(PrimaryIndigoLight)
+                            .background(PrimaryIndigo.copy(alpha = 0.12f))
                     ) {
                         Icon(
                             imageVector = Icons.Default.EventBusy,
                             contentDescription = null,
                             tint = PrimaryIndigo,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(Dimens.Spacing16))
+                    Spacer(modifier = Modifier.height(Dimens.Spacing12))
 
                     Text(
                         text = "لا توجد سجلات حضور لهذا الشهر",
@@ -323,7 +322,7 @@ fun AttendanceTab(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(Dimens.Spacing20))
+                    Spacer(modifier = Modifier.height(Dimens.Spacing16))
 
                     Button(
                         onClick = onAddAttendance,
@@ -356,12 +355,11 @@ fun AttendanceMetricMiniCard(
     label: String,
     count: Int,
     color: Color,
-    bgColor: Color,
     modifier: Modifier = Modifier
 ) {
     Surface(
         shape = RoundedCornerShape(Dimens.Radius12),
-        color = bgColor,
+        color = color.copy(alpha = 0.12f),
         modifier = modifier
     ) {
         Column(
@@ -389,11 +387,11 @@ fun AttendanceDayItemCard(
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val (statusColor, statusBg, icon) = when (attendance.status) {
-        AttendanceStatus.PRESENT -> Triple(EmeraldGreen, EmeraldGreenLight, Icons.Default.Check)
-        AttendanceStatus.ABSENT -> Triple(DangerRed, DangerRedLight, Icons.Default.Close)
-        AttendanceStatus.LATE -> Triple(WarmAmber, WarmAmberLight, Icons.Default.HourglassEmpty)
-        AttendanceStatus.EXCUSED -> Triple(ElectricBlue, ElectricBlue.copy(alpha = 0.12f), Icons.Default.Info)
+    val (statusColor, icon) = when (attendance.status) {
+        AttendanceStatus.PRESENT -> EmeraldGreen to Icons.Default.Check
+        AttendanceStatus.ABSENT -> DangerRed to Icons.Default.Close
+        AttendanceStatus.LATE -> WarmAmber to Icons.Default.HourglassEmpty
+        AttendanceStatus.EXCUSED -> ElectricBlue to Icons.Default.Info
     }
 
     Card(
@@ -404,12 +402,13 @@ fun AttendanceDayItemCard(
             .testTag("attendance_item_${attendance.date}"),
         shape = RoundedCornerShape(Dimens.Radius16),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = Dimens.Spacing16, vertical = Dimens.Spacing12),
+                .padding(horizontal = Dimens.Spacing12, vertical = Dimens.Spacing10),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -417,13 +416,12 @@ fun AttendanceDayItemCard(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.weight(1f)
             ) {
-                // Status icon badge
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .background(statusBg)
+                        .background(statusColor.copy(alpha = 0.14f))
                 ) {
                     Icon(
                         imageVector = icon,
@@ -438,14 +436,14 @@ fun AttendanceDayItemCard(
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = attendance.date,
+                            text = attendance.date.take(10),
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = statusBg
+                            color = statusColor.copy(alpha = 0.14f)
                         ) {
                             Text(
                                 text = attendance.status.labelAr,
@@ -468,10 +466,7 @@ fun AttendanceDayItemCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onClick,
-                    modifier = Modifier.size(32.dp)
-                ) {
+                IconButton(onClick = onClick) {
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = "تعديل",
@@ -480,10 +475,7 @@ fun AttendanceDayItemCard(
                     )
                 }
 
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(32.dp)
-                ) {
+                IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "حذف",

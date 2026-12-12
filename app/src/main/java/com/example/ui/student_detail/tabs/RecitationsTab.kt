@@ -1,10 +1,12 @@
 package com.example.ui.student_detail.tabs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,13 +19,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoStories
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -37,10 +42,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.HourglassTop
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.unit.sp
 import com.example.core.model.PendingRecitationNotificationDto
 import com.example.core.model.Recitation
 import com.example.core.model.RecitationSummary
@@ -48,9 +50,7 @@ import com.example.core.model.Student
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.EmeraldGreenLight
 import com.example.ui.theme.PrimaryIndigo
-import com.example.ui.theme.PrimaryIndigoLight
 import com.example.ui.theme.WarmAmber
 import java.util.Locale
 
@@ -72,6 +72,8 @@ fun RecitationsTab(
     onDeleteRecitation: (Recitation) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hasRecitations = summary.totalCount > 0
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(Dimens.Spacing16)
@@ -83,6 +85,7 @@ fun RecitationsTab(
                 .testTag("recitation_summary_card"),
             shape = RoundedCornerShape(Dimens.Radius20),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(
@@ -91,16 +94,16 @@ fun RecitationsTab(
                     .padding(Dimens.Spacing16)
             ) {
                 Text(
-                    text = "ملخص التسميعات",
+                    text = "ملخص التسميعات (${student.fullName})",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                Spacer(modifier = Modifier.height(Dimens.Spacing16))
+                Spacer(modifier = Modifier.height(Dimens.Spacing12))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing10)
                 ) {
                     RecitationStatMiniCard(
                         title = "عدد التسميعات",
@@ -110,14 +113,18 @@ fun RecitationsTab(
                     )
                     RecitationStatMiniCard(
                         title = "متوسط الدرجات",
-                        value = "${summary.averageScore}",
-                        unit = "من ${summary.averageMaxScore}",
+                        value = if (hasRecitations) formatNumber(summary.averageScore) else "—",
+                        unit = if (hasRecitations) "من ${formatNumber(summary.averageMaxScore)}" else "غير مسجل",
                         modifier = Modifier.weight(1f)
                     )
                     RecitationStatMiniCard(
                         title = "نسبة الإتقان",
-                        value = "${String.format(Locale.ENGLISH, "%.1f", summary.averagePercentage)}%",
-                        unit = "المعدل العام",
+                        value = if (hasRecitations) {
+                            "${String.format(Locale.ENGLISH, "%.1f", summary.averagePercentage)}%"
+                        } else {
+                            "—"
+                        },
+                        unit = if (hasRecitations) "المعدل" else "غير مسجل",
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -133,6 +140,7 @@ fun RecitationsTab(
                 .testTag("pending_recitations_section_card"),
             shape = RoundedCornerShape(Dimens.Radius20),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(
@@ -146,7 +154,10 @@ fun RecitationsTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Box(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier
@@ -224,7 +235,7 @@ fun RecitationsTab(
                                 onClick = onRefreshPending,
                                 shape = RoundedCornerShape(Dimens.Radius8),
                                 colors = ButtonDefaults.buttonColors(containerColor = DangerRed),
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text("إعادة المحاولة", style = MaterialTheme.typography.labelSmall)
                             }
@@ -306,7 +317,7 @@ fun RecitationsTab(
                                             color = EmeraldGreen.copy(alpha = 0.12f)
                                         ) {
                                             Text(
-                                                text = "${pending.score} / ${pending.maxScore}",
+                                                text = "${formatNumber(pending.score)} / ${formatNumber(pending.maxScore)}",
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                                 color = EmeraldGreen,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -337,7 +348,7 @@ fun RecitationsTab(
                                                 enabled = !isApproving,
                                                 shape = RoundedCornerShape(Dimens.Radius8),
                                                 colors = ButtonDefaults.buttonColors(containerColor = WarmAmber),
-                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                                 modifier = Modifier.testTag("retry_worker_button_${pending.recitationId}")
                                             ) {
                                                 if (isApproving) {
@@ -355,7 +366,7 @@ fun RecitationsTab(
                                                 enabled = !isApproving,
                                                 shape = RoundedCornerShape(Dimens.Radius8),
                                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                                 modifier = Modifier.testTag("approve_recitation_button_${pending.recitationId}")
                                             ) {
                                                 if (isApproving) {
@@ -393,7 +404,7 @@ fun RecitationsTab(
                 onClick = onAddRecitation,
                 shape = RoundedCornerShape(Dimens.Radius12),
                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldGreen),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("add_recitation_button")
             ) {
                 Icon(
@@ -417,31 +428,32 @@ fun RecitationsTab(
                     .testTag("recitation_empty_state"),
                 shape = RoundedCornerShape(Dimens.Radius20),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(Dimens.Spacing32),
+                        .padding(Dimens.Spacing24),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(56.dp)
                             .clip(CircleShape)
-                            .background(EmeraldGreenLight)
+                            .background(EmeraldGreen.copy(alpha = 0.14f))
                     ) {
                         Icon(
                             imageVector = Icons.Default.AutoStories,
                             contentDescription = null,
                             tint = EmeraldGreen,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(Dimens.Spacing16))
+                    Spacer(modifier = Modifier.height(Dimens.Spacing12))
 
                     Text(
                         text = "لا توجد تسميعات مسجلة",
@@ -459,7 +471,7 @@ fun RecitationsTab(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(Dimens.Spacing20))
+                    Spacer(modifier = Modifier.height(Dimens.Spacing16))
 
                     Button(
                         onClick = onAddRecitation,
@@ -474,7 +486,7 @@ fun RecitationsTab(
                 }
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing10)) {
                 recitations.forEach { item ->
                     RecitationItemCard(
                         recitation = item,
@@ -515,7 +527,7 @@ fun RecitationStatMiniCard(
             )
             Text(
                 text = unit,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp)),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -531,6 +543,7 @@ fun RecitationItemCard(
 ) {
     val percentage = if (recitation.maxScore > 0) (recitation.score / recitation.maxScore) * 100 else 0.0
     val scoreColor = when {
+        recitation.maxScore <= 0.0 -> MaterialTheme.colorScheme.onSurfaceVariant
         percentage >= 90 -> EmeraldGreen
         percentage >= 75 -> PrimaryIndigo
         percentage >= 60 -> WarmAmber
@@ -545,12 +558,14 @@ fun RecitationItemCard(
             .testTag("recitation_item_${recitation.recitationId}"),
         shape = RoundedCornerShape(Dimens.Radius16),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(Dimens.Spacing16)
+                .padding(Dimens.Spacing14),
+            verticalArrangement = Arrangement.spacedBy(Dimens.Spacing6)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -558,55 +573,72 @@ fun RecitationItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = recitation.title,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = recitation.date.take(10),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (recitation.content.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = recitation.title,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = recitation.date,
-                            style = MaterialTheme.typography.labelSmall,
+                            text = recitation.content,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-
                 }
 
-                // Score Badge
+                Spacer(modifier = Modifier.width(8.dp))
+
                 Surface(
                     shape = RoundedCornerShape(Dimens.Radius12),
                     color = scoreColor.copy(alpha = 0.12f)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(
-                            text = "${recitation.score}",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = scoreColor
-                        )
-                        Text(
-                            text = " / ${recitation.maxScore}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = scoreColor.copy(alpha = 0.8f)
-                        )
+                        Row(verticalAlignment = Alignment.Bottom) {
+                            Text(
+                                text = formatNumber(recitation.score),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = scoreColor
+                            )
+                            Text(
+                                text = " / ${formatNumber(recitation.maxScore)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scoreColor.copy(alpha = 0.85f)
+                            )
+                        }
+                        if (recitation.maxScore > 0.0) {
+                            Text(
+                                text = "${percentage.toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scoreColor
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(Dimens.Spacing8))
+            if (!recitation.note.isNullOrBlank()) {
+                Text(
+                    text = "ملاحظة: ${recitation.note}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                IconButton(
-                    onClick = onClick,
-                    modifier = Modifier.size(32.dp)
-                ) {
+                IconButton(onClick = onClick) {
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = "تعديل",
@@ -615,10 +647,7 @@ fun RecitationItemCard(
                     )
                 }
 
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(32.dp)
-                ) {
+                IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "حذف",
@@ -630,3 +659,8 @@ fun RecitationItemCard(
         }
     }
 }
+
+private fun formatNumber(value: Double): String =
+    if (!value.isFinite()) "0"
+    else if (value % 1.0 == 0.0) value.toLong().toString()
+    else String.format(Locale.US, "%.1f", value)

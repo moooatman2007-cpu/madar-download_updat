@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -218,100 +219,118 @@ internal fun AddEditGroupFormContent(
                             .testTag("group_name_field")
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // Stage Selector
-                        var isStageExpanded by remember { mutableStateOf(false) }
-                        Box(modifier = Modifier.weight(1f)) {
-                            OutlinedTextField(
-                                value = uiState.formStage ?: "كل المراحل",
-                                onValueChange = {},
-                                label = { Text("المرحلة") },
-                                readOnly = true,
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                trailingIcon = {
-                                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("group_stage_select")
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .clickable { isStageExpanded = true }
-                            )
-                            DropdownMenu(
-                                expanded = isStageExpanded,
-                                onDismissRequest = { isStageExpanded = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("كل المراحل") },
-                                    onClick = {
-                                        onStageChange(null)
-                                        isStageExpanded = false
-                                    }
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stackSelectors = maxWidth < 300.dp
+                        val stageSelector: @Composable (Modifier) -> Unit = { selectorModifier ->
+                            var isStageExpanded by remember { mutableStateOf(false) }
+                            Box(modifier = selectorModifier) {
+                                OutlinedTextField(
+                                    value = uiState.formStage ?: "كل المراحل",
+                                    onValueChange = {},
+                                    label = { Text("المرحلة") },
+                                    readOnly = true,
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    trailingIcon = {
+                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("group_stage_select")
                                 )
-                                EducationalStages.ALL_STAGES.forEach { stage ->
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .clickable { isStageExpanded = true }
+                                )
+                                DropdownMenu(
+                                    expanded = isStageExpanded,
+                                    onDismissRequest = { isStageExpanded = false }
+                                ) {
                                     DropdownMenuItem(
-                                        text = { Text(stage) },
+                                        text = { Text("كل المراحل") },
                                         onClick = {
-                                            onStageChange(stage)
+                                            onStageChange(null)
                                             isStageExpanded = false
                                         }
                                     )
-                                }
-                            }
-                        }
-
-                        // Grade Selector
-                        var isGradeExpanded by remember { mutableStateOf(false) }
-                        Box(modifier = Modifier.weight(1.3f)) {
-                            val selectedGradeName = uiState.grades.find { it.id == uiState.formGradeId }?.name
-                                ?: "اختر الصف"
-                            OutlinedTextField(
-                                value = selectedGradeName,
-                                onValueChange = {},
-                                label = { Text("الصف الدراسي") },
-                                readOnly = true,
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp),
-                                trailingIcon = {
-                                    Icon(Icons.Default.ArrowDropDown, contentDescription = null)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("group_grade_select")
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .matchParentSize()
-                                    .clickable { isGradeExpanded = true }
-                            )
-                            DropdownMenu(
-                                expanded = isGradeExpanded,
-                                onDismissRequest = { isGradeExpanded = false }
-                            ) {
-                                if (filteredGrades.isEmpty()) {
-                                    DropdownMenuItem(
-                                        text = { Text("لا توجد صفوف متاحة") },
-                                        onClick = { isGradeExpanded = false },
-                                        enabled = false
-                                    )
-                                } else {
-                                    filteredGrades.forEach { grade ->
+                                    EducationalStages.ALL_STAGES.forEach { stage ->
                                         DropdownMenuItem(
-                                            text = { Text(grade.name) },
+                                            text = { Text(stage) },
                                             onClick = {
-                                                onGradeChange(grade.id)
-                                                isGradeExpanded = false
+                                                onStageChange(stage)
+                                                isStageExpanded = false
                                             }
                                         )
                                     }
                                 }
+                            }
+                        }
+
+                        val gradeSelector: @Composable (Modifier) -> Unit = { selectorModifier ->
+                            var isGradeExpanded by remember { mutableStateOf(false) }
+                            Box(modifier = selectorModifier) {
+                                val selectedGradeName = uiState.grades.find { it.id == uiState.formGradeId }?.name
+                                    ?: "اختر الصف"
+                                OutlinedTextField(
+                                    value = selectedGradeName,
+                                    onValueChange = {},
+                                    label = { Text("الصف الدراسي") },
+                                    readOnly = true,
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    trailingIcon = {
+                                        Icon(Icons.Default.ArrowDropDown, contentDescription = null)
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("group_grade_select")
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .clickable { isGradeExpanded = true }
+                                )
+                                DropdownMenu(
+                                    expanded = isGradeExpanded,
+                                    onDismissRequest = { isGradeExpanded = false }
+                                ) {
+                                    if (filteredGrades.isEmpty()) {
+                                        DropdownMenuItem(
+                                            text = { Text("لا توجد صفوف متاحة") },
+                                            onClick = { isGradeExpanded = false },
+                                            enabled = false
+                                        )
+                                    } else {
+                                        filteredGrades.forEach { grade ->
+                                            DropdownMenuItem(
+                                                text = { Text(grade.name) },
+                                                onClick = {
+                                                    onGradeChange(grade.id)
+                                                    isGradeExpanded = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (stackSelectors) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                stageSelector(Modifier.fillMaxWidth())
+                                gradeSelector(Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                stageSelector(Modifier.weight(1f))
+                                gradeSelector(Modifier.weight(1.4f))
                             }
                         }
                     }

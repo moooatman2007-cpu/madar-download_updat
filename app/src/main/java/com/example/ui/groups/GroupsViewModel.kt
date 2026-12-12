@@ -821,6 +821,22 @@ class GroupsViewModel(
             return
         }
 
+        val scheduleConflict = computeFormConflictHint(
+            editingId = state.editingGroup?.id,
+            days = canonicalDays,
+            startStr = state.formStartTime.trim(),
+            endStr = state.formEndTime.trim(),
+            active = state.formActive
+        )
+        if (scheduleConflict != null) {
+            _uiState.update {
+                it.copy(
+                    formError = scheduleConflict.replaceFirst("تنبيه: ", "لا يمكن حفظ المجموعة: ")
+                )
+            }
+            return
+        }
+
         _uiState.update { it.copy(isSaving = true, formError = null) }
 
         viewModelScope.launch {

@@ -159,7 +159,7 @@ android {
     minSdk = 24
     targetSdk = 36
     // CI sets VERSION_CODE (must increase on every Play upload)
-    versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 1
+    versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 202612101
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

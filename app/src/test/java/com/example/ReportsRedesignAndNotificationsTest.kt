@@ -464,49 +464,46 @@ class ReportsRedesignAndNotificationsTest {
         testDispatcher.scheduler.advanceUntilIdle()
         composeRule.waitForIdle()
 
-        // 1. Verify 3 sections are rendered inside reports_main_list
-        composeRule.onNodeWithTag("reports_dashboard_section").assertIsDisplayed()
+        // 1. Verify redesigned compact snapshot, quick actions trigger, 6-section tabs, and contextual filter bar
+        composeRule.onNodeWithTag("compact_snapshot_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("open_quick_actions_hub_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("reports_section_tabs").assertIsDisplayed()
+        composeRule.onNodeWithTag("reports_contextual_filter_bar").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("reports_main_list")
-            .performScrollToNode(hasTestTag("reports_quick_actions_section"))
-        composeRule.onNodeWithTag("reports_quick_actions_section").assertIsDisplayed()
+        // 2. Opening Quick Actions Hub reveals all 5 existing follow-up actions
+        composeRule.onNodeWithTag("open_quick_actions_hub_button").performClick()
+        testDispatcher.scheduler.advanceUntilIdle()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("quick_actions_hub_sheet").assertIsDisplayed()
         composeRule.onNodeWithTag("quick_action_absence").assertExists()
         composeRule.onNodeWithTag("quick_action_recitation").assertExists()
         composeRule.onNodeWithTag("quick_action_exam").assertExists()
         composeRule.onNodeWithTag("quick_action_homework").assertExists()
         composeRule.onNodeWithTag("quick_action_monthly").assertExists()
 
-        composeRule.onNodeWithTag("reports_main_list")
-            .performScrollToNode(hasTestTag("detailed_reports_section"))
-        composeRule.onNodeWithTag("detailed_reports_section").assertIsDisplayed()
+        // Close hub sheet before switching tabs
+        composeRule.runOnUiThread { vm.closeQuickActionsHub() }
+        composeRule.waitForIdle()
 
-        // 2. Default tab GROUP_DAILY shows group dropdown only, NOT grade/student/monthly controls
-        composeRule.onNodeWithTag("filter_group_dropdown").assertIsDisplayed()
-        composeRule.onNodeWithTag("filter_grade_dropdown").assertDoesNotExist()
-        composeRule.onNodeWithTag("filter_student_dropdown").assertDoesNotExist()
-        composeRule.onNodeWithTag("monthly_month_year_bar").assertDoesNotExist()
-
-        // 3. Switching to TEACHER_DAILY hides group/grade/student dropdowns and shows daily date bar
-        composeRule.onNodeWithTag("tab_teacher_day").performScrollTo().performClick()
+        // 3. Switching to PERFORMANCE shows performance section and hides attendance sub-tabs
+        composeRule.onNodeWithTag("reports_tab_performance").performScrollTo().performClick()
         testDispatcher.scheduler.advanceUntilIdle()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("filter_daily_date_bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("filter_group_dropdown").assertDoesNotExist()
-        composeRule.onNodeWithTag("filter_grade_dropdown").assertDoesNotExist()
+        composeRule.onNodeWithTag("attendance_subtab_teacher").assertDoesNotExist()
 
-        // 4. Switching to MONTHLY shows month/year bar and student selector
-        composeRule.onNodeWithTag("tab_monthly").performScrollTo().performClick()
+        // 4. Switching to FINANCE shows privacy lock card when PIN not unlocked
+        composeRule.onNodeWithTag("reports_tab_finance").performScrollTo().performClick()
         testDispatcher.scheduler.advanceUntilIdle()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("monthly_month_year_bar").assertIsDisplayed()
-        composeRule.onNodeWithTag("filter_student_dropdown").assertIsDisplayed()
+        composeRule.onNodeWithTag("finance_privacy_locked_card").assertIsDisplayed()
 
-        // 5. Scrolling back up and clicking Absence Quick Action opens its review sheet
-        composeRule.onNodeWithTag("reports_main_list")
-            .performScrollToNode(hasTestTag("reports_quick_actions_section"))
-        composeRule.onNodeWithTag("quick_action_absence_button").performScrollTo().performClick()
+        // 5. Switching to ATTENDANCE TEACHER sub-tab works cleanly
+        composeRule.onNodeWithTag("reports_tab_attendance").performScrollTo().performClick()
         testDispatcher.scheduler.advanceUntilIdle()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("quick_action_sheet_absence").assertIsDisplayed()
+        composeRule.onNodeWithTag("attendance_subtab_teacher").performClick()
+        testDispatcher.scheduler.advanceUntilIdle()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("attendance_subtab_teacher").assertIsDisplayed()
     }
 }

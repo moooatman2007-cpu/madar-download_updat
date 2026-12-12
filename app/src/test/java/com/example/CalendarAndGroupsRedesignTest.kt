@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -297,5 +298,155 @@ class CalendarAndGroupsRedesignTest {
         composeTestRule.onNodeWithTag("group_detail_tab_collections").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("الإجماليات المالية محمية برمز الخصوصية. افتح القفل من تبويب التحصيلات لعرض المبالغ الإجمالية.").assertIsDisplayed()
+    }
+
+    @Test
+    fun calendarSessionDetailsAttendanceRoutingWeekMonthConsistencyAndConflictBlockingWork() = runTest(testDispatcher) {
+        val cairoZone = ZoneId.of("Africa/Cairo")
+        val today = LocalDate.now(cairoZone)
+        val todayCanonicalDay = GroupDayMapper.canonicalEnglishForCalendarDay(
+            LessonCalendarEngine.dayOffsetForCalendar(today)
+        )!!
+
+        val group = Group(
+            id = "00000000-0000-0000-0000-000000000301",
+            teacherId = teacherId,
+            gradeId = "grade_prep_1",
+            name = "مجموعة النخبة",
+            active = true,
+            startTime = "14:00:00",
+            endTime = "15:30:00",
+            location = "قاعة 3"
+        )
+        runBlocking { db.groupDao().insertGroup(group.toEntity()) }
+
+        val groupRepo = MockGroupRepository(
+            initialGroups = listOf(group),
+            initialGroupDays = listOf(GroupDay(teacherId, group.id, todayCanonicalDay))
+        )
+        val gradeRepo = MockGradeRepository()
+        val s1 = Student("st_t1", "ST-11", "عمر سامح", "grade_prep_1", "01030000001", teacherId = teacherId, groupId = group.id)
+        val studentRepo = MockStudentRepository(gradeRepository = gradeRepo, customStudents = listOf(s1))
+        val attendanceRepo = MockAttendanceRepository().apply {
+            runBlocking {
+                recordOrUpdateAttendance(s1.studentId, today.toString(), com.example.core.model.AttendanceStatus.PRESENT, groupId = group.id)
+                // Re-recording on same date/student does not duplicate
+                recordOrUpdateAttendance(s1.studentId, today.toString(), com.example.core.model.AttendanceStatus.LATE, groupId = group.id)
+            }
+        }
+        val lessonRepo = LessonSessionRepository(
+            databaseProvider = { db },
+            remote = FakeLessonRemote(),
+            teacherIdProvider = { teacherId },
+            sessionChecker = { it == teacherId },
+            scheduleReminders = {}
+        )
+        val calVm = LessonCalendarViewModel(
+            groupRepository = groupRepo,
+            lessonRepository = lessonRepo,
+            teacherRepository = MockTeacherRepository(Teacher(id = teacherId, fullName = "أ. محمود", accountStatus = "active")),
+            attendanceRepository = attendanceRepo,
+            studentRepository = studentRepo,
+            gradeRepository = gradeRepo
+        )
+        var capturedAttendanceArgs: Pair<String, String>? = null
+        var capturedGroupDetailsId: String? = null
+        composeTestRule.setContent {
+            StudentManagerTheme {
+                LessonCalendarScreen(
+                    onNavigateBack = {},
+                    onRecordAttendance = { gId, sDate -> capturedAttendanceArgs = gId to sDate },
+                    viewModel = calVm,
+                    onOpenGroupDetails = { gId -> capturedGroupDetailsId = gId }
+                )
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            advanceUntilIdle()
+            !calVm.uiState.value.isLoading && calVm.uiState.value.items.isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        val dayItems = calVm.uiState.value.items
+        assertEquals(1, dayItems.size)
+        assertEquals(1, dayItems.single().attendanceStats.recordedCount)
+
+        calVm.selectMode(LessonCalendarMode.WEEK)
+        advanceUntilIdle()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            advanceUntilIdle()
+            calVm.uiState.value.mode == LessonCalendarMode.WEEK &&
+                calVm.uiState.value.items.any { it.session.sessionDate == today.toString() }
+        }
+        val weekToday = calVm.uiState.value.items.filter { it.session.sessionDate == today.toString() }
+        assertEquals(dayItems.map { it.session.id }, weekToday.map { it.session.id })
+
+        calVm.selectMode(LessonCalendarMode.MONTH)
+        advanceUntilIdle()
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            advanceUntilIdle()
+            calVm.uiState.value.mode == LessonCalendarMode.MONTH &&
+                calVm.uiState.value.items.any { it.session.sessionDate == today.toString() }
+        }
+        val monthToday = calVm.uiState.value.items.filter { it.session.sessionDate == today.toString() }
+        assertEquals(dayItems.map { it.session.id }, monthToday.map { it.session.id })
+        calVm.selectMode(LessonCalendarMode.DAY)
+        composeTestRule.waitUntil(timeoutMillis = 5_000) {
+            advanceUntilIdle()
+            calVm.uiState.value.mode == LessonCalendarMode.DAY &&
+                calVm.uiState.value.items.isNotEmpty()
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("lesson_card_${dayItems.single().session.id}").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lesson_session_details_sheet").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("sheet_open_group_details_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(group.id, capturedGroupDetailsId)
+
+        // Open sheet again and trigger attendance -> passes exact groupId and sessionDate
+        composeTestRule.onNodeWithTag("lesson_card_${dayItems.single().session.id}").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("sheet_record_attendance_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(group.id to today.toString(), capturedAttendanceArgs)
+
+        // GroupsViewModel: saving conflicting active group is blocked & transferring student keeps attendance
+        val group2 = Group("grp_target", teacherId, "grade_prep_1", "مجموعة بديلة", active = true, startTime = "18:00:00", endTime = "19:00:00")
+        groupRepo.createGroup(group2)
+        val groupsVm = GroupsViewModel(
+            groupRepository = groupRepo,
+            gradeRepository = gradeRepo,
+            teacherRepository = MockTeacherRepository(Teacher(id = teacherId, fullName = "أ. محمود", accountStatus = "active")),
+            studentRepository = studentRepo,
+            attendanceRepository = attendanceRepo,
+            lessonRepository = lessonRepo,
+            paymentRepository = MockPaymentRepository()
+        )
+        advanceUntilIdle()
+
+        groupsVm.openAddDialog()
+        groupsVm.onFormNameChange("مجموعة متعارضة")
+        groupsVm.onFormGradeChange("grade_prep_1")
+        groupsVm.onFormDayToggle("السبت") // clear default if not today, ensure todayCanonicalDay selected
+        val todayArabic = ArabicDateTimeFormatter.dayNameAr(today.dayOfWeek)
+        if (!groupsVm.uiState.value.formDays.contains(todayArabic)) {
+            groupsVm.onFormDayToggle(todayArabic)
+        }
+        groupsVm.onFormStartTimeChange("14:30")
+        groupsVm.onFormEndTimeChange("16:00")
+        groupsVm.saveGroup()
+        advanceUntilIdle()
+        assertTrue(groupsVm.uiState.value.formError != null)
+        assertTrue(groupsVm.uiState.value.showAddEditDialog)
+        assertEquals(2, groupsVm.uiState.value.groups.size)
+
+        // Transfer student to grp_target: student moves, attendance history stays intact
+        groupsVm.assignStudentToGroup(s1, "grp_target")
+        advanceUntilIdle()
+        assertEquals(0, groupsVm.uiState.value.groupStudentCounts[group.id])
+        assertEquals(1, groupsVm.uiState.value.groupStudentCounts["grp_target"])
+        assertEquals(1, groupsVm.uiState.value.allAttendanceRecords.count { it.studentId == s1.studentId })
     }
 }
