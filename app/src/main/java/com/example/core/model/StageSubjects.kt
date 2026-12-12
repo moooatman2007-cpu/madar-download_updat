@@ -1,0 +1,299 @@
+package com.example.core.model
+
+enum class SubjectIconType {
+    ARABIC,
+    MATH,
+    ENGLISH,
+    SCIENCE,
+    SOCIAL_STUDIES,
+    RELIGION,
+    ICT,
+    SKILLS,
+    FOREIGN_LANG_1,
+    FOREIGN_LANG_2,
+    PHYSICS,
+    CHEMISTRY,
+    BIOLOGY,
+    GEOLOGY,
+    HISTORY,
+    GEOGRAPHY,
+    PHILOSOPHY,
+    PSYCHOLOGY,
+    OTHER
+}
+
+data class EducationalStageOption(
+    val id: String,
+    val title: String,
+    val description: String,
+    val gradeRangeLabel: String
+)
+
+data class SubjectOption(
+    val id: String,
+    val name: String,
+    val subtitle: String? = null,
+    val iconType: SubjectIconType = SubjectIconType.ARABIC,
+    val isCustomOption: Boolean = false
+)
+
+/**
+ * Centralized, extensible Stage -> Available Subjects source of truth for MADAR.
+ * Prevents flat subject mixing across stages while keeping existing specialties compatible.
+ */
+object StageSubjectCatalog {
+
+    const val CUSTOM_SUBJECT_ID = "أخرى"
+    const val CUSTOM_SUBJECT_LABEL = "مادة أخرى"
+
+    val STAGE_OPTIONS: List<EducationalStageOption> = listOf(
+        EducationalStageOption(
+            id = EducationalStages.PRIMARY,
+            title = "المرحلة الابتدائية",
+            description = "الصفوف الأول حتى السادس الابتدائي",
+            gradeRangeLabel = "6 صفوف دراسية"
+        ),
+        EducationalStageOption(
+            id = EducationalStages.PREPARATORY,
+            title = "المرحلة الإعدادية",
+            description = "الصفوف الأول حتى الثالث الإعدادي",
+            gradeRangeLabel = "3 صفوف دراسية"
+        ),
+        EducationalStageOption(
+            id = EducationalStages.SECONDARY,
+            title = "المرحلة الثانوية",
+            description = "الصفوف الأول حتى الثالث الثانوي",
+            gradeRangeLabel = "3 صفوف دراسية"
+        )
+    )
+
+    private val PRIMARY_SUBJECTS: List<SubjectOption> = listOf(
+        SubjectOption(
+            id = "اللغة العربية",
+            name = "اللغة العربية",
+            iconType = SubjectIconType.ARABIC
+        ),
+        SubjectOption(
+            id = "الرياضيات",
+            name = "الرياضيات",
+            iconType = SubjectIconType.MATH
+        ),
+        SubjectOption(
+            id = "اللغة الإنجليزية",
+            name = "اللغة الإنجليزية",
+            iconType = SubjectIconType.ENGLISH
+        ),
+        SubjectOption(
+            id = "العلوم",
+            name = "العلوم",
+            iconType = SubjectIconType.SCIENCE
+        ),
+        SubjectOption(
+            id = "الدراسات الاجتماعية",
+            name = "الدراسات الاجتماعية",
+            iconType = SubjectIconType.SOCIAL_STUDIES
+        ),
+        SubjectOption(
+            id = "التربية الدينية والقرآن الكريم",
+            name = "التربية الدينية والقرآن الكريم",
+            iconType = SubjectIconType.RELIGION
+        ),
+        SubjectOption(
+            id = "تكنولوجيا المعلومات والاتصالات",
+            name = "تكنولوجيا المعلومات والاتصالات",
+            iconType = SubjectIconType.ICT
+        ),
+        SubjectOption(
+            id = "المهارات المهنية",
+            name = "المهارات المهنية",
+            iconType = SubjectIconType.SKILLS
+        )
+    )
+
+    private val PREPARATORY_SUBJECTS: List<SubjectOption> = listOf(
+        SubjectOption(
+            id = "اللغة العربية",
+            name = "اللغة العربية",
+            iconType = SubjectIconType.ARABIC
+        ),
+        SubjectOption(
+            id = "الرياضيات",
+            name = "الرياضيات",
+            iconType = SubjectIconType.MATH
+        ),
+        SubjectOption(
+            id = "اللغة الإنجليزية",
+            name = "اللغة الإنجليزية",
+            iconType = SubjectIconType.ENGLISH
+        ),
+        SubjectOption(
+            id = "العلوم",
+            name = "العلوم",
+            iconType = SubjectIconType.SCIENCE
+        ),
+        SubjectOption(
+            id = "الدراسات الاجتماعية",
+            name = "الدراسات الاجتماعية",
+            iconType = SubjectIconType.SOCIAL_STUDIES
+        ),
+        SubjectOption(
+            id = "التربية الدينية والقرآن الكريم",
+            name = "التربية الدينية والقرآن الكريم",
+            iconType = SubjectIconType.RELIGION
+        ),
+        SubjectOption(
+            id = "اللغة الأجنبية الثانية",
+            name = "اللغة الأجنبية الثانية",
+            subtitle = "عند تدريسها",
+            iconType = SubjectIconType.FOREIGN_LANG_2
+        ),
+        SubjectOption(
+            id = "تكنولوجيا المعلومات والاتصالات",
+            name = "تكنولوجيا المعلومات والاتصالات",
+            iconType = SubjectIconType.ICT
+        ),
+        SubjectOption(
+            id = "المهارات المهنية",
+            name = "المهارات المهنية",
+            iconType = SubjectIconType.SKILLS
+        )
+    )
+
+    private val SECONDARY_SUBJECTS: List<SubjectOption> = listOf(
+        SubjectOption(
+            id = "اللغة العربية",
+            name = "اللغة العربية",
+            iconType = SubjectIconType.ARABIC
+        ),
+        SubjectOption(
+            id = "اللغة الأجنبية الأولى",
+            name = "اللغة الأجنبية الأولى",
+            iconType = SubjectIconType.FOREIGN_LANG_1
+        ),
+        SubjectOption(
+            id = "اللغة الأجنبية الثانية",
+            name = "اللغة الأجنبية الثانية",
+            iconType = SubjectIconType.FOREIGN_LANG_2
+        ),
+        SubjectOption(
+            id = "الرياضيات",
+            name = "الرياضيات",
+            iconType = SubjectIconType.MATH
+        ),
+        SubjectOption(
+            id = "الفيزياء",
+            name = "الفيزياء",
+            iconType = SubjectIconType.PHYSICS
+        ),
+        SubjectOption(
+            id = "الكيمياء",
+            name = "الكيمياء",
+            iconType = SubjectIconType.CHEMISTRY
+        ),
+        SubjectOption(
+            id = "الأحياء",
+            name = "الأحياء",
+            iconType = SubjectIconType.BIOLOGY
+        ),
+        SubjectOption(
+            id = "الجيولوجيا وعلوم البيئة",
+            name = "الجيولوجيا وعلوم البيئة",
+            iconType = SubjectIconType.GEOLOGY
+        ),
+        SubjectOption(
+            id = "التاريخ",
+            name = "التاريخ",
+            iconType = SubjectIconType.HISTORY
+        ),
+        SubjectOption(
+            id = "الجغرافيا",
+            name = "الجغرافيا",
+            iconType = SubjectIconType.GEOGRAPHY
+        ),
+        SubjectOption(
+            id = "الفلسفة والمنطق",
+            name = "الفلسفة والمنطق",
+            iconType = SubjectIconType.PHILOSOPHY
+        ),
+        SubjectOption(
+            id = "علم النفس والاجتماع",
+            name = "علم النفس والاجتماع",
+            iconType = SubjectIconType.PSYCHOLOGY
+        )
+    )
+
+    private val OTHER_SUBJECT_OPTION = SubjectOption(
+        id = CUSTOM_SUBJECT_ID,
+        name = CUSTOM_SUBJECT_LABEL,
+        subtitle = "أدخل اسم المادة يدوياً",
+        iconType = SubjectIconType.OTHER,
+        isCustomOption = true
+    )
+
+    /**
+     * Previously hardcoded subject names in the legacy profile screen,
+     * preserved for backward compatibility in recognition checks.
+     */
+    val LEGACY_SUBJECT_NAMES: List<String> = listOf(
+        "قرآن كريم",
+        "لغة عربية",
+        "رياضيات",
+        "لغة إنجليزية",
+        "علوم",
+        "دراسات اجتماعية",
+        "أخرى"
+    )
+
+    fun canonicalStageId(stage: String?): String? {
+        val norm = EducationalStages.normalizeArabic(stage)
+        return when {
+            norm.contains("ابتدائي") -> EducationalStages.PRIMARY
+            norm.contains("اعدادي") -> EducationalStages.PREPARATORY
+            norm.contains("ثانوي") -> EducationalStages.SECONDARY
+            else -> null
+        }
+    }
+
+    fun getStageOption(stage: String?): EducationalStageOption? {
+        val id = canonicalStageId(stage) ?: return null
+        return STAGE_OPTIONS.firstOrNull { it.id == id }
+    }
+
+    fun getSubjectsForStage(
+        stage: String?,
+        includeOtherOption: Boolean = true
+    ): List<SubjectOption> {
+        val base = when (canonicalStageId(stage)) {
+            EducationalStages.PRIMARY -> PRIMARY_SUBJECTS
+            EducationalStages.PREPARATORY -> PREPARATORY_SUBJECTS
+            EducationalStages.SECONDARY -> SECONDARY_SUBJECTS
+            else -> emptyList()
+        }
+        if (base.isEmpty()) return emptyList()
+        return if (includeOtherOption) base + OTHER_SUBJECT_OPTION else base
+    }
+
+    fun isSubjectAllowedForStage(stage: String?, subjectId: String?): Boolean {
+        if (subjectId.isNullOrBlank()) return false
+        return getSubjectsForStage(stage, includeOtherOption = true)
+            .any { it.id == subjectId.trim() }
+    }
+
+    fun resolveFinalSubject(selectedSubjectId: String, customSubject: String): String {
+        val trimmedId = selectedSubjectId.trim()
+        return if (trimmedId == CUSTOM_SUBJECT_ID) {
+            customSubject.trim()
+        } else {
+            trimmedId
+        }
+    }
+
+    fun isSubjectSelectionValid(
+        stage: String?,
+        selectedSubjectId: String,
+        customSubject: String
+    ): Boolean {
+        if (!isSubjectAllowedForStage(stage, selectedSubjectId)) return false
+        return resolveFinalSubject(selectedSubjectId, customSubject).isNotBlank()
+    }
+}
