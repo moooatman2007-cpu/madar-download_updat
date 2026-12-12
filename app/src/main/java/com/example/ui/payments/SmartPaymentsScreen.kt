@@ -397,7 +397,7 @@ fun SmartPaymentsScreen(
         mutableStateOf(runCatching { pinManager?.getLockoutStatus()?.remainingSeconds ?: 0L }.getOrDefault(0L))
     }
     var pinFlow by remember(pinManager) {
-        mutableStateOf(if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE)
+        mutableStateOf<PinScreenMode?>(if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE)
     }
     val lifecycleOwner = LocalLifecycleOwner.current
 
