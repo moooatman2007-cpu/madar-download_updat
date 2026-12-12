@@ -4,16 +4,16 @@
 
 ## Canonical source layout
 
-- Active migration source files: `supabase/migrations/`
-- Legacy/reference SQL only: `supabase/migrations_legacy/`
+- Active migration source files: `supabase/migrations/` (23 SQL files)
+- Legacy/reference SQL only: `supabase/migrations_legacy/` (17 SQL files)
+- Recovered historical WhatsApp SQL archive (not executable): `supabase/production_migration_archive/whatsapp/` (12 SQL files)
 - Edge Function source: `supabase/functions/`
 - Production inventory and drift notes: `supabase/PRODUCTION_DATABASE_DRIFT.md`
-
-As of the 12 December 2026 source reconciliation, `supabase/migrations/` contains 23 SQL files: the existing 17 source files plus six migration sources synchronized from the former `app/supabase/migrations/` directory.
+- WhatsApp production migration lineage: `supabase/WHATSAPP_PRODUCTION_MIGRATION_HISTORY.md`
 
 ## Production safety — read before using the Supabase CLI
 
-The latest repository audit snapshot records 143 registered production migrations through `20261212083018`. The checked-in migration directory is **not** a complete historical rebuild chain.
+The read-only production inventory checked on 12 December 2026 contained **143 registered migrations** through `20261212083018`. The 23 active SQL files are a source subset, not a complete historical rebuild chain.
 
 **Never run these commands against the production project as part of routine development or repository cleanup:**
 
@@ -21,9 +21,13 @@ The latest repository audit snapshot records 143 registered production migration
 - `supabase db reset`
 - `supabase migration repair`
 
-The six migration files dated 12 December 2026 were already applied to production according to the production change record. Their presence under `supabase/migrations/` is for source control, review, and audit only. Do not reapply them.
+The six SQL files dated 12 December 2026 in the active folder were already applied to production according to the production change record. Their presence under `supabase/migrations/` is for source control, review, and audit only. Do not reapply them.
 
-Do not use `migrations_legacy/` as an active production migration chain. A reproducible baseline must first be built and tested in an isolated staging/local environment; no production baseline or migration-history repair is authorized by this documentation.
+Do not use `migrations_legacy/` as an active production migration chain. Do not use `production_migration_archive/` as an active migration chain either. A reproducible baseline must first be built and tested in an isolated staging/local environment; no production baseline or migration-history repair is authorized by this documentation.
+
+## Historical WhatsApp migration recovery
+
+Twelve development SQL sources for WAHA acknowledgement and batch-delivery routines have been restored under `supabase/production_migration_archive/whatsapp/`. Their development timestamps differ from the production migration identifiers. They are preserved as historical source references only; the mapping and known gaps are documented in `supabase/WHATSAPP_PRODUCTION_MIGRATION_HISTORY.md`. Their presence does not prove byte-for-byte identity with the original production migration payloads.
 
 ## Future schema changes
 
@@ -35,4 +39,4 @@ Do not use `migrations_legacy/` as an active production migration chain. A repro
 
 ## Edge Functions
 
-Function sources and tests live under `supabase/functions/`. A passing local test or Deno check does not prove the deployed function matches GitHub. Verify deployed-source parity separately before deploying any function. CI must include every deployed entrypoint, including `waha-webhook`.
+Function sources and tests live under `supabase/functions/`. A passing local test or Deno check does not prove that the deployed function matches GitHub. Verify deployed-source parity separately before deployment. CI must include every deployed entrypoint, including `waha-webhook`.
