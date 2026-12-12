@@ -26,13 +26,21 @@ class TeacherMessagingViewModel(
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(TeacherMessagingUiState())
     val uiState: StateFlow<TeacherMessagingUiState> = _uiState.asStateFlow()
+    private var sessionGeneration: Long = 0L
+
+    fun clearSession() {
+        sessionGeneration += 1L
+        _uiState.value = TeacherMessagingUiState()
+    }
 
     fun loadInbox() {
         if (_uiState.value.isLoading) return
+        val generation = sessionGeneration
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
         viewModelScope.launch {
             repository.getInbox()
                 .onSuccess { threads ->
+                    if (generation != sessionGeneration) return@launch
                     _uiState.update { current ->
                         val selectedId = current.selectedThread?.id
                         current.copy(
@@ -44,6 +52,7 @@ class TeacherMessagingViewModel(
                     }
                 }
                 .onFailure { error ->
+                    if (generation != sessionGeneration) return@launch
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -55,10 +64,12 @@ class TeacherMessagingViewModel(
     }
 
     fun openThread(threadId: String) {
+        val generation = sessionGeneration
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
         viewModelScope.launch {
             repository.getThread(threadId)
                 .onSuccess { thread ->
+                    if (generation != sessionGeneration) return@launch
                     _uiState.update { current ->
                         current.copy(
                             threads = current.threads.upsert(thread),
@@ -68,6 +79,7 @@ class TeacherMessagingViewModel(
                     }
                 }
                 .onFailure { error ->
+                    if (generation != sessionGeneration) return@launch
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -80,8 +92,10 @@ class TeacherMessagingViewModel(
 
     fun refreshThread(threadId: String) {
         if (_uiState.value.isSending) return
+        val generation = sessionGeneration
         viewModelScope.launch {
             repository.getThread(threadId).onSuccess { thread ->
+                if (generation != sessionGeneration) return@launch
                 _uiState.update { current ->
                     current.copy(
                         threads = current.threads.upsert(thread),
@@ -101,10 +115,13 @@ class TeacherMessagingViewModel(
             return
         }
 
+        val generation = sessionGeneration
         _uiState.update { it.copy(isSending = true, errorMessage = null) }
         viewModelScope.launch {
-            repository.sendReply(thread.id, body, current.selectedAttachment)
+            try {
+                repository.sendReply(thread.id, body, current.selectedAttachment)
                 .onSuccess {
+                    if (generation != sessionGeneration) return@launch
                     _uiState.update { it.copy(selectedAttachment = null) }
                     repository.getThread(thread.id).onSuccess { refreshed ->
                         _uiState.update { state ->
@@ -116,11 +133,16 @@ class TeacherMessagingViewModel(
                     }
                 }
                 .onFailure { error ->
+                    if (generation != sessionGeneration) return@launch
                     _uiState.update {
                         it.copy(errorMessage = error.message ?: "تعذر إرسال الرد. حاول مرة أخرى.")
                     }
                 }
-            _uiState.update { it.copy(isSending = false) }
+            } finally {
+                if (generation == sessionGeneration) {
+                    _uiState.update { it.copy(isSending = false) }
+                }
+            }
         }
     }
 
