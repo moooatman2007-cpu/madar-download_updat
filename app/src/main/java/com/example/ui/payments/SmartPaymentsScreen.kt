@@ -7,6 +7,9 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
@@ -59,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -79,6 +84,10 @@ import com.example.core.model.Grade
 import com.example.core.model.SmartPaymentCollectionRow
 import com.example.core.model.PaymentReceipt
 import com.example.core.model.Student
+import com.example.data.security.FinancialPrivacyPinManager
+import com.example.data.security.PinChangeResult
+import com.example.data.security.PinSetupResult
+import com.example.data.security.PinVerifyResult
 import com.example.data.SupabaseClientProvider
 import com.example.data.repository.GroupRepository
 import com.example.data.repository.GradeRepository
@@ -376,6 +385,157 @@ fun SmartPaymentsScreen(
     var overdueFilter by remember { mutableStateOf(false) }
     var saveReceipt by remember { mutableStateOf<PaymentReceipt?>(null) }
 
+    // Reuse the same six-digit Keystore-backed PIN that protects the existing payment screen.
+    // A missing or unavailable PIN manager deliberately keeps this screen locked (fail closed).
+    val pinManager = remember { RepositoryProvider.financialPrivacyPinManager }
+    var pinConfigured by remember(pinManager) {
+        mutableStateOf(runCatching { pinManager?.isPinConfigured() == true }.getOrDefault(false))
+    }
+    var totalsUnlocked by remember { mutableStateOf(false) }
+    var pinError by remember { mutableStateOf<String?>(null) }
+    var lockoutRemainingSeconds by remember(pinManager) {
+        mutableStateOf(runCatching { pinManager?.getLockoutStatus()?.remainingSeconds ?: 0L }.getOrDefault(0L))
+    }
+    var pinFlow by remember(pinManager) {
+        mutableStateOf(if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun refreshPinLockout() {
+        val manager = pinManager
+        pinConfigured = runCatching { manager?.isPinConfigured() == true }.getOrDefault(false)
+        lockoutRemainingSeconds = runCatching {
+            manager?.getLockoutStatus()?.remainingSeconds ?: 0L
+        }.getOrDefault(0L)
+    }
+
+    fun verifyFinancialPin(candidate: String, unlockOnSuccess: Boolean): Boolean {
+        val manager = pinManager
+        if (manager == null) {
+            pinError = "تعذر الوصول إلى وحدة الحماية المحلية. تظل المبالغ مخفية."
+            totalsUnlocked = false
+            return false
+        }
+        return when (val result = manager.verifyPin(candidate)) {
+            PinVerifyResult.Success -> {
+                pinConfigured = true
+                pinError = null
+                lockoutRemainingSeconds = 0L
+                if (unlockOnSuccess) totalsUnlocked = true
+                true
+            }
+            PinVerifyResult.NotConfigured -> {
+                pinConfigured = false
+                totalsUnlocked = false
+                pinError = "لم يتم تعيين رمز الخصوصية. أنشئ رمزًا جديدًا من 6 أرقام."
+                lockoutRemainingSeconds = 0L
+                false
+            }
+            is PinVerifyResult.WrongPin -> {
+                pinError = "رمز الخصوصية غير صحيح. المحاولات المتبقية: ${result.remainingAttemptsBeforeLockout}"
+                lockoutRemainingSeconds = 0L
+                false
+            }
+            is PinVerifyResult.LockedOut -> {
+                pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
+                lockoutRemainingSeconds = result.remainingSeconds
+                false
+            }
+            is PinVerifyResult.SecurityStorageError -> {
+                pinError = result.messageAr
+                totalsUnlocked = false
+                false
+            }
+        }
+    }
+
+    fun createFinancialPin(pin: String, confirmPin: String): Boolean {
+        val manager = pinManager
+        if (manager == null) {
+            pinError = "تعذر تهيئة وحدة الحماية المحلية. تظل المبالغ مخفية."
+            totalsUnlocked = false
+            return false
+        }
+        return when (val result = manager.createPin(pin, confirmPin)) {
+            PinSetupResult.Success -> {
+                pinConfigured = true
+                totalsUnlocked = true
+                pinError = null
+                lockoutRemainingSeconds = 0L
+                true
+            }
+            is PinSetupResult.ValidationError -> {
+                pinError = result.messageAr
+                false
+            }
+            is PinSetupResult.SecurityStorageError -> {
+                pinError = result.messageAr
+                totalsUnlocked = false
+                false
+            }
+        }
+    }
+
+    fun changeFinancialPin(current: String, next: String, confirm: String): Boolean {
+        val manager = pinManager
+        if (manager == null) {
+            pinError = "تعذر الوصول إلى وحدة الحماية المحلية."
+            return false
+        }
+        return when (val result = manager.changePin(current, next, confirm)) {
+            PinChangeResult.Success -> {
+                pinConfigured = true
+                pinError = null
+                lockoutRemainingSeconds = 0L
+                true
+            }
+            PinChangeResult.NotConfigured -> {
+                pinConfigured = false
+                totalsUnlocked = false
+                pinError = "لم يتم تعيين رمز الخصوصية بعد."
+                false
+            }
+            is PinChangeResult.CurrentPinWrong -> {
+                pinError = "الرمز الحالي غير صحيح. المحاولات المتبقية: ${result.remainingAttemptsBeforeLockout}"
+                false
+            }
+            is PinChangeResult.LockedOut -> {
+                lockoutRemainingSeconds = result.remainingSeconds
+                pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
+                false
+            }
+            is PinChangeResult.NewPinInvalid -> {
+                pinError = result.messageAr
+                false
+            }
+            is PinChangeResult.SecurityStorageError -> {
+                pinError = result.messageAr
+                false
+            }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                // Hide all payment data and close sensitive dialogs whenever the app backgrounds.
+                totalsUnlocked = false
+                refreshPinLockout()
+                pinError = null
+                pinFlow = if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE
+                paymentTarget = null
+                duesDialog = false
+                batchConfirm = false
+                viewModel.closeReceipts()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.closeReceipts()
+        }
+    }
+
     val createDocument = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
@@ -394,12 +554,43 @@ fun SmartPaymentsScreen(
         }
     }
 
-    LaunchedEffect(Unit) { viewModel.load() }
+    LaunchedEffect(Unit) {
+        refreshPinLockout()
+        viewModel.load()
+    }
     LaunchedEffect(state.message) {
         state.message?.let {
             snackbar.showSnackbar(it)
             viewModel.clearMessage()
         }
+    }
+
+    val visiblePinMode = pinFlow ?: if (!totalsUnlocked) {
+        if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE
+    } else {
+        null
+    }
+    if (visiblePinMode != null) {
+        FinancialPrivacyPinScreen(
+            mode = visiblePinMode,
+            pinError = pinError,
+            lockoutRemainingSeconds = lockoutRemainingSeconds,
+            onRefreshLockout = ::refreshPinLockout,
+            onClearError = { pinError = null },
+            onDismiss = {
+                pinError = null
+                if (totalsUnlocked) {
+                    pinFlow = null
+                } else {
+                    onNavigateBack()
+                }
+            },
+            onCreatePin = ::createFinancialPin,
+            onUnlock = { candidate -> verifyFinancialPin(candidate, unlockOnSuccess = true) },
+            onVerifyCurrentPin = { candidate -> verifyFinancialPin(candidate, unlockOnSuccess = false) },
+            onChangePin = ::changeFinancialPin
+        )
+        return
     }
 
     val groupsById = state.groups.associateBy { it.id }
@@ -452,6 +643,29 @@ fun SmartPaymentsScreen(
                     }
                 },
                 actions = {
+                    TextButton(
+                        onClick = {
+                            refreshPinLockout()
+                            pinError = null
+                            pinFlow = PinScreenMode.CHANGE
+                        }
+                    ) {
+                        Text("تغيير PIN")
+                    }
+                    IconButton(
+                        onClick = {
+                            totalsUnlocked = false
+                            pinError = null
+                            refreshPinLockout()
+                            pinFlow = if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE
+                            paymentTarget = null
+                            duesDialog = false
+                            batchConfirm = false
+                            viewModel.closeReceipts()
+                        }
+                    ) {
+                        Icon(Icons.Default.Lock, contentDescription = "قفل المبالغ")
+                    }
                     IconButton(onClick = { viewModel.refreshRows() }) {
                         Icon(Icons.Default.Refresh, contentDescription = "تحديث")
                     }
