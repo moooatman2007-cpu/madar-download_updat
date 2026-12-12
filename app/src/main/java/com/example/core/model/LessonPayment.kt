@@ -107,12 +107,16 @@ data class PaymentTransaction(
     val note: String? = null,
     val idempotencyKey: String,
     val paidAt: String,
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    /** True when this immutable transaction still has a pending Outbox operation. */
+    val isPendingSync: Boolean = false
 )
 
 data class PaymentRecordResult(
     val payment: LessonPayment,
-    val transaction: PaymentTransaction
+    val transaction: PaymentTransaction,
+    /** True while the immutable transaction is waiting in the local Outbox for remote sync. */
+    val isPendingSync: Boolean = false
 )
 
 data class LessonPayment(
@@ -130,6 +134,12 @@ data class LessonPayment(
 ) {
     val remainingAmount: Double get() = (amount - paidAmount).coerceAtLeast(0.0)
     val isPartiallyPaid: Boolean get() = paidAmount > 0.0 && remainingAmount > 0.0
+    val paymentStatus: String
+        get() = when {
+            isPaid || (amount > 0.0 && remainingAmount <= 0.0001) -> "PAID"
+            paidAmount > 0.0001 -> "PARTIAL"
+            else -> "UNPAID"
+        }
 }
 
 private fun parseIsoToMillis(isoString: String?): Long {

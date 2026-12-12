@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Keep current validation jobs alive when another commit is pushed.
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   verify:
     name: Android unit tests, lint and Edge Function tests
@@ -103,7 +108,8 @@ jobs:
             supabase/functions/waha-session/waha-session.test.mjs \
             supabase/functions/subscription-review/subscription-review.test.mjs \
             supabase/functions/subscription-payment-notify/subscription-payment-notify.test.mjs \
-            supabase/functions/studentmanager-notification-worker/notification-worker.test.mjs
+            supabase/functions/studentmanager-notification-worker/notification-worker.test.mjs \
+            supabase/functions/waha-webhook/waha-webhook.test.mjs
 
       - name: Set up Deno
         id: setup_deno
@@ -120,7 +126,8 @@ jobs:
             supabase/functions/waha-session/index.ts \
             supabase/functions/subscription-review/index.ts \
             supabase/functions/subscription-payment-notify/index.ts \
-            supabase/functions/studentmanager-notification-worker/index.ts
+            supabase/functions/studentmanager-notification-worker/index.ts \
+            supabase/functions/waha-webhook/index.ts
 
       - name: Upload test and lint reports
         if: always()
