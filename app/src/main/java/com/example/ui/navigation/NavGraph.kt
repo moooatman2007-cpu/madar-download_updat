@@ -6,11 +6,13 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -53,6 +55,7 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.StatusScreen
 import com.example.ui.add_edit_student.AddEditStudentScreen
 import com.example.ui.home.HomeScreen
+import com.example.ui.home.rememberHomePalette
 import com.example.ui.more.MoreScreen
 import com.example.ui.profile.TeacherProfileScreen
 import com.example.ui.reports.ReportsScreen
@@ -362,6 +365,24 @@ fun MainAppNavigation(
                     },
                     onNavigateToCalendar = {
                         navController.navigate(Screen.LessonCalendar.route)
+                    },
+                    onNavigateToPayments = {
+                        val hasHomeInBackStack = runCatching {
+                            navController.getBackStackEntry(Screen.Home.route)
+                        }.isSuccess
+                        navController.navigate(Screen.Payments.route) {
+                            if (hasHomeInBackStack) {
+                                popUpTo(Screen.Home.route) {
+                                    saveState = true
+                                }
+                            } else {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 )
             }
@@ -691,49 +712,58 @@ fun MadarBottomNavigationBar(
     onTabSelected: (BottomNavTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    NavigationBar(
-        modifier = modifier.testTag("madar_bottom_navigation_bar"),
-        containerColor = MaterialTheme.colorScheme.surface,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        windowInsets = NavigationBarDefaults.windowInsets
-    ) {
-        tabs.forEach { tab ->
-            val selected = isBottomNavTabSelected(tab, currentDestination)
+    val palette = rememberHomePalette()
 
-            NavigationBarItem(
-                selected = selected,
-                onClick = { onTabSelected(tab) },
-                alwaysShowLabel = true,
-                icon = {
-                    Icon(
-                        imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                        contentDescription = tab.titleAr,
-                        modifier = Modifier.size(22.dp)
-                    )
-                },
-                label = {
-                    Text(
-                        text = tab.titleAr,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 11.sp,
-                            lineHeight = 14.sp,
-                            letterSpacing = 0.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                        ),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                colors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                ),
-                modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-            )
+    Column(modifier = modifier) {
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = palette.border
+        )
+        NavigationBar(
+            modifier = Modifier.testTag("madar_bottom_navigation_bar"),
+            containerColor = palette.surface,
+            contentColor = palette.textPrimary,
+            tonalElevation = 0.dp,
+            windowInsets = NavigationBarDefaults.windowInsets
+        ) {
+            tabs.forEach { tab ->
+                val selected = isBottomNavTabSelected(tab, currentDestination)
+
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onTabSelected(tab) },
+                    alwaysShowLabel = true,
+                    icon = {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.titleAr,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = tab.titleAr,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                letterSpacing = 0.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = palette.navSelected,
+                        selectedTextColor = palette.navSelected,
+                        unselectedIconColor = palette.navUnselected,
+                        unselectedTextColor = palette.navUnselected,
+                        indicatorColor = palette.navIndicator
+                    ),
+                    modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                )
+            }
         }
     }
 }

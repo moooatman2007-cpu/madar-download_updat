@@ -9,12 +9,25 @@ object RepositoryProvider {
     @Volatile
     private var cachedPinManager: com.example.data.security.FinancialPrivacyPinManager? = null
 
+    @Volatile
+    private var cachedNetworkMonitor: com.example.data.sync.NetworkMonitor? = null
+
     fun init(context: Context) {
         appContext = context.applicationContext
         cachedPinManager = com.example.data.security.FinancialPrivacyPinManager(context.applicationContext)
+        cachedNetworkMonitor = com.example.data.sync.ConnectivityNetworkMonitor(context.applicationContext)
         com.example.data.local.DatabaseProvider.init(context)
         com.example.data.sync.OutboxSyncScheduler.init(context)
     }
+
+    val networkMonitor: com.example.data.sync.NetworkMonitor?
+        get() = cachedNetworkMonitor ?: appContext?.let { ctx ->
+            synchronized(this) {
+                cachedNetworkMonitor ?: com.example.data.sync.ConnectivityNetworkMonitor(ctx).also {
+                    cachedNetworkMonitor = it
+                }
+            }
+        }
 
     val financialPrivacyPinManager: com.example.data.security.FinancialPrivacyPinManager?
         get() = cachedPinManager ?: appContext?.let { ctx ->
