@@ -1,5 +1,6 @@
 package com.example.ui.groups
 
+import android.app.TimePickerDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -117,6 +119,22 @@ internal fun AddEditGroupFormContent(
 ) {
     val isDark = MaterialTheme.colorScheme.background.red < 0.2f
     val warningColor = if (isDark) AmberWarningDark else AmberWarning
+
+    val context = LocalContext.current
+    fun showTimePicker(initialValue: String, onTimeSelected: (String) -> Unit) {
+        val parts = initialValue.split(":")
+        val initialHour = parts.getOrNull(0)?.toIntOrNull()?.coerceIn(0, 23) ?: 13
+        val initialMinute = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(0, 59) ?: 0
+        TimePickerDialog(
+            context,
+            { _, hourOfDay, minute ->
+                onTimeSelected("${hourOfDay.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}")
+            },
+            initialHour,
+            initialMinute,
+            true
+        ).show()
+    }
 
     val filteredGrades = remember(uiState.grades, uiState.formStage) {
         val stage = uiState.formStage
@@ -401,24 +419,28 @@ internal fun AddEditGroupFormContent(
                     ) {
                         OutlinedTextField(
                             value = uiState.formStartTime,
-                            onValueChange = onStartTimeChange,
+                            onValueChange = {},
+                            readOnly = true,
                             label = { Text("من (24 ساعة)") },
                             placeholder = { Text("13:00") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .clickable { showTimePicker(uiState.formStartTime, onStartTimeChange) }
                                 .testTag("start_time_field")
                         )
                         OutlinedTextField(
                             value = uiState.formEndTime,
-                            onValueChange = onEndTimeChange,
+                            onValueChange = {},
+                            readOnly = true,
                             label = { Text("إلى (24 ساعة)") },
                             placeholder = { Text("14:30") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .weight(1f)
+                                .clickable { showTimePicker(uiState.formEndTime, onEndTimeChange) }
                                 .testTag("end_time_field")
                         )
                     }

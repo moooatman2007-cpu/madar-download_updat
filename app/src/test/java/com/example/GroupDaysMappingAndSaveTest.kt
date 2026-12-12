@@ -216,6 +216,39 @@ class GroupDaysMappingAndSaveTest {
     )
 
     @Test
+    fun invalidGroupTimeIsRejectedBeforeSaving() = runTest(testDispatcher) {
+        val vm = createGroupsViewModel()
+        advanceUntilIdle()
+
+        vm.openAddDialog()
+        vm.onFormNameChange("مجموعة بوقت غير صالح")
+        vm.onFormGradeChange("grade_prep_1")
+        vm.onFormStartTimeChange("25:99")
+        vm.onFormEndTimeChange("26:00")
+        vm.saveGroup()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.formError?.contains("وقت البدء") == true)
+        assertTrue(backend.remoteGroups.isEmpty())
+    }
+
+    @Test
+    fun zeroGroupCapacityIsRejectedBeforeSaving() = runTest(testDispatcher) {
+        val vm = createGroupsViewModel()
+        advanceUntilIdle()
+
+        vm.openAddDialog()
+        vm.onFormNameChange("مجموعة بسعة غير صالحة")
+        vm.onFormGradeChange("grade_prep_1")
+        vm.onFormCapacityChange("0")
+        vm.saveGroup()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.formError?.contains("السعة القصوى") == true)
+        assertTrue(backend.remoteGroups.isEmpty())
+    }
+
+    @Test
     fun selectingSaturdaySavesCanonicalSATURDAYToRoomOutboxAndSupabase() = runTest(testDispatcher) {
         val vm = createGroupsViewModel()
         advanceUntilIdle()
