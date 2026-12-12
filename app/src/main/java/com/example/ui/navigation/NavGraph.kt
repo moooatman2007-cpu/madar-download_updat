@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -70,6 +71,9 @@ import com.example.ui.calendar.LessonCalendarScreen
 import com.example.ui.payments.SmartPaymentsScreen
 import com.example.ui.grades.GradesScreen
 import com.example.ui.subscription.SubscriptionPlansScreen
+import com.example.ui.messaging.TeacherMessageThreadScreen
+import com.example.ui.messaging.TeacherMessagingListScreen
+import com.example.ui.messaging.TeacherMessagingViewModel
 import com.example.util.isAuthOrForbiddenError
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
@@ -80,8 +84,15 @@ fun MainAppNavigation(
 ) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination?.route
+    val teacherMessagingViewModel: TeacherMessagingViewModel = viewModel()
 
     val sessionStatus by SupabaseClientProvider.client.auth.sessionStatus.collectAsState()
+
+    LaunchedEffect(sessionStatus) {
+        if (sessionStatus is SessionStatus.NotAuthenticated) {
+            teacherMessagingViewModel.clearSession()
+        }
+    }
 
     LaunchedEffect(Unit) {
         com.example.data.auth.AuthFeedbackBus.events.collect { event ->
@@ -544,7 +555,36 @@ fun MainAppNavigation(
                     },
                     onNavigateToSubscriptions = {
                         navController.navigate(Screen.SubscriptionPlans.route)
+                    },
+                    onNavigateToMessages = {
+                        navController.navigate(Screen.Messages.route)
                     }
+                )
+            }
+
+            // Teacher Family Messages
+            composable(Screen.Messages.route) {
+                TeacherMessagingListScreen(
+                    onOpenThread = { threadId ->
+                        navController.navigate(Screen.MessageThread.createRoute(threadId))
+                    },
+                    onBack = { navController.popBackStack() },
+                    viewModel = teacherMessagingViewModel,
+                )
+            }
+
+            composable(
+                route = Screen.MessageThread.route,
+                arguments = listOf(navArgument("threadId") { type = NavType.StringType }),
+            ) { entry ->
+                val threadId = entry.arguments?.getString("threadId").orEmpty()
+                LaunchedEffect(threadId) {
+                    teacherMessagingViewModel.openThread(threadId)
+                }
+                TeacherMessageThreadScreen(
+                    threadId = threadId,
+                    onBack = { navController.popBackStack() },
+                    viewModel = teacherMessagingViewModel,
                 )
             }
 
