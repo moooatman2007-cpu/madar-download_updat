@@ -15,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -771,7 +773,7 @@ internal fun ReviewAndSubmitStep(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         WizardStepTitleBlock(
             title = "راجع بياناتك قبل الانضمام",
@@ -780,16 +782,18 @@ internal fun ReviewAndSubmitStep(
         )
 
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(18.dp),
             color = palette.elevatedSurface,
             border = BorderStroke(1.dp, palette.elevatedBorder),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("review_summary_card")
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 ReviewInfoRow(
                     label = "الاسم الكامل",
@@ -810,7 +814,8 @@ internal fun ReviewAndSubmitStep(
                     palette = palette,
                     valueTag = "review_phone_value",
                     editTag = null,
-                    onEdit = null
+                    onEdit = null,
+                    isLtrValue = true
                 )
 
                 HorizontalDivider(color = palette.cardBorder.copy(alpha = 0.7f))
@@ -846,7 +851,8 @@ internal fun ReviewAndSubmitStep(
                     palette = palette,
                     valueTag = "review_email_value",
                     editTag = "review_edit_credentials_button",
-                    onEdit = { onEditStep(RegistrationStep.CREDENTIALS) }
+                    onEdit = { onEditStep(RegistrationStep.CREDENTIALS) },
+                    isLtrValue = true
                 )
             }
         }
@@ -855,7 +861,9 @@ internal fun ReviewAndSubmitStep(
             shape = RoundedCornerShape(14.dp),
             color = palette.accentBlueSoft,
             border = BorderStroke(1.dp, palette.accentBlue.copy(alpha = 0.25f)),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("review_notice_banner")
         ) {
             Row(
                 modifier = Modifier.padding(12.dp),
@@ -889,12 +897,13 @@ private fun ReviewInfoRow(
     palette: RegistrationPalette,
     valueTag: String,
     editTag: String?,
-    onEdit: (() -> Unit)?
+    onEdit: (() -> Unit)?,
+    isLtrValue: Boolean = false
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -903,19 +912,19 @@ private fun ReviewInfoRow(
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = palette.accentBlue.copy(alpha = if (palette.isDark) 0.2f else 0.1f),
-                modifier = Modifier.size(36.dp)
+                modifier = Modifier.size(34.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
                         tint = palette.accentBlue,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column {
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
@@ -926,7 +935,9 @@ private fun ReviewInfoRow(
                     text = value,
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
+                        fontSize = 13.sp,
+                        lineHeight = 17.sp,
+                        textDirection = if (isLtrValue) TextDirection.Ltr else TextDirection.Content
                     ),
                     color = palette.textPrimary,
                     modifier = Modifier.testTag(valueTag)
@@ -937,19 +948,25 @@ private fun ReviewInfoRow(
         if (onEdit != null && editTag != null) {
             TextButton(
                 onClick = onEdit,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                 modifier = Modifier.testTag(editTag)
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Edit,
                     contentDescription = "تعديل $label",
                     tint = palette.goldAccent,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(3.dp))
                 Text(
                     text = "تعديل",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = palette.goldAccent
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    ),
+                    color = palette.goldAccent,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

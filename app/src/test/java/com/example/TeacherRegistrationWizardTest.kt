@@ -164,21 +164,21 @@ class TeacherRegistrationWizardTest {
 
         composeRule.onNodeWithTag("signup_fullname_input").performTextInput("أ. محمود أحمد")
         composeRule.onNodeWithTag("signup_phone_input").performTextInput("01012345678")
-        composeRule.onNodeWithTag("wizard_next_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
         // Step 2: Educational Stage
         composeRule.onNodeWithText("الخطوة 2 من 5").assertIsDisplayed()
         composeRule.onNodeWithText("ما المرحلة التعليمية التي تدرسها؟").assertIsDisplayed()
         composeRule.onNodeWithTag("stage_card_ثانوي").performScrollTo().performClick()
-        composeRule.onNodeWithTag("wizard_next_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
         // Step 3: Subject Selection
         composeRule.onNodeWithText("الخطوة 3 من 5").assertIsDisplayed()
         composeRule.onNodeWithText("ما المادة التي تقوم بتدريسها؟").assertIsDisplayed()
         composeRule.onNodeWithTag("subject_card_الفيزياء").performScrollTo().performClick()
-        composeRule.onNodeWithTag("wizard_next_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
         // Step 4: Credentials
@@ -187,7 +187,7 @@ class TeacherRegistrationWizardTest {
         composeRule.onNodeWithTag("signup_email_input").performTextInput("mahmoud@madar.edu.eg")
         composeRule.onNodeWithTag("signup_password_input").performTextInput("Strong@2026")
         composeRule.onNodeWithTag("signup_confirm_password_input").performScrollTo().performTextInput("Strong@2026")
-        composeRule.onNodeWithTag("wizard_next_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
         // Step 5: Review & Submit (and verify password is NEVER rendered on review screen)
@@ -200,7 +200,7 @@ class TeacherRegistrationWizardTest {
         composeRule.onNodeWithTag("review_email_value").assertIsDisplayed()
         assertEquals(0, composeRule.onAllNodesWithText("Strong@2026").fetchSemanticsNodes().size)
 
-        composeRule.onNodeWithTag("signup_submit_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("signup_submit_button").assertIsDisplayed().performClick()
         advanceUntilIdle()
         composeRule.waitForIdle()
 
@@ -565,27 +565,27 @@ class TeacherRegistrationWizardTest {
         composeRule.waitForIdle()
 
         // Try clicking Next with empty custom subject -> blocked with error
-        composeRule.onNodeWithTag("wizard_next_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("signup_custom_subject_error").assertIsDisplayed()
+        composeRule.onNodeWithTag("signup_custom_subject_error").performScrollTo().assertIsDisplayed()
 
         // Enter custom subject and proceed
         composeRule.onNodeWithTag("signup_custom_subject_input")
             .performScrollTo()
             .performTextReplacement("التربية الموسيقية")
-        composeRule.onNodeWithTag("wizard_next_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
         // Credentials
         composeRule.onNodeWithTag("signup_email_input").performTextInput("youssef@madar.app")
         composeRule.onNodeWithTag("signup_password_input").performTextInput("Youssef@2026")
         composeRule.onNodeWithTag("signup_confirm_password_input").performScrollTo().performTextInput("Youssef@2026")
-        composeRule.onNodeWithTag("wizard_next_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
         // Review should display custom subject
         composeRule.onNodeWithText("التربية الموسيقية").assertIsDisplayed()
-        composeRule.onNodeWithTag("signup_submit_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("signup_submit_button").assertIsDisplayed().performClick()
         advanceUntilIdle()
 
         assertEquals(1, gateway.signUpCalls.get())
@@ -669,7 +669,7 @@ class TeacherRegistrationWizardTest {
         composeRule.waitForIdle()
 
         // First click starts request and locks button + viewModel isLoading
-        composeRule.onNodeWithTag("signup_submit_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("signup_submit_button").assertIsDisplayed().performClick()
         assertTrue(viewModel.isLoading.value)
         testDispatcher.scheduler.runCurrent()
         composeRule.waitForIdle()
