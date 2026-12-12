@@ -578,9 +578,6 @@ fun MainAppNavigation(
                 arguments = listOf(navArgument("threadId") { type = NavType.StringType }),
             ) { entry ->
                 val threadId = entry.arguments?.getString("threadId").orEmpty()
-                LaunchedEffect(threadId) {
-                    teacherMessagingViewModel.openThread(threadId)
-                }
                 TeacherMessageThreadScreen(
                     threadId = threadId,
                     onBack = { navController.popBackStack() },
