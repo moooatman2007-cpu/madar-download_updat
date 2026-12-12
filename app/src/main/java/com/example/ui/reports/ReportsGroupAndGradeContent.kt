@@ -53,7 +53,7 @@ fun LazyListScope.groupPeriodReportContent(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = PrimaryIndigoLight)
+            colors = CardDefaults.cardColors(containerColor = PrimaryIndigo.copy(alpha = 0.12f))
         ) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(
@@ -176,7 +176,7 @@ fun LazyListScope.groupDailyReportContent(
     }
 
     item {
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = PrimaryIndigoLight)) {
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(containerColor = PrimaryIndigo.copy(alpha = 0.12f))) {
             Row(modifier = Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
                     Text(report.group.name, style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black), color = PrimaryIndigo)

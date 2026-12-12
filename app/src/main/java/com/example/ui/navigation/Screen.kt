@@ -1,10 +1,12 @@
 package com.example.ui.navigation
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
@@ -56,6 +58,12 @@ sealed class Screen(val route: String) {
     data object LessonCalendar : Screen("lesson_calendar")
     data object Payments : Screen("payments")
     data object Groups : Screen("groups")
+    data object GroupDetails : Screen("group_details/{groupId}") {
+        fun createRoute(groupId: String): String = "group_details/$groupId"
+    }
+    data object GroupAssessments : Screen("group_assessments/{groupId}") {
+        fun createRoute(groupId: String): String = "group_assessments/$groupId"
+    }
     data object Grades : Screen("grades")
     data object AddGroup : Screen("add_group")
     data object EditGroup : Screen("edit_group/{groupId}") {
@@ -71,8 +79,9 @@ enum class BottomNavTab(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector
 ) {
-    HOME("home", "الرئيسية", Icons.Filled.Home, Icons.Outlined.Home),
+    HOME(Screen.Home.route, "الرئيسية", Icons.Filled.Home, Icons.Outlined.Home),
     STUDENTS("students", "الطلاب", Icons.Filled.Groups, Icons.Outlined.Groups),
-    REPORTS("reports", "التقارير", Icons.Filled.Assessment, Icons.Outlined.Assessment),
-    MORE("more", "المزيد", Icons.Filled.Menu, Icons.Outlined.Menu)
+    REPORTS(Screen.Reports.route, "التقارير", Icons.Filled.Assessment, Icons.Outlined.Assessment),
+    PAYMENTS(Screen.Payments.route, "التحصيلات", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
+    MORE(Screen.More.route, "المزيد", Icons.Filled.Menu, Icons.Outlined.Menu)
 }

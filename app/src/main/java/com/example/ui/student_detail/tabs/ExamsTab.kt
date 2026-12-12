@@ -1,10 +1,12 @@
 package com.example.ui.student_detail.tabs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,13 +39,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.model.Exam
 import com.example.core.model.ExamSummary
 import com.example.core.model.Student
 import com.example.ui.theme.DangerRed
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.ElectricBlue
-import com.example.ui.theme.ElectricBlueLight
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.PrimaryIndigo
 import com.example.ui.theme.WarmAmber
@@ -59,6 +61,8 @@ fun ExamsTab(
     onDeleteExam: (Exam) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val hasExams = summary.totalCount > 0
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(Dimens.Spacing16)
@@ -70,6 +74,7 @@ fun ExamsTab(
                 .testTag("exam_summary_card"),
             shape = RoundedCornerShape(Dimens.Radius20),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(
@@ -78,12 +83,12 @@ fun ExamsTab(
                     .padding(Dimens.Spacing16)
             ) {
                 Text(
-                    text = "ملخص الامتحانات والتقييمات",
+                    text = "ملخص الامتحانات والتقييمات (${student.fullName})",
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                Spacer(modifier = Modifier.height(Dimens.Spacing16))
+                Spacer(modifier = Modifier.height(Dimens.Spacing12))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -98,22 +103,22 @@ fun ExamsTab(
                     )
                     ExamStatMiniCard(
                         title = "المتوسط",
-                        value = "${String.format(Locale.ENGLISH, "%.1f", summary.averagePercentage)}%",
-                        unit = "معدل درجات",
+                        value = if (hasExams) "${String.format(Locale.ENGLISH, "%.1f", summary.averagePercentage)}%" else "—",
+                        unit = if (hasExams) "معدل درجات" else "غير مسجل",
                         color = EmeraldGreen,
                         modifier = Modifier.weight(1f)
                     )
                     ExamStatMiniCard(
                         title = "أعلى درجة",
-                        value = "${String.format(Locale.ENGLISH, "%.0f", summary.highestPercentage)}%",
-                        unit = "الدرجة القصوى",
+                        value = if (hasExams) "${String.format(Locale.ENGLISH, "%.0f", summary.highestPercentage)}%" else "—",
+                        unit = "القصوى",
                         color = PrimaryIndigo,
                         modifier = Modifier.weight(1f)
                     )
                     ExamStatMiniCard(
                         title = "أقل درجة",
-                        value = "${String.format(Locale.ENGLISH, "%.0f", summary.lowestPercentage)}%",
-                        unit = "أدنى درجة",
+                        value = if (hasExams) "${String.format(Locale.ENGLISH, "%.0f", summary.lowestPercentage)}%" else "—",
+                        unit = "الأدنى",
                         color = WarmAmber,
                         modifier = Modifier.weight(1f)
                     )
@@ -137,7 +142,7 @@ fun ExamsTab(
                 onClick = onAddExam,
                 shape = RoundedCornerShape(Dimens.Radius12),
                 colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                 modifier = Modifier.testTag("add_exam_button")
             ) {
                 Icon(
@@ -161,31 +166,32 @@ fun ExamsTab(
                     .testTag("exam_empty_state"),
                 shape = RoundedCornerShape(Dimens.Radius20),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(Dimens.Spacing32),
+                        .padding(Dimens.Spacing24),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(56.dp)
                             .clip(CircleShape)
-                            .background(ElectricBlueLight)
+                            .background(ElectricBlue.copy(alpha = 0.12f))
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Assignment,
                             contentDescription = null,
                             tint = ElectricBlue,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(28.dp)
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(Dimens.Spacing16))
+                    Spacer(modifier = Modifier.height(Dimens.Spacing12))
 
                     Text(
                         text = "لا توجد امتحانات مسجلة",
@@ -203,7 +209,7 @@ fun ExamsTab(
                         textAlign = TextAlign.Center
                     )
 
-                    Spacer(modifier = Modifier.height(Dimens.Spacing20))
+                    Spacer(modifier = Modifier.height(Dimens.Spacing16))
 
                     Button(
                         onClick = onAddExam,
@@ -218,7 +224,7 @@ fun ExamsTab(
                 }
             }
         } else {
-            Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)) {
+            Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing10)) {
                 exams.forEach { item ->
                     ExamItemCard(
                         exam = item,
@@ -260,7 +266,7 @@ fun ExamStatMiniCard(
             )
             Text(
                 text = unit,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = androidx.compose.ui.unit.TextUnit(10f, androidx.compose.ui.unit.TextUnitType.Sp)),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -276,6 +282,7 @@ fun ExamItemCard(
 ) {
     val percentage = if (exam.maxScore > 0) (exam.score / exam.maxScore) * 100 else 0.0
     val scoreColor = when {
+        exam.maxScore <= 0.0 -> MaterialTheme.colorScheme.onSurfaceVariant
         percentage >= 90 -> EmeraldGreen
         percentage >= 75 -> PrimaryIndigo
         percentage >= 60 -> WarmAmber
@@ -290,12 +297,14 @@ fun ExamItemCard(
             .testTag("exam_item_${exam.examId}"),
         shape = RoundedCornerShape(Dimens.Radius16),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(Dimens.Spacing16)
+                .padding(Dimens.Spacing14),
+            verticalArrangement = Arrangement.spacedBy(Dimens.Spacing6)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -309,15 +318,21 @@ fun ExamItemCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
 
+                    val meta = listOfNotNull(
+                        exam.date.take(10).takeIf { it.isNotBlank() },
+                        exam.subject?.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ")
+
                     Text(
-                        text = exam.date,
+                        text = meta,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp)
+                        modifier = Modifier.padding(top = 2.dp)
                     )
                 }
 
-                // Score Badge
+                Spacer(modifier = Modifier.width(8.dp))
+
                 Surface(
                     shape = RoundedCornerShape(Dimens.Radius12),
                     color = scoreColor.copy(alpha = 0.12f)
@@ -328,30 +343,40 @@ fun ExamItemCard(
                     ) {
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
-                                text = "${exam.score}",
+                                text = formatExamNum(exam.score),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = scoreColor
                             )
                             Text(
-                                text = " / ${exam.maxScore}",
+                                text = " / ${formatExamNum(exam.maxScore)}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = scoreColor.copy(alpha = 0.8f)
+                                color = scoreColor.copy(alpha = 0.85f)
+                            )
+                        }
+                        if (exam.maxScore > 0.0) {
+                            Text(
+                                text = "${percentage.toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = scoreColor
                             )
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(Dimens.Spacing8))
+            if (!exam.note.isNullOrBlank()) {
+                Text(
+                    text = "ملاحظة: ${exam.note}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
-                IconButton(
-                    onClick = onClick,
-                    modifier = Modifier.size(32.dp)
-                ) {
+                IconButton(onClick = onClick) {
                     Icon(
                         imageVector = Icons.Default.Edit,
                         contentDescription = "تعديل",
@@ -360,10 +385,7 @@ fun ExamItemCard(
                     )
                 }
 
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.size(32.dp)
-                ) {
+                IconButton(onClick = onDelete) {
                     Icon(
                         imageVector = Icons.Default.Delete,
                         contentDescription = "حذف",
@@ -375,3 +397,8 @@ fun ExamItemCard(
         }
     }
 }
+
+private fun formatExamNum(value: Double): String =
+    if (!value.isFinite()) "0"
+    else if (value % 1.0 == 0.0) value.toLong().toString()
+    else String.format(Locale.US, "%.1f", value)

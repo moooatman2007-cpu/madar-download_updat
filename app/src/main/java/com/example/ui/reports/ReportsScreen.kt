@@ -34,6 +34,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
+import com.example.ui.payments.FinancialPrivacyPinScreen
+import com.example.ui.payments.PinScreenMode
 import com.example.ui.theme.*
 import java.time.Instant
 import java.time.ZoneId
@@ -159,24 +161,42 @@ fun ReportsScreen(
                 title = { Text("التقارير والإحصائيات", fontWeight = FontWeight.Black) },
                 actions = {
                     IconButton(
+                        onClick = viewModel::openQuickActionsHub,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("top_bar_follow_up_button")
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = "إجراءات المتابعة والإرسال")
+                    }
+                    IconButton(
                         onClick = { showReportExportDialog = true },
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("top_bar_export_button")
                     ) {
                         Icon(Icons.Default.FileDownload, contentDescription = "تصدير التقارير")
                     }
-                    if (!uiState.isMonthlyReportMode &&
-                        (uiState.selectedTab == ReportsTab.STUDENT || uiState.selectedTab == ReportsTab.TOP_STUDENTS)
+                    if (uiState.selectedSection == ReportsSection.PERFORMANCE ||
+                        uiState.selectedSection == ReportsSection.STUDENTS ||
+                        uiState.selectedSection == ReportsSection.TOP_AND_AT_RISK ||
+                        (uiState.selectedSection == ReportsSection.ATTENDANCE &&
+                            uiState.selectedAttendanceSubTab == AttendanceSubTab.GROUP &&
+                            uiState.groupReportMode == GroupReportMode.PERIOD)
                     ) {
                         IconButton(
                             onClick = { showDateRangePicker = true },
-                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("top_bar_period_button")
                         ) {
                             Icon(Icons.Default.DateRange, contentDescription = "فترة التقرير")
                         }
                     } else {
                         IconButton(
                             onClick = { showDatePicker = true },
-                            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            modifier = Modifier
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .testTag("top_bar_date_button")
                         ) {
                             Icon(Icons.Default.CalendarToday, contentDescription = "تاريخ التقرير")
                         }
@@ -222,31 +242,51 @@ fun ReportsScreen(
                             }
                         }
 
-                        // Section A: Summary Dashboard
-                        item(key = "section_dashboard") {
-                            ReportsDashboardSection(
+                        // 1. Compact collapsible Teacher Snapshot Card
+                        item(key = "section_compact_snapshot") {
+                            CompactTeacherSnapshotCard(
                                 summary = uiState.dashboardSummary,
-                                lastBatchSummary = uiState.lastBatchSummary,
-                                onPickDateClick = { showDatePicker = true },
-                                onDismissBatchSummary = viewModel::clearBatchSummary,
-                                onRefreshBatchStatus = viewModel::refreshLastBatchDeliveryStatus
+                                currentMonthFinance = uiState.currentMonthFinanceSummary,
+                                privacy = uiState.financialPrivacy,
+                                isExpanded = uiState.isSnapshotExpanded,
+                                pendingFollowUpCount = uiState.quickActionsData.absentCases.size + uiState.quickActionsData.todayIncompleteHomeworkCount,
+                                onToggleExpand = viewModel::toggleSnapshotExpanded,
+                                onOpenQuickActionsHub = viewModel::openQuickActionsHub,
+                                onUnlockFinance = viewModel::requestFinanceUnlock,
+                                onPickDateClick = { showDatePicker = true }
                             )
                         }
 
-                        // Section B: Quick Actions
-                        item(key = "section_quick_actions") {
-                            ReportsQuickActionsSection(
+                        // 2. Compact dismissible Batch Delivery Status Banner (only when active)
+                        uiState.lastBatchSummary?.let { batch ->
+                            item(key = "section_batch_banner") {
+                                BatchDeliveryStatusBanner(
+                                    batch = batch,
+                                    onDismiss = viewModel::clearBatchSummary,
+                                    onRefresh = viewModel::refreshLastBatchDeliveryStatus
+                                )
+                            }
+                        }
+
+                        // 3. Consolidated Follow-up & Send Actions Trigger
+                        item(key = "section_quick_actions_trigger") {
+                            ReportsQuickActionsTriggerButton(
                                 quickActionsData = uiState.quickActionsData,
-                                selectedMonth = uiState.selectedMonth,
-                                selectedYear = uiState.selectedYear,
-                                totalStudents = uiState.students.size,
-                                onActionClick = viewModel::openQuickAction
+                                onClick = viewModel::openQuickActionsHub
                             )
                         }
 
-                        // Section C: Detailed Reports Tabs + Strictly Contextual Filters
-                        item(key = "section_detailed_filters") {
-                            DetailedReportsSectionHeaderAndTabs(
+                        // 4. Scrollable 6-Section Navigation Tabs
+                        item(key = "section_main_tabs") {
+                            ReportsSectionTabBar(
+                                selectedSection = uiState.selectedSection,
+                                onSelectSection = viewModel::selectSection
+                            )
+                        }
+
+                        // 5. Strictly Contextual Filter Bar for Active Section
+                        item(key = "section_contextual_filters") {
+                            ReportsContextualFilterBar(
                                 uiState = uiState,
                                 viewModel = viewModel,
                                 onShowDatePicker = { showDatePicker = true },
@@ -254,55 +294,85 @@ fun ReportsScreen(
                             )
                         }
 
-                        // Active Detailed Report Content
-                        when {
-                            uiState.isMonthlyReportMode || uiState.selectedTab == ReportsTab.STUDENT -> {
+                        // 6. Active Section Content ONLY
+                        when (uiState.selectedSection) {
+                            ReportsSection.ATTENDANCE -> {
+                                when (uiState.selectedAttendanceSubTab) {
+                                    AttendanceSubTab.GROUP -> {
+                                        if (uiState.groupReportMode == GroupReportMode.PERIOD) {
+                                            groupPeriodReportContent(uiState, onNavigateToStudentDetail)
+                                        } else {
+                                            groupDailyReportContent(
+                                                uiState = uiState,
+                                                onNavigateToStudentDetail = onNavigateToStudentDetail,
+                                                onSendAbsenceClick = { targets -> absenceConfirmTargets = targets },
+                                                onSendRecitationClick = { item ->
+                                                    if (item.student.parentPhone.isBlank()) noPhoneStudentName = item.student.fullName
+                                                    else singleRecitationConfirmTarget = item
+                                                },
+                                                onSendExamClick = { item ->
+                                                    if (item.student.parentPhone.isBlank()) noPhoneStudentName = item.student.fullName
+                                                    else singleExamConfirmTarget = item
+                                                }
+                                            )
+                                        }
+                                    }
+                                    AttendanceSubTab.GRADE -> {
+                                        gradeDailyReportContent(
+                                            uiState = uiState,
+                                            viewModel = viewModel,
+                                            onNavigateToStudentDetail = onNavigateToStudentDetail,
+                                            onSendAbsenceClick = { targets -> absenceConfirmTargets = targets },
+                                            onSendRecitationClick = { item ->
+                                                if (item.student.parentPhone.isBlank()) noPhoneStudentName = item.student.fullName
+                                                else singleRecitationConfirmTarget = item
+                                            },
+                                            onSendExamClick = { item ->
+                                                if (item.student.parentPhone.isBlank()) noPhoneStudentName = item.student.fullName
+                                                else singleExamConfirmTarget = item
+                                            }
+                                        )
+                                    }
+                                    AttendanceSubTab.TEACHER -> {
+                                        teacherDailyReportContent(uiState, viewModel)
+                                    }
+                                }
+                            }
+                            ReportsSection.PERFORMANCE -> {
+                                performanceSectionContent(uiState)
+                            }
+                            ReportsSection.STUDENTS -> {
                                 studentReportContent(
                                     uiState = uiState,
                                     onNavigateToStudentDetail = onNavigateToStudentDetail,
                                     viewModel = viewModel
                                 )
                             }
-                            uiState.selectedTab == ReportsTab.GROUP_DAILY -> {
-                                if (uiState.groupReportMode == GroupReportMode.PERIOD) {
-                                    groupPeriodReportContent(uiState, onNavigateToStudentDetail)
-                                } else {
-                                    groupDailyReportContent(
-                                        uiState = uiState,
-                                        onNavigateToStudentDetail = onNavigateToStudentDetail,
-                                        onSendAbsenceClick = { targets -> absenceConfirmTargets = targets },
-                                        onSendRecitationClick = { item ->
-                                            if (item.student.parentPhone.isBlank()) noPhoneStudentName = item.student.fullName
-                                            else singleRecitationConfirmTarget = item
-                                        },
-                                        onSendExamClick = { item ->
-                                            if (item.student.parentPhone.isBlank()) noPhoneStudentName = item.student.fullName
-                                            else singleExamConfirmTarget = item
-                                        }
-                                    )
-                                }
-                            }
-                            uiState.selectedTab == ReportsTab.GRADE_DAILY -> {
-                                gradeDailyReportContent(
+                            ReportsSection.TOP_AND_AT_RISK -> {
+                                topAndAtRiskSectionContent(
                                     uiState = uiState,
                                     viewModel = viewModel,
-                                    onNavigateToStudentDetail = onNavigateToStudentDetail,
-                                    onSendAbsenceClick = { targets -> absenceConfirmTargets = targets },
-                                    onSendRecitationClick = { item ->
-                                        if (item.student.parentPhone.isBlank()) noPhoneStudentName = item.student.fullName
-                                        else singleRecitationConfirmTarget = item
-                                    },
-                                    onSendExamClick = { item ->
-                                        if (item.student.parentPhone.isBlank()) noPhoneStudentName = item.student.fullName
-                                        else singleExamConfirmTarget = item
-                                    }
+                                    onNavigateToStudentDetail = onNavigateToStudentDetail
                                 )
                             }
-                            uiState.selectedTab == ReportsTab.TEACHER_DAILY -> {
-                                teacherDailyReportContent(uiState, viewModel)
+                            ReportsSection.FINANCE -> {
+                                financeSectionContent(
+                                    uiState = uiState,
+                                    onUnlockClick = viewModel::requestFinanceUnlock,
+                                    onLockClick = viewModel::lockFinanceTotals,
+                                    onChangePinClick = viewModel::requestFinanceChangePin,
+                                    onNavigateToStudentDetail = onNavigateToStudentDetail
+                                )
                             }
-                            uiState.selectedTab == ReportsTab.TOP_STUDENTS -> {
-                                topStudentsReportContent(uiState, viewModel)
+                            ReportsSection.MONTHLY_EXPORT -> {
+                                monthlyAndExportSectionContent(
+                                    uiState = uiState,
+                                    viewModel = viewModel,
+                                    isExporting = isExportingReport,
+                                    onExport = ::exportReport,
+                                    onOpenExportDialog = { showReportExportDialog = true },
+                                    onNavigateToStudentDetail = onNavigateToStudentDetail
+                                )
                             }
                         }
 
@@ -313,6 +383,40 @@ fun ReportsScreen(
                 }
             }
         }
+    }
+
+    if (uiState.showQuickActionsHub) {
+        ReportsQuickActionsHubSheet(
+            quickActionsData = uiState.quickActionsData,
+            selectedMonth = uiState.selectedMonth,
+            selectedYear = uiState.selectedYear,
+            totalStudents = uiState.students.size,
+            onDismiss = viewModel::closeQuickActionsHub,
+            onActionClick = { actionType ->
+                viewModel.closeQuickActionsHub()
+                viewModel.openQuickAction(actionType)
+            }
+        )
+    }
+
+    if (uiState.financialPrivacy.showPinScreen) {
+        val pinMode = when (uiState.financialPrivacy.pinMode) {
+            FinancePinMode.CREATE -> PinScreenMode.CREATE
+            FinancePinMode.UNLOCK -> PinScreenMode.UNLOCK
+            FinancePinMode.CHANGE -> PinScreenMode.CHANGE
+        }
+        FinancialPrivacyPinScreen(
+            mode = pinMode,
+            pinError = uiState.financialPrivacy.pinError,
+            lockoutRemainingSeconds = uiState.financialPrivacy.lockoutRemainingSeconds,
+            onRefreshLockout = viewModel::refreshPinLockout,
+            onClearError = viewModel::clearFinancePinError,
+            onDismiss = viewModel::dismissPinScreen,
+            onCreatePin = viewModel::createFinancePin,
+            onUnlock = viewModel::unlockFinancePin,
+            onVerifyCurrentPin = viewModel::verifyFinancePin,
+            onChangePin = viewModel::changeFinancePin
+        )
     }
 
     uiState.activeQuickAction?.let { actionType ->

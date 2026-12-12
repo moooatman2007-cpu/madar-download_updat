@@ -6,7 +6,16 @@ plugins {
   alias(libs.plugins.kotlin.serialization)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.roborazzi)
-  alias(libs.plugins.google.services)
+}
+
+val hasGoogleServicesConfig = listOf(
+  "google-services.json",
+  "src/debug/google-services.json",
+  "src/release/google-services.json"
+).any { file(it).exists() }
+
+if (hasGoogleServicesConfig) {
+  apply(plugin = libs.plugins.google.services.get().pluginId)
 }
 
 fun parseEnvContent(content: String): Map<String, String> {
@@ -150,7 +159,7 @@ android {
     minSdk = 24
     targetSdk = 36
     // CI sets VERSION_CODE (must increase on every Play upload)
-    versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 1
+    versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 202612101
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

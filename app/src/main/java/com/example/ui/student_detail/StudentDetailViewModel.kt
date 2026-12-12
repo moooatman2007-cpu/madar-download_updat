@@ -13,6 +13,7 @@ import com.example.core.model.Grade
 import com.example.core.model.Homework
 import com.example.core.model.HomeworkStatus
 import com.example.core.model.LessonPayment
+import com.example.core.model.PaymentTransaction
 import com.example.core.model.Recitation
 import com.example.core.model.RecitationSummary
 import com.example.core.model.Student
@@ -60,12 +61,12 @@ import java.util.Date
 import java.util.Locale
 
 enum class StudentDetailTab(val titleAr: String) {
-    OVERVIEW("نظرة عامة"),
+    OVERVIEW("النظرة العامة"),
     ATTENDANCE("الحضور"),
     RECITATIONS("التسميعات"),
     EXAMS("الامتحانات"),
-    PAYMENTS("الدفع الشهري"),
     HOMEWORK("الواجبات"),
+    PAYMENTS("المدفوعات"),
     MONTHLY_REPORT("التقرير الشهري"),
     YEAR_PROGRESS("تطور السنة")
 }
@@ -90,6 +91,7 @@ data class StudentDetailUiState(
     val isTogglingPayment: Boolean = false,
     val defaultMonthlyFee: Double = 0.0,
     val studentPaymentHistory: List<LessonPayment> = emptyList(),
+    val paymentTransactions: List<PaymentTransaction> = emptyList(),
     val selectedPaymentYearFilter: Int? = null,
 
     // Attendance State
@@ -178,9 +180,12 @@ class StudentDetailViewModel(
 
     private var loadStudentJob: Job? = null
     private var refreshJob: Job? = null
+    private var refreshHistoryJob: Job? = null
     private var globalDataJob: Job? = null
     private var paymentHistoryJob: Job? = null
+    private var paymentTransactionsJob: Job? = null
     private var settingsJob: Job? = null
+    private var pendingRecitationsJob: Job? = null
 
     init {
         updateMonthName()
@@ -232,10 +237,20 @@ class StudentDetailViewModel(
             newYear -= 1
         }
 
-        _uiState.update {
-            it.copy(
+        _uiState.update { state ->
+            val targetPayment = state.studentPaymentHistory.firstOrNull {
+                it.year == newYear && it.month == newMonth
+            }
+            val cachedNote = state.allMonthlyReports.firstOrNull {
+                it.year == newYear && it.month == newMonth
+            }?.teacherNote ?: ""
+            state.copy(
                 selectedMonth = newMonth,
-                selectedYear = newYear
+                selectedYear = newYear,
+                monthlyPayment = targetPayment,
+                isPaymentPaid = targetPayment?.isPaid == true,
+                studentMonthlyPerformance = null,
+                teacherMonthlyNote = cachedNote
             )
         }
         updateMonthName()
@@ -243,10 +258,21 @@ class StudentDetailViewModel(
     }
 
     fun setMonthYear(month: Int, year: Int) {
-        _uiState.update {
-            it.copy(
-                selectedMonth = month.coerceIn(1, 12),
-                selectedYear = year
+        val safeMonth = month.coerceIn(1, 12)
+        _uiState.update { state ->
+            val targetPayment = state.studentPaymentHistory.firstOrNull {
+                it.year == year && it.month == safeMonth
+            }
+            val cachedNote = state.allMonthlyReports.firstOrNull {
+                it.year == year && it.month == safeMonth
+            }?.teacherNote ?: ""
+            state.copy(
+                selectedMonth = safeMonth,
+                selectedYear = year,
+                monthlyPayment = targetPayment,
+                isPaymentPaid = targetPayment?.isPaid == true,
+                studentMonthlyPerformance = null,
+                teacherMonthlyNote = cachedNote
             )
         }
         updateMonthName()
@@ -256,8 +282,31 @@ class StudentDetailViewModel(
     fun loadStudent(studentId: String) {
         loadStudentJob?.cancel()
         refreshJob?.cancel()
+        refreshHistoryJob?.cancel()
+        globalDataJob?.cancel()
+        paymentHistoryJob?.cancel()
+        paymentTransactionsJob?.cancel()
+        settingsJob?.cancel()
+        pendingRecitationsJob?.cancel()
+
+        val isSwitchingStudent = _uiState.value.student?.studentId != null &&
+            _uiState.value.student?.studentId != studentId
+
         loadStudentJob = viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null, isOfflineError = false) }
+            _uiState.update { state ->
+                if (isSwitchingStudent) {
+                    StudentDetailUiState(
+                        isLoading = true,
+                        selectedMonth = state.selectedMonth,
+                        selectedYear = state.selectedYear,
+                        monthNameAr = state.monthNameAr,
+                        selectedTab = state.selectedTab,
+                        defaultMonthlyFee = state.defaultMonthlyFee
+                    )
+                } else {
+                    state.copy(isLoading = true, error = null, isOfflineError = false)
+                }
+            }
             val studentResult = studentRepository.fetchStudentById(studentId)
             if (studentResult.isFailure) {
                 val err = studentResult.exceptionOrNull()
@@ -309,7 +358,8 @@ class StudentDetailViewModel(
                 }
                 
                 // The student flows below read the local cache only, so pull the full history once.
-                launch { refreshFullHistory(studentId) }
+                refreshHistoryJob?.cancel()
+                refreshHistoryJob = launch { refreshFullHistory(studentId) }
 
                 // Observe default monthly fee setting
                 settingsJob?.cancel()
@@ -323,18 +373,38 @@ class StudentDetailViewModel(
                 paymentHistoryJob?.cancel()
                 paymentHistoryJob = launch {
                     paymentRepository.observePaymentsByStudent(studentId).collectLatest { history ->
-                        val sortedHistory = history.sortedWith(
-                            compareByDescending<LessonPayment> { it.year }.thenByDescending { it.month }
-                        )
+                        if (studentId != _uiState.value.student?.studentId) return@collectLatest
+                        val sortedHistory = StudentRecordAnalyzer.deduplicatePayments(history)
+                            .sortedWith(compareByDescending<LessonPayment> { it.year }.thenByDescending { it.month })
                         _uiState.update { state ->
+                            if (studentId != state.student?.studentId) return@update state
                             val currentMonthRecord = sortedHistory.firstOrNull {
                                 it.year == state.selectedYear && it.month == state.selectedMonth
                             }
                             state.copy(
                                 studentPaymentHistory = sortedHistory,
-                                monthlyPayment = if (state.isTogglingPayment) state.monthlyPayment else (currentMonthRecord ?: state.monthlyPayment),
-                                isPaymentPaid = if (state.isTogglingPayment) state.isPaymentPaid else (currentMonthRecord?.isPaid ?: state.isPaymentPaid)
+                                monthlyPayment = if (state.isTogglingPayment) state.monthlyPayment else currentMonthRecord,
+                                isPaymentPaid = if (state.isTogglingPayment) state.isPaymentPaid else (currentMonthRecord?.isPaid == true)
                             )
+                        }
+                    }
+                }
+
+                // Observe individual payment transaction receipts for this student
+                paymentTransactionsJob?.cancel()
+                paymentTransactionsJob = launch {
+                    paymentRepository.observeTransactionsByStudent(studentId).collectLatest { txs ->
+                        if (studentId != _uiState.value.student?.studentId) return@collectLatest
+                        val sortedTx = txs
+                            .distinctBy { it.transactionId }
+                            .sortedWith(
+                                compareByDescending<PaymentTransaction> {
+                                    StudentRecordAnalyzer.normalizeDatePrefix(it.paidAt)
+                                }.thenByDescending { it.createdAt }
+                            )
+                        _uiState.update { state ->
+                            if (studentId != state.student?.studentId) state
+                            else state.copy(paymentTransactions = sortedTx)
                         }
                     }
                 }
@@ -349,18 +419,27 @@ class StudentDetailViewModel(
                         examRepository.getExamsForStudent(studentId),
                         homeworkRepository.getHomeworkForStudent(studentId)
                     ) { attendanceList, recitationList, examList, homeworkList ->
+                        val cleanAtt = StudentRecordAnalyzer.deduplicateAttendance(attendanceList)
+                        val cleanRec = StudentRecordAnalyzer.deduplicateRecitations(recitationList)
+                        val cleanEx = StudentRecordAnalyzer.deduplicateExams(examList)
+                        val cleanHw = StudentRecordAnalyzer.deduplicateHomework(homeworkList)
+
+                        val presentCount = cleanAtt.count { it.status == AttendanceStatus.PRESENT }
+                        val lateCount = cleanAtt.count { it.status == AttendanceStatus.LATE }
+                        val attendedCount = presentCount + lateCount
+
                         val summary = AttendanceSummary(
-                            totalDays = attendanceList.size,
-                            presentCount = attendanceList.count { it.status == AttendanceStatus.PRESENT },
-                            absentCount = attendanceList.count { it.status == AttendanceStatus.ABSENT },
-                            lateCount = attendanceList.count { it.status == AttendanceStatus.LATE },
-                            excusedCount = attendanceList.count { it.status == AttendanceStatus.EXCUSED },
-                            attendanceRate = if (attendanceList.isNotEmpty()) (attendanceList.count { it.status == AttendanceStatus.PRESENT }.toFloat() / attendanceList.size) * 100f else 0f
+                            totalDays = cleanAtt.size,
+                            presentCount = presentCount,
+                            absentCount = cleanAtt.count { it.status == AttendanceStatus.ABSENT },
+                            lateCount = lateCount,
+                            excusedCount = cleanAtt.count { it.status == AttendanceStatus.EXCUSED },
+                            attendanceRate = if (cleanAtt.isNotEmpty()) (attendedCount.toFloat() / cleanAtt.size) * 100f else 0f
                         )
-                        val sortedAtt = attendanceList.sortedByDescending { a -> a.date }
-                        val sortedRec = recitationList.sortedByDescending { r -> r.date }
-                        val sortedEx = examList.sortedByDescending { e -> e.date }
-                        val sortedHw = homeworkList.sortedByDescending { h -> h.date }
+                        val sortedAtt = cleanAtt.sortedByDescending { a -> StudentRecordAnalyzer.normalizeDatePrefix(a.date) }
+                        val sortedRec = cleanRec.sortedByDescending { r -> StudentRecordAnalyzer.normalizeDatePrefix(r.date) }
+                        val sortedEx = cleanEx.sortedByDescending { e -> StudentRecordAnalyzer.normalizeDatePrefix(e.date) }
+                        val sortedHw = cleanHw.sortedByDescending { h -> StudentRecordAnalyzer.normalizeDatePrefix(h.date) }
 
                         StudentCombinedData(
                             sortedAtt = sortedAtt,
@@ -380,14 +459,17 @@ class StudentDetailViewModel(
                         var targetYear = _uiState.value.selectedYear
                         var targetMonth = _uiState.value.selectedMonth
                         if (isInitialLoad) {
-                            val allDates = (allAtt.map { it.date } + allRec.map { it.date } + allEx.map { it.date } + allHw.map { it.date }).filter { it.length >= 7 }
+                            val allDates = (allAtt.map { StudentRecordAnalyzer.normalizeDatePrefix(it.date) } +
+                                allRec.map { StudentRecordAnalyzer.normalizeDatePrefix(it.date) } +
+                                allEx.map { StudentRecordAnalyzer.normalizeDatePrefix(it.date) } +
+                                allHw.map { StudentRecordAnalyzer.normalizeDatePrefix(it.date) }).filter { it.length >= 7 }
                             val latestDate = allDates.maxOrNull()
                             if (latestDate != null) {
                                 val curPeriod = String.format(Locale.US, "%04d-%02d", targetYear, targetMonth)
-                                val hasDataInCurrent = allAtt.any { it.date.startsWith(curPeriod) } ||
-                                        allRec.any { it.date.startsWith(curPeriod) } ||
-                                        allEx.any { it.date.startsWith(curPeriod) } ||
-                                        allHw.any { it.date.startsWith(curPeriod) }
+                                val hasDataInCurrent = allAtt.any { StudentRecordAnalyzer.normalizeDatePrefix(it.date).startsWith(curPeriod) } ||
+                                    allRec.any { StudentRecordAnalyzer.normalizeDatePrefix(it.date).startsWith(curPeriod) } ||
+                                    allEx.any { StudentRecordAnalyzer.normalizeDatePrefix(it.date).startsWith(curPeriod) } ||
+                                    allHw.any { StudentRecordAnalyzer.normalizeDatePrefix(it.date).startsWith(curPeriod) }
                                 if (!hasDataInCurrent) {
                                     try {
                                         val parts = latestDate.split("-")
@@ -400,10 +482,15 @@ class StudentDetailViewModel(
                             }
                         }
 
-                        _uiState.update {
-                            it.copy(
+                        _uiState.update { state ->
+                            val targetPayment = state.studentPaymentHistory.firstOrNull {
+                                it.year == targetYear && it.month == targetMonth
+                            }
+                            state.copy(
                                 selectedYear = targetYear,
                                 selectedMonth = targetMonth,
+                                monthlyPayment = if (state.isTogglingPayment) state.monthlyPayment else (targetPayment ?: state.monthlyPayment?.takeIf { p -> p.year == targetYear && p.month == targetMonth }),
+                                isPaymentPaid = if (state.isTogglingPayment) state.isPaymentPaid else (targetPayment?.isPaid == true),
                                 globalAttendances = allAtt,
                                 globalAttendanceSummary = data.attendanceSummary,
                                 globalRecitations = allRec,
@@ -434,6 +521,7 @@ class StudentDetailViewModel(
     }
 
     private suspend fun refreshFullHistory(studentId: String) {
+        if (studentId != _uiState.value.student?.studentId) return
         _uiState.update { it.copy(isRefreshingHistory = true, isHistoryIncomplete = false) }
         coroutineScope {
             val results = listOf(
@@ -445,13 +533,17 @@ class StudentDetailViewModel(
                 async {
                     val reports = monthlyReportRepository.fetchReportsForStudentResult(studentId)
                     reports.getOrNull()?.let { list ->
-                        _uiState.update { it.copy(allMonthlyReports = list) }
+                        _uiState.update { state ->
+                            if (studentId != state.student?.studentId) state
+                            else state.copy(allMonthlyReports = list)
+                        }
                     }
                     reports.isSuccess
                 }
             ).awaitAll()
-            _uiState.update {
-                it.copy(isRefreshingHistory = false, isHistoryIncomplete = results.any { ok -> !ok })
+            _uiState.update { state ->
+                if (studentId != state.student?.studentId) state
+                else state.copy(isRefreshingHistory = false, isHistoryIncomplete = results.any { ok -> !ok })
             }
         }
     }
@@ -468,24 +560,38 @@ class StudentDetailViewModel(
         val startDate = dateRange.startDate
         val endDate = dateRange.endDate
 
-        val monthlyAtt = globalAtt.filter { it.date >= startDate && it.date <= endDate }
+        val monthlyAtt = globalAtt.filter {
+            val d = StudentRecordAnalyzer.normalizeDatePrefix(it.date)
+            d >= startDate && d <= endDate
+        }
+        val presentCount = monthlyAtt.count { it.status == AttendanceStatus.PRESENT }
+        val lateCount = monthlyAtt.count { it.status == AttendanceStatus.LATE }
+        val attendedCount = presentCount + lateCount
         val attSummary = AttendanceSummary(
             totalDays = monthlyAtt.size,
-            presentCount = monthlyAtt.count { it.status == AttendanceStatus.PRESENT },
+            presentCount = presentCount,
             absentCount = monthlyAtt.count { it.status == AttendanceStatus.ABSENT },
-            lateCount = monthlyAtt.count { it.status == AttendanceStatus.LATE },
+            lateCount = lateCount,
             excusedCount = monthlyAtt.count { it.status == AttendanceStatus.EXCUSED },
-            attendanceRate = if (monthlyAtt.isNotEmpty()) (monthlyAtt.count { it.status == AttendanceStatus.PRESENT }.toFloat() / monthlyAtt.size) * 100f else 0f
+            attendanceRate = if (monthlyAtt.isNotEmpty()) (attendedCount.toFloat() / monthlyAtt.size) * 100f else 0f
         )
 
-        val monthlyRec = globalRec.filter { it.date >= startDate && it.date <= endDate }
+        val monthlyRec = globalRec.filter {
+            val d = StudentRecordAnalyzer.normalizeDatePrefix(it.date)
+            d >= startDate && d <= endDate
+        }
+        val recPercentages = monthlyRec.mapNotNull {
+            if (it.maxScore > 0.0 && it.score.isFinite() && it.maxScore.isFinite()) {
+                (it.score / it.maxScore) * 100.0
+            } else null
+        }
         val recSummary = if (monthlyRec.isEmpty()) {
             RecitationSummary()
         } else {
             val totalCount = monthlyRec.size
             val avgScore = monthlyRec.map { it.score }.average()
             val avgMaxScore = monthlyRec.map { it.maxScore }.average()
-            val avgPct = monthlyRec.map { (it.score / it.maxScore) * 100.0 }.average().toFloat()
+            val avgPct = recPercentages.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0f
             RecitationSummary(
                 totalCount = totalCount,
                 averageScore = avgScore,
@@ -494,16 +600,23 @@ class StudentDetailViewModel(
             )
         }
 
-        val monthlyEx = globalEx.filter { it.date >= startDate && it.date <= endDate }
+        val monthlyEx = globalEx.filter {
+            val d = StudentRecordAnalyzer.normalizeDatePrefix(it.date)
+            d >= startDate && d <= endDate
+        }
+        val exPercentages = monthlyEx.mapNotNull {
+            if (it.maxScore > 0.0 && it.score.isFinite() && it.maxScore.isFinite()) {
+                (it.score / it.maxScore) * 100.0
+            } else null
+        }
         val exSummary = if (monthlyEx.isEmpty()) {
             ExamSummary()
         } else {
             val totalCount = monthlyEx.size
             val avgScore = monthlyEx.map { it.score }.average()
-            val percentages = monthlyEx.map { (it.score / it.maxScore) * 100.0 }
-            val avgPct = percentages.average().toFloat()
-            val highestPct = percentages.maxOrNull()?.toFloat() ?: 0f
-            val lowestPct = percentages.minOrNull()?.toFloat() ?: 0f
+            val avgPct = exPercentages.takeIf { it.isNotEmpty() }?.average()?.toFloat() ?: 0f
+            val highestPct = exPercentages.maxOrNull()?.toFloat() ?: 0f
+            val lowestPct = exPercentages.minOrNull()?.toFloat() ?: 0f
             ExamSummary(
                 totalCount = totalCount,
                 averageScore = avgScore,
@@ -513,7 +626,10 @@ class StudentDetailViewModel(
             )
         }
 
-        val monthlyHw = globalHw.filter { it.date >= startDate && it.date <= endDate }
+        val monthlyHw = globalHw.filter {
+            val d = StudentRecordAnalyzer.normalizeDatePrefix(it.date)
+            d >= startDate && d <= endDate
+        }
 
         _uiState.update { state ->
             state.copy(
@@ -542,11 +658,18 @@ class StudentDetailViewModel(
                 launch {
                     try {
                         val performance = monthlyReportRepository.getStudentMonthlyPerformance(studentId, year, month)
-                        _uiState.update {
-                            it.copy(
-                                studentMonthlyPerformance = performance,
-                                teacherMonthlyNote = performance?.teacherNote ?: ""
-                            )
+                        _uiState.update { state ->
+                            if (state.student?.studentId != studentId ||
+                                state.selectedYear != year ||
+                                state.selectedMonth != month
+                            ) {
+                                state
+                            } else {
+                                state.copy(
+                                    studentMonthlyPerformance = performance,
+                                    teacherMonthlyNote = performance?.teacherNote ?: state.teacherMonthlyNote
+                                )
+                            }
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -554,20 +677,32 @@ class StudentDetailViewModel(
                     }
                 }
 
-                // Load Monthly Payment & refresh history
+                // Load Monthly Payment, transactions & refresh history
                 launch {
                     try {
                         val paymentResult = paymentRepository.fetchPaymentForStudentResult(studentId, year, month)
                         val historyResult = paymentRepository.fetchPaymentsForStudentHistoryResult(studentId)
+                        runCatching { paymentRepository.fetchTransactionsByMonth(year, month) }
                         val payment = paymentResult.getOrNull()
                         val history = historyResult.getOrNull()
                         _uiState.update { state ->
-                            val mergedHistory = if (!history.isNullOrEmpty()) history else state.studentPaymentHistory
-                            state.copy(
-                                monthlyPayment = if (paymentResult.isSuccess) payment else state.monthlyPayment,
-                                isPaymentPaid = if (paymentResult.isSuccess) (payment?.isPaid ?: false) else state.isPaymentPaid,
-                                studentPaymentHistory = mergedHistory
-                            )
+                            if (state.student?.studentId != studentId ||
+                                state.selectedYear != year ||
+                                state.selectedMonth != month
+                            ) {
+                                state
+                            } else {
+                                val mergedHistory = if (!history.isNullOrEmpty()) {
+                                    StudentRecordAnalyzer.deduplicatePayments(history)
+                                } else {
+                                    state.studentPaymentHistory
+                                }
+                                state.copy(
+                                    monthlyPayment = if (paymentResult.isSuccess) payment else state.monthlyPayment,
+                                    isPaymentPaid = if (paymentResult.isSuccess) (payment?.isPaid == true) else state.isPaymentPaid,
+                                    studentPaymentHistory = mergedHistory
+                                )
+                            }
                         }
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
@@ -951,9 +1086,11 @@ class StudentDetailViewModel(
 
     fun loadPendingRecitations() {
         val currentStudentId = _uiState.value.student?.studentId ?: studentIdArg ?: return
-        viewModelScope.launch {
+        pendingRecitationsJob?.cancel()
+        pendingRecitationsJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingPendingRecitations = true, pendingRecitationsError = null) }
             val result = notificationEventRepository.getPendingRecitations()
+            if (currentStudentId != (_uiState.value.student?.studentId ?: studentIdArg)) return@launch
             result.fold(
                 onSuccess = { allPending ->
                     // Strict filtering: ONLY items matching the current student
@@ -1250,11 +1387,31 @@ class StudentDetailViewModel(
     }
 
     fun generateAndPreviewMonthlyReportPdf(context: Context) {
-        val student = _uiState.value.student ?: return
-        val performance = _uiState.value.studentMonthlyPerformance
-        val year = _uiState.value.selectedYear
-        val month = _uiState.value.selectedMonth
-        val monthName = _uiState.value.monthNameAr
+        val state = _uiState.value
+        val student = state.student ?: return
+        val performance = state.studentMonthlyPerformance
+        val year = state.selectedYear
+        val month = state.selectedMonth
+        val monthName = state.monthNameAr
+
+        val evaluation = StudentRecordAnalyzer.monthlyReportEvaluation(
+            performance = performance,
+            attendances = state.attendances,
+            recitations = state.recitations,
+            exams = state.exams
+        )
+        val homeworkCompleted = state.homeworks.count { it.status == HomeworkStatus.COMPLETED }
+        val monthPayment = state.monthlyPayment ?: state.studentPaymentHistory.firstOrNull {
+            it.year == year && it.month == month
+        }
+        val dueAmount = monthPayment?.amount?.takeIf { it > 0.0 } ?: state.defaultMonthlyFee
+        val paidAmount = when {
+            monthPayment == null -> 0.0
+            monthPayment.paidAmount > 0.0 -> monthPayment.paidAmount
+            monthPayment.isPaid -> dueAmount
+            else -> 0.0
+        }
+        val remainingAmount = (dueAmount - paidAmount).coerceAtLeast(0.0)
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingReportNote = true) }
@@ -1264,18 +1421,24 @@ class StudentDetailViewModel(
                     month = month,
                     year = year,
                     monthNameAr = monthName,
-                    attendanceRate = performance?.attendanceSummary?.attendanceRate ?: 0f,
-                    attendancePresent = performance?.attendanceSummary?.presentCount ?: 0,
-                    attendanceAbsent = performance?.attendanceSummary?.absentCount ?: 0,
-                    attendanceTotal = (performance?.attendanceSummary?.presentCount ?: 0) + (performance?.attendanceSummary?.absentCount ?: 0),
-                    absenceList = _uiState.value.attendances.filter { it.status == com.example.core.model.AttendanceStatus.ABSENT },
-                    recitationAverage = performance?.recitationSummary?.averagePercentage,
-                    recitationCount = performance?.recitationSummary?.totalCount ?: 0,
-                    recitationList = _uiState.value.recitations,
-                    examAverage = performance?.examSummary?.averagePercentage,
-                    examCount = performance?.examSummary?.totalCount ?: 0,
-                    examList = _uiState.value.exams,
-                    teacherNote = _uiState.value.teacherMonthlyNote.ifBlank { performance?.teacherNote }
+                    attendanceRate = evaluation.attendanceRate ?: 0f,
+                    attendancePresent = evaluation.attendancePresent + evaluation.attendanceLate,
+                    attendanceAbsent = evaluation.attendanceAbsent,
+                    attendanceTotal = evaluation.attendanceTotal,
+                    absenceList = state.attendances.filter { it.status == AttendanceStatus.ABSENT },
+                    recitationAverage = evaluation.recitationAverage,
+                    recitationCount = evaluation.recitationCount,
+                    recitationList = state.recitations,
+                    examAverage = evaluation.examAverage,
+                    examCount = evaluation.examCount,
+                    examList = state.exams,
+                    teacherNote = state.teacherMonthlyNote.ifBlank { performance?.teacherNote },
+                    homeworkCompletedCount = homeworkCompleted,
+                    homeworkTotalCount = state.homeworks.size,
+                    homeworkList = state.homeworks,
+                    monthlyDueAmount = dueAmount,
+                    monthlyPaidAmount = paidAmount,
+                    monthlyRemainingAmount = remainingAmount
                 )
 
                 val file = com.example.util.MonthlyReportPdfExporter.generateMonthlyReportPdf(context, pdfData)

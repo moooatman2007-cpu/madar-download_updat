@@ -279,11 +279,205 @@ data class TopStudentsReportData(
     val sufficientDataMessage: String? = null
 )
 
+enum class ReportsSection(val titleAr: String) {
+    ATTENDANCE("الحضور"),
+    PERFORMANCE("الأداء"),
+    STUDENTS("الطلاب"),
+    TOP_AND_AT_RISK("الأوائل"),
+    FINANCE("المالية"),
+    MONTHLY_EXPORT("الشهري والتصدير")
+}
+
+enum class AttendanceSubTab(val titleAr: String) {
+    TEACHER("المدرس"),
+    GROUP("المجموعة"),
+    GRADE("الصف")
+}
+
+enum class TopRiskSubTab(val titleAr: String) {
+    TOP("الأوائل"),
+    MOST_ABSENT("الأكثر غيابًا"),
+    DECLINING("تراجع المستوى"),
+    INCOMPLETE_HOMEWORK("واجبات ناقصة"),
+    FOLLOW_UP("تحتاج متابعة")
+}
+
+enum class FinancePinMode {
+    CREATE,
+    UNLOCK,
+    CHANGE
+}
+
+data class FinancialPrivacyUiState(
+    val isPinConfigured: Boolean = false,
+    val isUnlocked: Boolean = false,
+    val showPinScreen: Boolean = false,
+    val pinMode: FinancePinMode = FinancePinMode.UNLOCK,
+    val pinError: String? = null,
+    val lockoutRemainingSeconds: Long = 0L
+)
+
+data class PerformanceBreakdownItem(
+    val id: String,
+    val name: String,
+    val studentCount: Int,
+    val recitationAvg: Float?,
+    val examAvg: Float?,
+    val homeworkPercent: Float?,
+    val attendancePercent: Float?
+)
+
+data class PerformanceSummaryData(
+    val recitationAvg: Float?,
+    val recitationCount: Int = 0,
+    val examAvg: Float?,
+    val examCount: Int = 0,
+    val homeworkPercent: Float?,
+    val homeworkCompleted: Int = 0,
+    val homeworkIncomplete: Int = 0,
+    val homeworkTotal: Int = 0,
+    val masteryRate: Float? = null,
+    val attendancePercent: Float? = null,
+    val byGroup: List<PerformanceBreakdownItem> = emptyList(),
+    val byGrade: List<PerformanceBreakdownItem> = emptyList(),
+    val prevRecitationAvg: Float? = null,
+    val prevExamAvg: Float? = null,
+    val prevHomeworkPercent: Float? = null,
+    val prevAttendancePercent: Float? = null
+)
+
+data class MonthlyMetricPoint(
+    val year: Int,
+    val month: Int,
+    val labelAr: String,
+    val attendancePercent: Float?,
+    val recitationAvg: Float?,
+    val examAvg: Float?,
+    val homeworkPercent: Float?
+)
+
+data class AtRiskStudentItem(
+    val student: Student,
+    val groupName: String,
+    val gradeName: String,
+    val absentCount: Int = 0,
+    val totalAttendanceCount: Int = 0,
+    val attendanceRate: Float? = null,
+    val incompleteHomeworkCount: Int = 0,
+    val totalHomeworkCount: Int = 0,
+    val recentScoreAvg: Float? = null,
+    val previousScoreAvg: Float? = null,
+    val scoreDelta: Float? = null,
+    val reasonAr: String
+)
+
+data class AtRiskAndFollowUpData(
+    val mostAbsent: List<AtRiskStudentItem> = emptyList(),
+    val declining: List<AtRiskStudentItem> = emptyList(),
+    val insufficientDeclineDataCount: Int = 0,
+    val incompleteHomework: List<AtRiskStudentItem> = emptyList(),
+    val needsFollowUp: List<AtRiskStudentItem> = emptyList()
+)
+
+data class FinanceMonthlyRow(
+    val year: Int,
+    val month: Int,
+    val labelAr: String,
+    val totalDue: Double,
+    val totalCollected: Double,
+    val totalRemaining: Double,
+    val recordCount: Int
+) {
+    val collectionRate: Float
+        get() = if (totalDue > 0.0) ((totalCollected / totalDue) * 100.0).toFloat().coerceIn(0f, 100f) else 0f
+}
+
+data class GroupFinanceBreakdown(
+    val groupId: String,
+    val groupName: String,
+    val totalDue: Double,
+    val totalCollected: Double,
+    val totalRemaining: Double,
+    val paidCount: Int,
+    val partialCount: Int,
+    val unpaidCount: Int,
+    val studentsWithoutRecordCount: Int
+) {
+    val collectionRate: Float
+        get() = if (totalDue > 0.0) ((totalCollected / totalDue) * 100.0).toFloat().coerceIn(0f, 100f) else 0f
+}
+
+data class GradeFinanceBreakdown(
+    val gradeId: String,
+    val gradeName: String,
+    val totalDue: Double,
+    val totalCollected: Double,
+    val totalRemaining: Double,
+    val paidCount: Int,
+    val partialCount: Int,
+    val unpaidCount: Int,
+    val studentsWithoutRecordCount: Int
+) {
+    val collectionRate: Float
+        get() = if (totalDue > 0.0) ((totalCollected / totalDue) * 100.0).toFloat().coerceIn(0f, 100f) else 0f
+}
+
+data class StudentBalanceItem(
+    val student: Student,
+    val groupName: String,
+    val gradeName: String,
+    val amountDue: Double,
+    val paidAmount: Double,
+    val remainingAmount: Double,
+    val isPartiallyPaid: Boolean
+)
+
+data class FinanceSummaryData(
+    val year: Int = LocalDate.now().year,
+    val month: Int = LocalDate.now().monthValue,
+    val hasRecordsForMonth: Boolean = false,
+    val recordedPaymentsCount: Int = 0,
+    val studentsWithoutRecordCount: Int = 0,
+    val totalDue: Double = 0.0,
+    val totalCollected: Double = 0.0,
+    val totalRemaining: Double = 0.0,
+    val paidCount: Int = 0,
+    val partialCount: Int = 0,
+    val unpaidCount: Int = 0,
+    val byMonth: List<FinanceMonthlyRow> = emptyList(),
+    val byGroup: List<GroupFinanceBreakdown> = emptyList(),
+    val byGrade: List<GradeFinanceBreakdown> = emptyList(),
+    val studentsWithRemaining: List<StudentBalanceItem> = emptyList()
+) {
+    val collectionRate: Float
+        get() = if (totalDue > 0.0) ((totalCollected / totalDue) * 100.0).toFloat().coerceIn(0f, 100f) else 0f
+}
+
+data class MonthlyComparisonData(
+    val currentLabelAr: String,
+    val previousLabelAr: String,
+    val currentAttendance: Float?,
+    val previousAttendance: Float?,
+    val currentRecitation: Float?,
+    val previousRecitation: Float?,
+    val currentExam: Float?,
+    val previousExam: Float?,
+    val currentHomework: Float?,
+    val previousHomework: Float?,
+    val currentSessionsCount: Int = 0,
+    val previousSessionsCount: Int = 0
+)
+
 data class ReportsUiState(
     val isLoading: Boolean = false,
     val loadError: String? = null,
     val isOfflineError: Boolean = false,
     val selectedTab: ReportsTab = ReportsTab.GROUP_DAILY,
+    val selectedSection: ReportsSection = ReportsSection.ATTENDANCE,
+    val selectedAttendanceSubTab: AttendanceSubTab = AttendanceSubTab.GROUP,
+    val selectedTopRiskSubTab: TopRiskSubTab = TopRiskSubTab.TOP,
+    val isSnapshotExpanded: Boolean = false,
+    val showQuickActionsHub: Boolean = false,
     val isMonthlyReportMode: Boolean = false,
     val activeQuickAction: QuickActionType? = null,
     val quickActionScope: QuickActionScope = QuickActionScope.SELECTED_DATE,
@@ -309,10 +503,18 @@ data class ReportsUiState(
     val gradeDailyReport: GradeDailyReportData? = null,
     val teacherDailyReport: TeacherDailyReportData? = null,
     val studentReport: StudentReportData? = null,
+    val studentMonthlyProgress: List<MonthlyMetricPoint> = emptyList(),
     val monthlyStudentReport: StudentReportData? = null,
     val groupReport: GroupReportData? = null,
     val topStudentsReport: TopStudentsReportData? = null,
     val topStudentsMode: TopStudentsMode = TopStudentsMode.CLASS,
+    val performanceSummary: PerformanceSummaryData? = null,
+    val atRiskData: AtRiskAndFollowUpData = AtRiskAndFollowUpData(),
+    val financeSummary: FinanceSummaryData = FinanceSummaryData(),
+    val currentMonthFinanceSummary: FinanceSummaryData = FinanceSummaryData(),
+    val financeLoadError: String? = null,
+    val financialPrivacy: FinancialPrivacyUiState = FinancialPrivacyUiState(),
+    val monthlyComparison: MonthlyComparisonData? = null,
     val currentMonthlyReport: MonthlyReport? = null,
     val isSendingNotification: Boolean = false,
     val notificationMessage: String? = null,

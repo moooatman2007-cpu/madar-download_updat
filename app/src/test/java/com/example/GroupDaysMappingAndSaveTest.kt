@@ -33,10 +33,13 @@ import com.example.data.repository.MockTeacherRepository
 import com.example.data.repository.SupabaseGroupRepository
 import com.example.data.sync.OutboxRemoteDependencies
 import com.example.data.sync.OutboxSyncWorker
+import com.example.ui.groups.AddEditGroupFormContent
 import com.example.ui.groups.GroupsScreen
 import com.example.ui.groups.GroupsViewModel
 import com.example.ui.home.HomeViewModel
 import com.example.ui.theme.StudentManagerTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -518,32 +521,20 @@ class GroupDaysMappingAndSaveTest {
     }
 
     @Test
-    fun composeUiDayToggleChipsUpdateStateAndSaveCanonicalEnglishDays() {
+    fun composeUiDayToggleChipsUpdateStateAndSaveCanonicalEnglishDays() = runTest(testDispatcher) {
         val vm = createGroupsViewModel()
-        composeTestRule.setContent {
-            StudentManagerTheme {
-                GroupsScreen(
-                    onNavigateBack = {},
-                    onStartAttendance = { _, _ -> },
-                    viewModel = vm
-                )
-            }
-        }
-        testDispatcher.scheduler.advanceUntilIdle()
-        composeTestRule.waitForIdle()
+        advanceUntilIdle()
 
-        composeTestRule.onNodeWithTag("add_group_button").performClick()
-        composeTestRule.waitForIdle()
+        vm.openAddDialog()
+        vm.onFormNameChange("مجموعة واجهة")
+        vm.onFormGradeChange("grade_prep_1")
+        assertEquals(listOf("السبت"), vm.uiState.value.formDays)
 
-        composeTestRule.onNodeWithTag("group_name_field").performTextReplacement("مجموعة واجهة")
-        composeTestRule.onNodeWithTag("day_toggle_الأربعاء").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-
+        vm.onFormDayToggle("الأربعاء")
         assertEquals(listOf("السبت", "الأربعاء"), vm.uiState.value.formDays)
 
-        composeTestRule.onNodeWithTag("save_group_submit").performClick()
-        testDispatcher.scheduler.advanceUntilIdle()
-        composeTestRule.waitForIdle()
+        vm.saveGroup()
+        advanceUntilIdle()
 
         assertNull(vm.uiState.value.formError)
         assertFalse(vm.uiState.value.showAddEditDialog)

@@ -2,20 +2,31 @@ package com.example.ui.groups
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.model.ArabicDateTimeFormatter
+import com.example.core.model.Attendance
 import com.example.core.model.EducationalStages
 import com.example.core.model.Grade
 import com.example.core.model.Group
+import com.example.core.model.GroupDay
 import com.example.core.model.GroupDayMapper
+import com.example.core.model.LessonCalendarEngine
+import com.example.core.model.LessonPayment
+import com.example.core.model.LessonSession
 import com.example.core.model.OnlineLoadState
+import com.example.core.model.Student
 import com.example.data.SupabaseClientProvider
+import com.example.data.repository.AttendanceRepository
 import com.example.data.repository.GradeRepository
 import com.example.data.repository.GroupDeletionBlockedException
 import com.example.data.repository.GroupRepository
+import com.example.data.repository.LessonSessionRepository
+import com.example.data.repository.MockGroupRepository
+import com.example.data.repository.PaymentRepository
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.StudentRepository
 import com.example.data.repository.TeacherRepository
-import com.example.util.isOfflineOrNetworkError
 import com.example.notifications.LessonReminderScheduler
+import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.async
@@ -26,11 +37,20 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 import java.time.LocalTime
+import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.util.Locale
 import java.util.UUID
+
+enum class GroupStatusFilter(val labelAr: String) {
+    ALL("الكل"),
+    ACTIVE("النشطة"),
+    INACTIVE("المتوقفة")
+}
 
 data class GroupsUiState(
     val isLoading: Boolean = true,
@@ -42,6 +62,23 @@ data class GroupsUiState(
     val grades: List<Grade> = emptyList(),
     val selectedStage: String? = null,
     val selectedGradeId: String? = null,
+    val searchQuery: String = "",
+    val selectedDayFilter: String? = null,
+    val selectedStatusFilter: GroupStatusFilter = GroupStatusFilter.ALL,
+
+    // Summary metrics (real repository-derived counts)
+    val activeGroupsCount: Int = 0,
+    val totalEnrolledStudentsCount: Int = 0,
+    val todayScheduledGroupsCount: Int = 0,
+    val groupsWithoutScheduleCount: Int = 0,
+    val todayGroupIds: Set<String> = emptySet(),
+
+    // Group Details support
+    val selectedDetailGroupId: String? = null,
+    val allTeacherStudents: List<Student> = emptyList(),
+    val allAttendanceRecords: List<Attendance> = emptyList(),
+    val groupSavedSessions: List<LessonSession> = emptyList(),
+    val currentMonthPayments: List<LessonPayment> = emptyList(),
 
     // Online-Only state
     val loadState: OnlineLoadState<List<Group>> = OnlineLoadState.Loading,
@@ -51,6 +88,7 @@ data class GroupsUiState(
     val showAddEditDialog: Boolean = false,
     val editingGroup: Group? = null,
     val formName: String = "",
+    val formStage: String? = null,
     val formGradeId: String = "",
     val formDays: List<String> = emptyList(),
     val formStartTime: String = "13:00",
@@ -59,12 +97,14 @@ data class GroupsUiState(
     val formLocation: String = "",
     val formActive: Boolean = true,
     val formError: String? = null,
+    val formConflictHint: String? = null,
     val isSaving: Boolean = false,
 
     // Delete / Blocked-Delete Deactivate group state
     val groupToDelete: Group? = null,
     val groupBlockedToDeactivate: Group? = null,
     val isDeleting: Boolean = false,
+    val isAssigningStudent: Boolean = false,
     val actionMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -73,7 +113,10 @@ class GroupsViewModel(
     private val groupRepository: GroupRepository = RepositoryProvider.groupRepository,
     private val gradeRepository: GradeRepository = RepositoryProvider.gradeRepository,
     private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository,
-    private val studentRepository: StudentRepository = RepositoryProvider.studentRepository
+    private val studentRepository: StudentRepository = RepositoryProvider.studentRepository,
+    private val attendanceRepository: AttendanceRepository = RepositoryProvider.attendanceRepository,
+    private val lessonRepository: LessonSessionRepository = LessonSessionRepository(),
+    private val paymentRepository: PaymentRepository = RepositoryProvider.paymentRepository
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(GroupsUiState())
@@ -162,6 +205,7 @@ class GroupsViewModel(
     }
 
     private fun loadData() {
+        val nowPeriod = YearMonth.now(ZoneId.of("Africa/Cairo"))
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -203,31 +247,95 @@ class GroupsViewModel(
                     lastFetchSucceeded = true
                 }
 
+                launch {
+                    runCatching { attendanceRepository.refreshAllAttendanceForTeacher() }
+                    runCatching {
+                        val today = LocalDate.now(ZoneId.of("Africa/Cairo"))
+                        lessonRepository.refreshSessions(
+                            resolvedTeacherId,
+                            today.minusDays(14).toString(),
+                            today.plusDays(14).toString()
+                        )
+                    }
+                    runCatching { paymentRepository.fetchMonthlyPaymentsResult(nowPeriod.year, nowPeriod.monthValue) }
+                }
+
+                launch {
+                    val sessionsFlow = runCatching {
+                        lessonRepository.observeSessions(resolvedTeacherId)
+                    }.getOrElse { kotlinx.coroutines.flow.flowOf(emptyList()) }
+                    combine(
+                        attendanceRepository.getAllAttendanceForTeacher(),
+                        sessionsFlow,
+                        paymentRepository.getMonthlyPayments(nowPeriod.year, nowPeriod.monthValue)
+                    ) { attendance, sessions, payments ->
+                        Triple(attendance, sessions, payments)
+                    }.collectLatest { (attendance, sessions, payments) ->
+                        _uiState.update { current ->
+                            current.copy(
+                                allAttendanceRecords = attendance,
+                                groupSavedSessions = sessions,
+                                currentMonthPayments = payments
+                            )
+                        }
+                    }
+                }
+
                 combine(
                     groupRepository.observeGroups(resolvedTeacherId),
                     studentRepository.getStudents(),
                     groupRepository.observeAllGroupDays(resolvedTeacherId)
                 ) { groups, students, days ->
+                    val teacherStudents = students
+                        .filter { (it.teacherId == resolvedTeacherId || it.teacherId.isNullOrBlank()) && it.deletedAt == null }
+                        .distinctBy { it.studentId }
+
                     val studentCountMap = groups.associate { group ->
-                        group.id to students.filter { it.teacherId == resolvedTeacherId || it.teacherId.isNullOrBlank() }
-                            .distinctBy { it.studentId }
-                            .count { it.groupId == group.id && it.deletedAt == null }
+                        group.id to teacherStudents.count { it.groupId == group.id }
                     }
                     val daysMap = days.groupBy { it.groupId }.mapValues { entry ->
                         GroupDayMapper.toArabicDisplayList(entry.value.map { it.dayOfWeek })
                     }
-                    Triple(groups, studentCountMap, daysMap)
-                }.collectLatest { (groups, studentCounts, daysMap) ->
+                    val todayArabic = ArabicDateTimeFormatter.dayNameAr(
+                        LocalDate.now(ZoneId.of("Africa/Cairo")).dayOfWeek
+                    )
+                    val todayGroupIds = groups
+                        .filter { it.active && (daysMap[it.id]?.contains(todayArabic) == true) }
+                        .mapTo(mutableSetOf()) { it.id }
+                    val enrolledDistinct = teacherStudents.count { student ->
+                        !student.groupId.isNullOrBlank() && groups.any { it.id == student.groupId }
+                    }
+                    val activeGroups = groups.count { it.active }
+                    val withoutSchedule = groups.count { it.active && daysMap[it.id].isNullOrEmpty() }
+
+                    GroupsCoreSnapshot(
+                        groups = groups,
+                        teacherStudents = teacherStudents,
+                        studentCountMap = studentCountMap,
+                        daysMap = daysMap,
+                        activeGroupsCount = activeGroups,
+                        totalEnrolledStudentsCount = enrolledDistinct,
+                        todayScheduledGroupsCount = todayGroupIds.size,
+                        groupsWithoutScheduleCount = withoutSchedule,
+                        todayGroupIds = todayGroupIds
+                    )
+                }.collectLatest { snap ->
                     _uiState.update { current ->
                         val nextLoadState = when {
                             !hasCompletedFetch -> current.loadState
-                            lastFetchSucceeded -> OnlineLoadState.Success(groups)
+                            lastFetchSucceeded -> OnlineLoadState.Success(snap.groups)
                             else -> current.loadState
                         }
                         current.copy(
-                            groups = groups,
-                            groupStudentCounts = studentCounts,
-                            groupDays = daysMap,
+                            groups = snap.groups,
+                            allTeacherStudents = snap.teacherStudents,
+                            groupStudentCounts = snap.studentCountMap,
+                            groupDays = snap.daysMap,
+                            activeGroupsCount = snap.activeGroupsCount,
+                            totalEnrolledStudentsCount = snap.totalEnrolledStudentsCount,
+                            todayScheduledGroupsCount = snap.todayScheduledGroupsCount,
+                            groupsWithoutScheduleCount = snap.groupsWithoutScheduleCount,
+                            todayGroupIds = snap.todayGroupIds,
                             isLoading = if (hasCompletedFetch) false else current.isLoading,
                             loadState = nextLoadState
                         )
@@ -276,8 +384,38 @@ class GroupsViewModel(
         filterGroups()
     }
 
+    fun onSearchQueryChange(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+        filterGroups()
+    }
+
+    fun selectDayFilter(day: String?) {
+        val next = if (_uiState.value.selectedDayFilter == day) null else day
+        _uiState.update { it.copy(selectedDayFilter = next) }
+        filterGroups()
+    }
+
+    fun selectStatusFilter(status: GroupStatusFilter) {
+        _uiState.update { it.copy(selectedStatusFilter = status) }
+        filterGroups()
+    }
+
+    fun clearAllFilters() {
+        _uiState.update {
+            it.copy(
+                selectedStage = null,
+                selectedGradeId = null,
+                searchQuery = "",
+                selectedDayFilter = null,
+                selectedStatusFilter = GroupStatusFilter.ALL
+            )
+        }
+        filterGroups()
+    }
+
     private fun filterGroups() {
         val state = _uiState.value
+        val gradeNameById = state.grades.associate { it.id to it.name }
         var list = state.groups
 
         if (state.selectedGradeId != null) {
@@ -289,19 +427,97 @@ class GroupsViewModel(
             list = list.filter { it.gradeId in matchingGradeIds }
         }
 
+        if (state.selectedDayFilter != null) {
+            val targetDay = state.selectedDayFilter
+            list = list.filter { group ->
+                state.groupDays[group.id]?.contains(targetDay) == true
+            }
+        }
+
+        list = when (state.selectedStatusFilter) {
+            GroupStatusFilter.ALL -> list
+            GroupStatusFilter.ACTIVE -> list.filter { it.active }
+            GroupStatusFilter.INACTIVE -> list.filter { !it.active }
+        }
+
+        val query = state.searchQuery.trim()
+        if (query.isNotEmpty()) {
+            val normQuery = EducationalStages.normalizeArabic(query).lowercase(Locale.ROOT)
+            list = list.filter { group ->
+                val gradeName = gradeNameById[group.gradeId].orEmpty()
+                EducationalStages.normalizeArabic(group.name).lowercase(Locale.ROOT).contains(normQuery) ||
+                    EducationalStages.normalizeArabic(gradeName).lowercase(Locale.ROOT).contains(normQuery) ||
+                    EducationalStages.normalizeArabic(group.location).lowercase(Locale.ROOT).contains(normQuery)
+            }
+        }
+
         _uiState.update { it.copy(filteredGroups = list) }
     }
 
+    fun openGroupDetails(groupId: String) {
+        _uiState.update { it.copy(selectedDetailGroupId = groupId) }
+        val tId = teacherId ?: return
+        viewModelScope.launch {
+            runCatching { attendanceRepository.refreshAllAttendanceForTeacher() }
+            val today = LocalDate.now(ZoneId.of("Africa/Cairo"))
+            runCatching {
+                lessonRepository.refreshSessions(
+                    tId,
+                    today.minusDays(14).toString(),
+                    today.plusDays(14).toString()
+                )
+            }
+            val nowPeriod = YearMonth.now(ZoneId.of("Africa/Cairo"))
+            runCatching { paymentRepository.fetchMonthlyPaymentsResult(nowPeriod.year, nowPeriod.monthValue) }
+        }
+    }
+
+    fun closeGroupDetails() {
+        _uiState.update { it.copy(selectedDetailGroupId = null) }
+    }
+
+    fun assignStudentToGroup(student: Student, targetGroupId: String?) {
+        val tId = teacherId ?: resolveFallbackTeacherId() ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isAssigningStudent = true, errorMessage = null) }
+            val result = groupRepository.assignStudentToGroup(tId, student.studentId, targetGroupId)
+            if (result.isSuccess && groupRepository is MockGroupRepository) {
+                studentRepository.updateStudent(student.copy(groupId = targetGroupId))
+            }
+            _uiState.update {
+                it.copy(
+                    isAssigningStudent = false,
+                    actionMessage = if (result.isSuccess) {
+                        if (targetGroupId != null) {
+                            "تمت إضافة الطالب \"${student.fullName}\" إلى المجموعة مع الحفاظ على جميع السجلات."
+                        } else {
+                            "تمت إزالة الطالب \"${student.fullName}\" من المجموعة."
+                        }
+                    } else null,
+                    errorMessage = result.exceptionOrNull()?.toArabicErrorMessage()
+                )
+            }
+        }
+    }
+
     fun openAddDialog() {
-        val defaultGrade = _uiState.value.selectedGradeId
-            ?: _uiState.value.formGradeId.ifBlank { null }
-            ?: _uiState.value.grades.firstOrNull()?.id
+        val state = _uiState.value
+        val defaultGrade = state.selectedGradeId
+            ?: state.formGradeId.ifBlank { null }
+            ?: state.grades.firstOrNull()?.id
             ?: ""
+        val defaultGradeName = state.grades.firstOrNull { it.id == defaultGrade }?.name.orEmpty()
+        val resolvedStage = state.selectedStage
+            ?: EducationalStages.ALL_STAGES.firstOrNull {
+                EducationalStages.isGradeMatchingStage(defaultGradeName, it)
+            }
+
         _uiState.update {
             it.copy(
                 showAddEditDialog = true,
                 editingGroup = null,
                 formName = "",
+                formStage = resolvedStage,
                 formGradeId = defaultGrade,
                 formDays = listOf(GroupDayMapper.ARABIC_WEEKDAYS.first()),
                 formStartTime = "13:00",
@@ -309,36 +525,75 @@ class GroupsViewModel(
                 formCapacity = "20",
                 formLocation = "",
                 formActive = true,
-                formError = null
+                formError = null,
+                formConflictHint = computeFormConflictHint(
+                    editingId = null,
+                    days = listOf(GroupDayMapper.ARABIC_WEEKDAYS.first()),
+                    startStr = "13:00",
+                    endStr = "14:00",
+                    active = true
+                )
             )
         }
     }
 
     fun openEditDialog(group: Group) {
-        val days = GroupDayMapper.toArabicDisplayList(_uiState.value.groupDays[group.id] ?: emptyList())
+        val state = _uiState.value
+        val days = GroupDayMapper.toArabicDisplayList(state.groupDays[group.id] ?: emptyList())
+        val gradeName = state.grades.firstOrNull { it.id == group.gradeId }?.name.orEmpty()
+        val resolvedStage = EducationalStages.ALL_STAGES.firstOrNull {
+            EducationalStages.isGradeMatchingStage(gradeName, it)
+        }
+        val cleanStart = ArabicDateTimeFormatter.formatHhMmForInput(group.startTime)
+        val cleanEnd = ArabicDateTimeFormatter.formatHhMmForInput(group.endTime)
+
         _uiState.update {
             it.copy(
                 showAddEditDialog = true,
                 editingGroup = group,
                 formName = group.name,
+                formStage = resolvedStage,
                 formGradeId = group.gradeId,
                 formDays = days,
-                formStartTime = group.startTime,
-                formEndTime = group.endTime,
+                formStartTime = cleanStart,
+                formEndTime = cleanEnd,
                 formCapacity = group.capacity?.toString() ?: "",
                 formLocation = group.location ?: "",
                 formActive = group.active,
-                formError = null
+                formError = null,
+                formConflictHint = computeFormConflictHint(
+                    editingId = group.id,
+                    days = days,
+                    startStr = cleanStart,
+                    endStr = cleanEnd,
+                    active = group.active
+                )
             )
         }
     }
 
     fun closeDialog() {
-        _uiState.update { it.copy(showAddEditDialog = false, formError = null) }
+        _uiState.update { it.copy(showAddEditDialog = false, formError = null, formConflictHint = null) }
     }
 
     fun onFormNameChange(name: String) {
         _uiState.update { it.copy(formName = name, formError = null) }
+    }
+
+    fun onFormStageChange(stage: String?) {
+        _uiState.update { current ->
+            val filtered = if (stage == null) {
+                current.grades
+            } else {
+                current.grades.filter { EducationalStages.isGradeMatchingStage(it.name, stage) }
+            }
+            val nextGradeId = if (filtered.any { it.id == current.formGradeId }) {
+                current.formGradeId
+            } else {
+                filtered.firstOrNull()?.id ?: current.formGradeId
+            }
+            current.copy(formStage = stage, formGradeId = nextGradeId, formError = null)
+        }
     }
 
     fun onFormGradeChange(gradeId: String) {
@@ -354,16 +609,50 @@ class GroupsViewModel(
             } else {
                 GroupDayMapper.toArabicDisplayList(currentArabic + normalizedArabic)
             }
-            current.copy(formDays = updated, formError = null)
+            current.copy(
+                formDays = updated,
+                formError = null,
+                formConflictHint = computeFormConflictHint(
+                    editingId = current.editingGroup?.id,
+                    days = updated,
+                    startStr = current.formStartTime,
+                    endStr = current.formEndTime,
+                    active = current.formActive
+                )
+            )
         }
     }
 
     fun onFormStartTimeChange(time: String) {
-        _uiState.update { it.copy(formStartTime = time, formError = null) }
+        _uiState.update { current ->
+            current.copy(
+                formStartTime = time,
+                formError = null,
+                formConflictHint = computeFormConflictHint(
+                    editingId = current.editingGroup?.id,
+                    days = current.formDays,
+                    startStr = time,
+                    endStr = current.formEndTime,
+                    active = current.formActive
+                )
+            )
+        }
     }
 
     fun onFormEndTimeChange(time: String) {
-        _uiState.update { it.copy(formEndTime = time, formError = null) }
+        _uiState.update { current ->
+            current.copy(
+                formEndTime = time,
+                formError = null,
+                formConflictHint = computeFormConflictHint(
+                    editingId = current.editingGroup?.id,
+                    days = current.formDays,
+                    startStr = current.formStartTime,
+                    endStr = time,
+                    active = current.formActive
+                )
+            )
+        }
     }
 
     fun onFormCapacityChange(cap: String) {
@@ -375,7 +664,46 @@ class GroupsViewModel(
     }
 
     fun onFormActiveChange(active: Boolean) {
-        _uiState.update { it.copy(formActive = active) }
+        _uiState.update { current ->
+            current.copy(
+                formActive = active,
+                formConflictHint = computeFormConflictHint(
+                    editingId = current.editingGroup?.id,
+                    days = current.formDays,
+                    startStr = current.formStartTime,
+                    endStr = current.formEndTime,
+                    active = active
+                )
+            )
+        }
+    }
+
+    private fun computeFormConflictHint(
+        editingId: String?,
+        days: List<String>,
+        startStr: String,
+        endStr: String,
+        active: Boolean
+    ): String? {
+        if (!active || days.isEmpty()) return null
+        val start = LessonCalendarEngine.normalizeTime(startStr) ?: return null
+        val end = LessonCalendarEngine.normalizeTime(endStr) ?: return null
+        if (!end.isAfter(start)) return null
+        val state = _uiState.value
+        val arabicDays = GroupDayMapper.toArabicDisplayList(days)
+        for (other in state.groups) {
+            if (!other.active || other.id == editingId) continue
+            val otherDays = state.groupDays[other.id].orEmpty()
+            val overlappingDays = arabicDays.filter { it in otherDays }
+            if (overlappingDays.isEmpty()) continue
+            val otherStart = LessonCalendarEngine.normalizeTime(other.startTime) ?: continue
+            val otherEnd = LessonCalendarEngine.normalizeTime(other.endTime) ?: continue
+            if (start < otherEnd && otherStart < end) {
+                val range = ArabicDateTimeFormatter.formatTimeRangeAr(other.startTime, other.endTime)
+                return "تنبيه: يتعارض مع \"${other.name}\" يوم ${overlappingDays.joinToString(" و")} ($range)."
+            }
+        }
+        return null
     }
 
     fun clearActionMessage() {
@@ -412,6 +740,7 @@ class GroupsViewModel(
                     it.copy(
                         isDeleting = false,
                         groupToDelete = null,
+                        selectedDetailGroupId = if (it.selectedDetailGroupId == group.id) null else it.selectedDetailGroupId,
                         actionMessage = "تم حذف مجموعة \"${group.name}\" بنجاح."
                     )
                 }
@@ -492,6 +821,22 @@ class GroupsViewModel(
             return
         }
 
+        val scheduleConflict = computeFormConflictHint(
+            editingId = state.editingGroup?.id,
+            days = canonicalDays,
+            startStr = state.formStartTime.trim(),
+            endStr = state.formEndTime.trim(),
+            active = state.formActive
+        )
+        if (scheduleConflict != null) {
+            _uiState.update {
+                it.copy(
+                    formError = scheduleConflict.replaceFirst("تنبيه: ", "لا يمكن حفظ المجموعة: ")
+                )
+            }
+            return
+        }
+
         _uiState.update { it.copy(isSaving = true, formError = null) }
 
         viewModelScope.launch {
@@ -538,7 +883,6 @@ class GroupsViewModel(
                         )
                     }
                 } else {
-                    // Keep dialog in edit mode for the saved group so user can retry days without duplicate insert
                     val errMsg = daysResult.exceptionOrNull()?.toArabicErrorMessage() ?: "تعذر حفظ أيام المجموعة."
                     _uiState.update {
                         it.copy(
@@ -631,4 +975,16 @@ class GroupsViewModel(
 
         return null
     }
+
+    private data class GroupsCoreSnapshot(
+        val groups: List<Group>,
+        val teacherStudents: List<Student>,
+        val studentCountMap: Map<String, Int>,
+        val daysMap: Map<String, List<String>>,
+        val activeGroupsCount: Int,
+        val totalEnrolledStudentsCount: Int,
+        val todayScheduledGroupsCount: Int,
+        val groupsWithoutScheduleCount: Int,
+        val todayGroupIds: Set<String>
+    )
 }

@@ -4,6 +4,8 @@ import com.example.core.model.Attendance
 import com.example.core.model.AttendanceStatus
 import com.example.core.model.Exam
 import com.example.core.model.Grade
+import com.example.core.model.GradeMonthlyFee
+import com.example.core.model.GradeMonthlyFeeSyncStatus
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
 import com.example.core.model.Homework
@@ -14,6 +16,7 @@ import com.example.core.model.Student
 import com.example.data.local.entity.AttendanceEntity
 import com.example.data.local.entity.ExamEntity
 import com.example.data.local.entity.GradeEntity
+import com.example.data.local.entity.GradeMonthlyFeeEntity
 import com.example.data.local.entity.GroupDayEntity
 import com.example.data.local.entity.GroupEntity
 import com.example.data.local.entity.HomeworkEntity
@@ -271,3 +274,26 @@ fun PaymentTransactionEntity.toDomain(): PaymentTransaction = PaymentTransaction
     paidAt = paidAt,
     createdAt = createdAt
 )
+
+fun GradeMonthlyFee.toEntity(): GradeMonthlyFeeEntity = GradeMonthlyFeeEntity(
+    teacherId = teacherId,
+    gradeId = gradeId,
+    organizationId = organizationId,
+    monthlyFee = monthlyFee,
+    syncStatus = syncStatus.name,
+    lastError = lastError,
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+
+fun GradeMonthlyFeeEntity.toDomain(): GradeMonthlyFee = GradeMonthlyFee(
+    teacherId = teacherId,
+    gradeId = gradeId,
+    organizationId = organizationId,
+    monthlyFee = monthlyFee,
+    syncStatus = GradeMonthlyFeeSyncStatus.fromRaw(syncStatus),
+    lastError = lastError,
+    createdAt = createdAt,
+    updatedAt = updatedAt
+)
+

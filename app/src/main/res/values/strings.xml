@@ -6,5 +6,6 @@
     <string name="nav_home">الرئيسية</string>
     <string name="nav_students">الطلاب</string>
     <string name="nav_reports">التقارير</string>
+    <string name="nav_payments">التحصيلات</string>
     <string name="nav_more">المزيد</string>
 </resources>

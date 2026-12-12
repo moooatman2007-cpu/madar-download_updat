@@ -4,6 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.*
 import com.example.data.repository.*
+import com.example.data.security.FinancialPrivacyPinManager
+import com.example.data.security.PinChangeResult
+import com.example.data.security.PinSetupResult
+import com.example.data.security.PinVerifyResult
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
 import kotlinx.coroutines.*
@@ -12,6 +16,9 @@ import java.time.LocalDate
 
 private data class BaseFilterParams(
     val tab: ReportsTab,
+    val selectedSection: ReportsSection,
+    val selectedAttendanceSubTab: AttendanceSubTab,
+    val selectedTopRiskSubTab: TopRiskSubTab,
     val isMonthlyReportMode: Boolean,
     val quickActionScope: QuickActionScope,
     val date: LocalDate,
@@ -35,7 +42,8 @@ private data class RepoSnapshot(
     val attendance: List<Attendance>,
     val recitations: List<Recitation>,
     val exams: List<Exam>,
-    val homework: List<Homework>
+    val homework: List<Homework>,
+    val payments: List<LessonPayment>
 )
 
 private data class UiOverlayState(
@@ -47,7 +55,11 @@ private data class UiOverlayState(
     val notificationMessage: String?,
     val notificationStatus: NotificationDeliveryStatus,
     val lastBatchSummary: NotificationBatchSummary?,
-    val alreadySentSourceIds: Set<String>
+    val alreadySentSourceIds: Set<String>,
+    val isSnapshotExpanded: Boolean,
+    val showQuickActionsHub: Boolean,
+    val financeLoadError: String?,
+    val financialPrivacy: FinancialPrivacyUiState
 )
 
 class ReportsViewModel(
@@ -61,7 +73,9 @@ class ReportsViewModel(
     private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository,
     private val notificationEventRepository: NotificationEventRepository = RepositoryProvider.notificationEventRepository,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
-    private val monthlyReportRepository: MonthlyReportRepository = RepositoryProvider.monthlyReportRepository
+    private val monthlyReportRepository: MonthlyReportRepository = RepositoryProvider.monthlyReportRepository,
+    private val paymentRepository: PaymentRepository = RepositoryProvider.paymentRepository,
+    private val pinManager: FinancialPrivacyPinManager? = RepositoryProvider.financialPrivacyPinManager
 ) : ViewModel() {
 
     companion object {
@@ -71,6 +85,11 @@ class ReportsViewModel(
     }
 
     private val _selectedTab = MutableStateFlow(ReportsTab.GROUP_DAILY)
+    private val _selectedSection = MutableStateFlow(ReportsSection.ATTENDANCE)
+    private val _selectedAttendanceSubTab = MutableStateFlow(AttendanceSubTab.GROUP)
+    private val _selectedTopRiskSubTab = MutableStateFlow(TopRiskSubTab.TOP)
+    private val _isSnapshotExpanded = MutableStateFlow(false)
+    private val _showQuickActionsHub = MutableStateFlow(false)
     private val _isMonthlyReportMode = MutableStateFlow(false)
     private val _activeQuickAction = MutableStateFlow<QuickActionType?>(null)
     private val _quickActionScope = MutableStateFlow(QuickActionScope.SELECTED_DATE)
@@ -99,6 +118,8 @@ class ReportsViewModel(
     private val _alreadySentSourceIds = MutableStateFlow<Set<String>>(emptySet())
     private val _isLoading = MutableStateFlow(false)
     private val _loadError = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+    private val _financeLoadError = MutableStateFlow<String?>(null)
+    private val _financialPrivacy = MutableStateFlow(initialFinancialPrivacyState())
     private val _teacherId = MutableStateFlow("")
 
     private val _uiState = MutableStateFlow(ReportsUiState())
@@ -107,6 +128,20 @@ class ReportsViewModel(
     init {
         loadData()
         performRefresh(force = true)
+    }
+
+    private fun initialFinancialPrivacyState(): FinancialPrivacyUiState {
+        val manager = pinManager ?: return FinancialPrivacyUiState(
+            isPinConfigured = false,
+            isUnlocked = false
+        )
+        val configured = try { manager.isPinConfigured() } catch (_: Exception) { false }
+        val lockout = try { manager.getLockoutStatus().remainingSeconds } catch (_: Exception) { 0L }
+        return FinancialPrivacyUiState(
+            isPinConfigured = configured,
+            isUnlocked = false,
+            lockoutRemainingSeconds = lockout
+        )
     }
 
     fun retry() = performRefresh(force = true)
@@ -133,6 +168,9 @@ class ReportsViewModel(
                     val recitationsDef = async(ioDispatcher) { recitationRepository.refreshAllRecitationsForTeacher() }
                     val examsDef = async(ioDispatcher) { examRepository.refreshAllExamsForTeacher() }
                     val homeworkDef = async(ioDispatcher) { homeworkRepository.refreshHomeworkForTeacher() }
+                    val paymentsDef = async(ioDispatcher) {
+                        paymentRepository.fetchMonthlyPaymentsResult(_selectedYear.value, _selectedMonth.value)
+                    }
 
                     val firstError = groupsDef.await().exceptionOrNull()
                         ?: gradesDef.await().exceptionOrNull()
@@ -141,6 +179,9 @@ class ReportsViewModel(
                         ?: recitationsDef.await().exceptionOrNull()
                         ?: examsDef.await().exceptionOrNull()
                         ?: homeworkDef.await().exceptionOrNull()
+
+                    val paymentsError = paymentsDef.await().exceptionOrNull()
+                    _financeLoadError.value = paymentsError?.toArabicErrorMessage()
 
                     if (firstError != null) {
                         _loadError.value = firstError.toArabicErrorMessage() to firstError.isOfflineOrNetworkError()
@@ -159,6 +200,9 @@ class ReportsViewModel(
     @OptIn(ExperimentalCoroutinesApi::class)
     private fun loadData() {
         viewModelScope.launch {
+            val sectionPart = combine(_selectedSection, _selectedAttendanceSubTab, _selectedTopRiskSubTab) { sec, attSub, topSub ->
+                Triple(sec, attSub, topSub)
+            }
             val basePart1 = combine(_selectedTab, _isMonthlyReportMode, _quickActionScope, _selectedDate, _startDate) { tab, monthly, scope, date, start ->
                 listOf<Any?>(tab, monthly, scope, date, start)
             }
@@ -169,9 +213,12 @@ class ReportsViewModel(
                 listOf<Any?>(st, gr, gp, gMode, tMode)
             }
 
-            val paramsFlow = combine(basePart1, basePart2, basePart3) { p1, p2, p3 ->
+            val paramsFlow = combine(sectionPart, basePart1, basePart2, basePart3) { sec, p1, p2, p3 ->
                 BaseFilterParams(
                     tab = p1[0] as ReportsTab,
+                    selectedSection = sec.first,
+                    selectedAttendanceSubTab = sec.second,
+                    selectedTopRiskSubTab = sec.third,
                     isMonthlyReportMode = p1[1] as Boolean,
                     quickActionScope = p1[2] as QuickActionScope,
                     date = p1[3] as LocalDate,
@@ -197,8 +244,17 @@ class ReportsViewModel(
                 combine(studentRepository.getStudents(), gradeRepository.getGrades(), groupsFlow, attendanceRepository.getAllAttendanceForTeacher()) { s, g, gr, att ->
                     listOf(s, g, gr, att)
                 },
-                combine(recitationRepository.getAllRecitationsForTeacher(), examRepository.getAllExamsForTeacher(), homeworkRepository.getHomeworkForTeacher()) { rec, ex, hw ->
-                    listOf(rec, ex, hw)
+                combine(
+                    recitationRepository.getAllRecitationsForTeacher(),
+                    examRepository.getAllExamsForTeacher(),
+                    homeworkRepository.getHomeworkForTeacher(),
+                    paymentRepository.observeAllPaymentsForTeacher()
+                        // Finance data is optional for the first render; do not block attendance,
+                        // homework, exams, or recitations while the local/remote payment stream starts.
+                        .onStart { emit(emptyList()) }
+                        .catch { emit(emptyList()) }
+                ) { rec, ex, hw, pay ->
+                    listOf(rec, ex, hw, pay)
                 }
             ) { p1, p2 ->
                 @Suppress("UNCHECKED_CAST")
@@ -209,8 +265,18 @@ class ReportsViewModel(
                     attendance = p1[3] as List<Attendance>,
                     recitations = p2[0] as List<Recitation>,
                     exams = p2[1] as List<Exam>,
-                    homework = p2[2] as List<Homework>
+                    homework = p2[2] as List<Homework>,
+                    payments = p2[3] as List<LessonPayment>
                 )
+            }
+
+            val extraOverlayFlow = combine(
+                _isSnapshotExpanded,
+                _showQuickActionsHub,
+                _financeLoadError,
+                _financialPrivacy
+            ) { expanded, showHub, finErr, privacy ->
+                listOf<Any?>(expanded, showHub, finErr, privacy)
             }
 
             val overlayFlow = combine(
@@ -219,8 +285,9 @@ class ReportsViewModel(
                 },
                 combine(_isSendingNotification, _notificationMessage, _notificationStatus, _lastBatchSummary, _alreadySentSourceIds) { sending, msg, status, summary, sentIds ->
                     listOf<Any?>(sending, msg, status, summary, sentIds)
-                }
-            ) { o1, o2 ->
+                },
+                extraOverlayFlow
+            ) { o1, o2, o3 ->
                 @Suppress("UNCHECKED_CAST")
                 UiOverlayState(
                     isLoading = o1[0] as Boolean,
@@ -231,7 +298,11 @@ class ReportsViewModel(
                     notificationMessage = o2[1] as String?,
                     notificationStatus = o2[2] as NotificationDeliveryStatus,
                     lastBatchSummary = o2[3] as NotificationBatchSummary?,
-                    alreadySentSourceIds = o2[4] as Set<String>
+                    alreadySentSourceIds = o2[4] as Set<String>,
+                    isSnapshotExpanded = o3[0] as Boolean,
+                    showQuickActionsHub = o3[1] as Boolean,
+                    financeLoadError = o3[2] as String?,
+                    financialPrivacy = o3[3] as FinancialPrivacyUiState
                 )
             }
 
@@ -260,7 +331,11 @@ class ReportsViewModel(
                         attendance = repo.attendance,
                         recitations = repo.recitations,
                         exams = repo.exams,
-                        homework = repo.homework
+                        homework = repo.homework,
+                        payments = repo.payments,
+                        selectedSection = params.selectedSection,
+                        selectedAttendanceSubTab = params.selectedAttendanceSubTab,
+                        selectedTopRiskSubTab = params.selectedTopRiskSubTab
                     )
                 )
                 computed.copy(
@@ -273,7 +348,11 @@ class ReportsViewModel(
                     notificationMessage = overlay.notificationMessage,
                     notificationStatus = overlay.notificationStatus,
                     lastBatchSummary = overlay.lastBatchSummary,
-                    alreadySentSourceIds = overlay.alreadySentSourceIds
+                    alreadySentSourceIds = overlay.alreadySentSourceIds,
+                    isSnapshotExpanded = overlay.isSnapshotExpanded,
+                    showQuickActionsHub = overlay.showQuickActionsHub,
+                    financeLoadError = overlay.financeLoadError,
+                    financialPrivacy = overlay.financialPrivacy
                 )
             }.catch { e ->
                 _loadError.value = e.toArabicErrorMessage() to e.isOfflineOrNetworkError()
@@ -284,17 +363,336 @@ class ReportsViewModel(
         }
     }
 
+    fun selectSection(section: ReportsSection) {
+        _selectedSection.value = section
+        when (section) {
+            ReportsSection.ATTENDANCE -> {
+                _isMonthlyReportMode.value = false
+                _selectedTab.value = when (_selectedAttendanceSubTab.value) {
+                    AttendanceSubTab.TEACHER -> ReportsTab.TEACHER_DAILY
+                    AttendanceSubTab.GROUP -> ReportsTab.GROUP_DAILY
+                    AttendanceSubTab.GRADE -> ReportsTab.GRADE_DAILY
+                }
+            }
+            ReportsSection.PERFORMANCE -> {
+                _isMonthlyReportMode.value = false
+            }
+            ReportsSection.STUDENTS -> {
+                _isMonthlyReportMode.value = false
+                _selectedTab.value = ReportsTab.STUDENT
+            }
+            ReportsSection.TOP_AND_AT_RISK -> {
+                _isMonthlyReportMode.value = false
+                _selectedTab.value = ReportsTab.TOP_STUDENTS
+            }
+            ReportsSection.FINANCE -> {
+                _isMonthlyReportMode.value = false
+                refreshPaymentsForSelectedMonth()
+            }
+            ReportsSection.MONTHLY_EXPORT -> {
+                _isMonthlyReportMode.value = true
+                _selectedTab.value = ReportsTab.STUDENT
+                fetchMonthlyReportForStudent(_selectedStudentId.value, _selectedYear.value, _selectedMonth.value)
+            }
+        }
+    }
+
+    fun selectAttendanceSubTab(subTab: AttendanceSubTab) {
+        _selectedAttendanceSubTab.value = subTab
+        _selectedSection.value = ReportsSection.ATTENDANCE
+        _isMonthlyReportMode.value = false
+        _selectedTab.value = when (subTab) {
+            AttendanceSubTab.TEACHER -> ReportsTab.TEACHER_DAILY
+            AttendanceSubTab.GROUP -> ReportsTab.GROUP_DAILY
+            AttendanceSubTab.GRADE -> ReportsTab.GRADE_DAILY
+        }
+    }
+
+    fun selectTopRiskSubTab(subTab: TopRiskSubTab) {
+        _selectedTopRiskSubTab.value = subTab
+        _selectedSection.value = ReportsSection.TOP_AND_AT_RISK
+        _isMonthlyReportMode.value = false
+        _selectedTab.value = ReportsTab.TOP_STUDENTS
+    }
+
+    fun toggleSnapshotExpanded() {
+        _isSnapshotExpanded.value = !_isSnapshotExpanded.value
+    }
+
+    fun openQuickActionsHub() {
+        _showQuickActionsHub.value = true
+    }
+
+    fun closeQuickActionsHub() {
+        _showQuickActionsHub.value = false
+    }
+
+    private fun refreshPaymentsForSelectedMonth() {
+        viewModelScope.launch(ioDispatcher) {
+            val result = paymentRepository.fetchMonthlyPaymentsResult(_selectedYear.value, _selectedMonth.value)
+            _financeLoadError.value = result.exceptionOrNull()?.toArabicErrorMessage()
+        }
+    }
+
+    fun requestFinanceUnlock() {
+        val manager = pinManager ?: return
+        val configured = manager.isPinConfigured()
+        val lockout = manager.getLockoutStatus().remainingSeconds
+        _financialPrivacy.value = _financialPrivacy.value.copy(
+            isPinConfigured = configured,
+            showPinScreen = true,
+            pinMode = if (configured) FinancePinMode.UNLOCK else FinancePinMode.CREATE,
+            pinError = null,
+            lockoutRemainingSeconds = lockout
+        )
+    }
+
+    fun requestFinanceChangePin() {
+        val manager = pinManager ?: return
+        if (!manager.isPinConfigured()) {
+            requestFinanceUnlock()
+            return
+        }
+        val lockout = manager.getLockoutStatus().remainingSeconds
+        _financialPrivacy.value = _financialPrivacy.value.copy(
+            isPinConfigured = true,
+            showPinScreen = true,
+            pinMode = FinancePinMode.CHANGE,
+            pinError = null,
+            lockoutRemainingSeconds = lockout
+        )
+    }
+
+    fun dismissPinScreen() {
+        _financialPrivacy.value = _financialPrivacy.value.copy(
+            showPinScreen = false,
+            pinError = null
+        )
+    }
+
+    fun clearFinancePinError() {
+        _financialPrivacy.value = _financialPrivacy.value.copy(pinError = null)
+    }
+
+    fun refreshPinLockout() {
+        val manager = pinManager ?: return
+        _financialPrivacy.value = _financialPrivacy.value.copy(
+            lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+        )
+    }
+
+    fun createFinancePin(pin: String, confirmPin: String): Boolean {
+        val manager = pinManager ?: return false
+        return when (val result = manager.createPin(pin, confirmPin)) {
+            is PinSetupResult.Success -> {
+                _financialPrivacy.value = FinancialPrivacyUiState(
+                    isPinConfigured = true,
+                    isUnlocked = true,
+                    showPinScreen = false,
+                    pinMode = FinancePinMode.UNLOCK,
+                    pinError = null,
+                    lockoutRemainingSeconds = 0L
+                )
+                true
+            }
+            is PinSetupResult.ValidationError -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = result.messageAr,
+                    lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+                )
+                false
+            }
+            is PinSetupResult.SecurityStorageError -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = result.messageAr,
+                    lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+                )
+                false
+            }
+        }
+    }
+
+    fun unlockFinancePin(pin: String): Boolean {
+        val manager = pinManager ?: return false
+        return when (val result = manager.verifyPin(pin)) {
+            is PinVerifyResult.Success -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    isPinConfigured = true,
+                    isUnlocked = true,
+                    showPinScreen = false,
+                    pinError = null,
+                    lockoutRemainingSeconds = 0L
+                )
+                true
+            }
+            is PinVerifyResult.NotConfigured -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    isPinConfigured = false,
+                    pinMode = FinancePinMode.CREATE,
+                    pinError = "يرجى إنشاء رمز خصوصية أولًا."
+                )
+                false
+            }
+            is PinVerifyResult.WrongPin -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = "رمز الخصوصية غير صحيح. المتبقي قبل القفل المؤقت: ${result.remainingAttemptsBeforeLockout}.",
+                    lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+                )
+                false
+            }
+            is PinVerifyResult.LockedOut -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية.",
+                    lockoutRemainingSeconds = result.remainingSeconds
+                )
+                false
+            }
+            is PinVerifyResult.SecurityStorageError -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = result.messageAr,
+                    lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+                )
+                false
+            }
+        }
+    }
+
+    fun verifyFinancePin(currentPin: String): Boolean {
+        val manager = pinManager ?: return false
+        return when (val result = manager.verifyPin(currentPin)) {
+            is PinVerifyResult.Success -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = null,
+                    lockoutRemainingSeconds = 0L
+                )
+                true
+            }
+            is PinVerifyResult.NotConfigured -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    isPinConfigured = false,
+                    pinError = "لا يوجد رمز خصوصية مسجّل."
+                )
+                false
+            }
+            is PinVerifyResult.WrongPin -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = "الرمز الحالي غير صحيح. المتبقي قبل القفل المؤقت: ${result.remainingAttemptsBeforeLockout}.",
+                    lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+                )
+                false
+            }
+            is PinVerifyResult.LockedOut -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية.",
+                    lockoutRemainingSeconds = result.remainingSeconds
+                )
+                false
+            }
+            is PinVerifyResult.SecurityStorageError -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = result.messageAr,
+                    lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+                )
+                false
+            }
+        }
+    }
+
+    fun changeFinancePin(currentPin: String, newPin: String, confirmNewPin: String): Boolean {
+        val manager = pinManager ?: return false
+        return when (val result = manager.changePin(currentPin, newPin, confirmNewPin)) {
+            is PinChangeResult.Success -> {
+                _financialPrivacy.value = FinancialPrivacyUiState(
+                    isPinConfigured = true,
+                    isUnlocked = true,
+                    showPinScreen = false,
+                    pinMode = FinancePinMode.UNLOCK,
+                    pinError = null,
+                    lockoutRemainingSeconds = 0L
+                )
+                true
+            }
+            is PinChangeResult.NotConfigured -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    isPinConfigured = false,
+                    pinMode = FinancePinMode.CREATE,
+                    pinError = "لا يوجد رمز مسجّل. أنشئ رمزًا جديدًا."
+                )
+                false
+            }
+            is PinChangeResult.CurrentPinWrong -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = "الرمز الحالي غير صحيح. المتبقي قبل القفل المؤقت: ${result.remainingAttemptsBeforeLockout}.",
+                    lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+                )
+                false
+            }
+            is PinChangeResult.LockedOut -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية.",
+                    lockoutRemainingSeconds = result.remainingSeconds
+                )
+                false
+            }
+            is PinChangeResult.NewPinInvalid -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = result.messageAr,
+                    lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+                )
+                false
+            }
+            is PinChangeResult.SecurityStorageError -> {
+                _financialPrivacy.value = _financialPrivacy.value.copy(
+                    pinError = result.messageAr,
+                    lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+                )
+                false
+            }
+        }
+    }
+
+    fun lockFinanceTotals() {
+        _financialPrivacy.value = _financialPrivacy.value.copy(
+            isUnlocked = false,
+            showPinScreen = false,
+            pinError = null
+        )
+    }
+
     fun selectTab(tab: ReportsTab) {
         _isMonthlyReportMode.value = false
         _selectedTab.value = tab
+        when (tab) {
+            ReportsTab.GROUP_DAILY -> {
+                _selectedSection.value = ReportsSection.ATTENDANCE
+                _selectedAttendanceSubTab.value = AttendanceSubTab.GROUP
+            }
+            ReportsTab.GRADE_DAILY -> {
+                _selectedSection.value = ReportsSection.ATTENDANCE
+                _selectedAttendanceSubTab.value = AttendanceSubTab.GRADE
+            }
+            ReportsTab.TEACHER_DAILY -> {
+                _selectedSection.value = ReportsSection.ATTENDANCE
+                _selectedAttendanceSubTab.value = AttendanceSubTab.TEACHER
+            }
+            ReportsTab.STUDENT -> {
+                _selectedSection.value = ReportsSection.STUDENTS
+            }
+            ReportsTab.TOP_STUDENTS -> {
+                _selectedSection.value = ReportsSection.TOP_AND_AT_RISK
+                _selectedTopRiskSubTab.value = TopRiskSubTab.TOP
+            }
+        }
     }
 
     fun setMonthlyReportMode(enabled: Boolean) {
         _isMonthlyReportMode.value = enabled
         if (enabled) {
             _selectedTab.value = ReportsTab.STUDENT
+            _selectedSection.value = ReportsSection.MONTHLY_EXPORT
             fetchMonthlyReportForStudent(_selectedStudentId.value, _selectedYear.value, _selectedMonth.value)
         } else {
+            _selectedSection.value = ReportsSection.STUDENTS
             fetchMonthlyReportForStudent(_selectedStudentId.value, _startDate.value.year, _startDate.value.monthValue)
         }
     }
@@ -342,6 +740,7 @@ class ReportsViewModel(
         _selectedYear.value = year
         _selectedMonth.value = clamped
         fetchMonthlyReportForStudent(_selectedStudentId.value, year, clamped)
+        refreshPaymentsForSelectedMonth()
     }
 
     fun selectMonthlyGradeFilter(gradeId: String?) {

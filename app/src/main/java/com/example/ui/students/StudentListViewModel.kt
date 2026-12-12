@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.Grade
 import com.example.core.model.Group
+import com.example.core.model.GroupDay
 import com.example.core.model.OnlineLoadState
 import com.example.core.model.Student
 import com.example.data.SupabaseClientProvider
@@ -68,6 +69,8 @@ data class StudentListUiState(
     val grades: List<Grade> = emptyList(),
     val gradeMap: Map<String, String> = emptyMap(),
     val groups: List<Group> = emptyList(),
+    val groupDays: List<GroupDay> = emptyList(),
+    val studentCountsByGroup: Map<String, Int> = emptyMap(),
     val students: List<Student> = emptyList(),
     val archivedStudents: List<Student> = emptyList(),
     val isArchiveMode: Boolean = false,
@@ -179,6 +182,11 @@ class StudentListViewModel(
                     ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
                     ?: return@launch
                 groupRepository.refreshGroups(teacherId)
+                launch {
+                    groupRepository.observeAllGroupDays(teacherId).collect { days ->
+                        _uiState.update { it.copy(groupDays = days) }
+                    }
+                }
                 groupRepository.observeGroups(teacherId).collect { groups ->
                     _uiState.update { it.copy(groups = groups) }
                 }
@@ -210,10 +218,20 @@ class StudentListViewModel(
                 val sortedGrades = gradesList.map { grade ->
                     grade.copy(studentCount = countsByGrade[grade.id] ?: 0)
                 }.sortedBy { it.displayOrder }
+                val countsByGroup = activeStudents
+                    .filter { !it.groupId.isNullOrBlank() }
+                    .groupingBy { it.groupId!! }
+                    .eachCount()
 
-                Pair(sortedGrades, currentGradeMap)
-            }.collect { (updatedGrades, fullGradeMap) ->
-                _uiState.update { it.copy(grades = updatedGrades, gradeMap = fullGradeMap) }
+                Triple(sortedGrades, currentGradeMap, countsByGroup)
+            }.collect { (updatedGrades, fullGradeMap, countsByGroup) ->
+                _uiState.update {
+                    it.copy(
+                        grades = updatedGrades,
+                        gradeMap = fullGradeMap,
+                        studentCountsByGroup = countsByGroup
+                    )
+                }
             }
         }
 

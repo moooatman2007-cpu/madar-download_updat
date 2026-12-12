@@ -1,5 +1,6 @@
 package com.example.ui.student_detail.tabs
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,12 +18,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material3.AlertDialog
@@ -35,6 +38,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -51,19 +55,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.core.model.LessonPayment
+import com.example.core.model.PaymentTransaction
 import com.example.core.model.Student
 import com.example.ui.theme.DangerRed
-import com.example.ui.theme.DangerRedLight
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.EmeraldGreenLight
 import com.example.ui.theme.PrimaryIndigo
+import com.example.ui.theme.WarmAmber
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -81,6 +86,7 @@ fun PaymentsTab(
     selectedMonth: Int = monthlyPayment?.month ?: (java.util.Calendar.getInstance().get(java.util.Calendar.MONTH) + 1),
     defaultMonthlyFee: Double = 0.0,
     paymentHistory: List<LessonPayment> = emptyList(),
+    paymentTransactions: List<PaymentTransaction> = emptyList(),
     selectedYearFilter: Int? = null,
     onSelectYearFilter: (Int?) -> Unit = {},
     onSavePaymentDetails: (year: Int, month: Int, isPaid: Boolean, amount: Double) -> Unit = { _, _, _, _ -> }
@@ -94,8 +100,30 @@ fun PaymentsTab(
         if (selectedYearFilter == null) paymentHistory else paymentHistory.filter { it.year == selectedYearFilter }
     }
     val paidHistory = remember(filteredHistory) { filteredHistory.filter { it.paidAmount > 0.0 || it.isPaid } }
-    val totalPaidAmount = remember(paidHistory) { paidHistory.sumOf { if (it.paidAmount > 0.0) it.paidAmount else if (it.isPaid) it.amount else 0.0 } }
+    val totalPaidAmount = remember(paidHistory) {
+        paidHistory.sumOf {
+            if (it.paidAmount > 0.0) it.paidAmount else if (it.isPaid) it.amount else 0.0
+        }
+    }
+    val totalRemainingAmount = remember(filteredHistory) {
+        filteredHistory.filter { !it.isPaid && it.amount > 0.0 }.sumOf { it.remainingAmount }
+    }
+
     val displayedMonthAmount = monthlyPayment?.amount?.takeIf { it > 0.0 } ?: defaultMonthlyFee
+    val monthPaidAmount = when {
+        monthlyPayment == null -> 0.0
+        monthlyPayment.paidAmount > 0.0 -> monthlyPayment.paidAmount
+        monthlyPayment.isPaid -> displayedMonthAmount
+        else -> 0.0
+    }
+    val monthRemaining = (displayedMonthAmount - monthPaidAmount).coerceAtLeast(0.0)
+    val isPartiallyPaid = !isPaid && (monthlyPayment?.isPartiallyPaid == true || (monthPaidAmount > 0.0 && monthRemaining > 0.0))
+
+    val statusAccent = when {
+        isPaid -> EmeraldGreen
+        isPartiallyPaid -> WarmAmber
+        else -> DangerRed
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -106,12 +134,13 @@ fun PaymentsTab(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(Dimens.Radius20),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Dimens.Spacing16, vertical = Dimens.Spacing12),
+                    .padding(horizontal = Dimens.Spacing16, vertical = Dimens.Spacing10),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -120,9 +149,9 @@ fun PaymentsTab(
                     modifier = Modifier.testTag("payments_next_month")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "الشهر التالي",
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
 
@@ -137,9 +166,9 @@ fun PaymentsTab(
                     modifier = Modifier.testTag("payments_prev_month")
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                         contentDescription = "الشهر السابق",
-                        tint = MaterialTheme.colorScheme.onSurface
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -149,47 +178,51 @@ fun PaymentsTab(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(Dimens.Radius24),
-            colors = CardDefaults.cardColors(
-                containerColor = if (isPaid) EmeraldGreenLight.copy(alpha = 0.45f) else DangerRedLight.copy(alpha = 0.45f)
-            ),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.5.dp, statusAccent.copy(alpha = 0.35f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(Dimens.Spacing24),
+                    .background(statusAccent.copy(alpha = 0.06f))
+                    .padding(Dimens.Spacing20),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(60.dp)
                         .clip(CircleShape)
-                        .background(if (isPaid) EmeraldGreen else DangerRed)
+                        .background(statusAccent)
                 ) {
                     Icon(
-                        imageVector = if (isPaid) Icons.Default.CheckCircle else Icons.Default.Cancel,
-                        contentDescription = if (isPaid) "مدفوع" else "غير مدفوع",
+                        imageVector = when {
+                            isPaid -> Icons.Default.CheckCircle
+                            isPartiallyPaid -> Icons.Default.HourglassTop
+                            else -> Icons.Default.Cancel
+                        },
+                        contentDescription = if (isPaid) "مدفوع" else if (isPartiallyPaid) "سداد جزئي" else "غير مدفوع",
                         tint = Color.White,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(32.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.height(Dimens.Spacing16))
+                Spacer(modifier = Modifier.height(Dimens.Spacing12))
 
                 Text(
                     text = when {
                         isPaid -> "تم دفع الاشتراك بالكامل"
-                        monthlyPayment?.isPartiallyPaid == true -> "تم دفع جزء من الاشتراك"
+                        isPartiallyPaid -> "تم دفع جزء من الاشتراك"
                         else -> "لم يتم دفع الاشتراك الشهري"
                     },
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = if (isPaid) Color(0xFF047857) else DangerRed,
+                    color = statusAccent,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.testTag("payment_status_text")
                 )
 
-                Spacer(modifier = Modifier.height(Dimens.Spacing8))
+                Spacer(modifier = Modifier.height(Dimens.Spacing4))
 
                 Text(
                     text = "الطالب: ${student.fullName}",
@@ -197,16 +230,17 @@ fun PaymentsTab(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Spacer(modifier = Modifier.height(Dimens.Spacing8))
+                Spacer(modifier = Modifier.height(Dimens.Spacing12))
 
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8),
-                        modifier = Modifier.padding(horizontal = Dimens.Spacing16, vertical = Dimens.Spacing8)
+                    Column(
+                        modifier = Modifier.padding(Dimens.Spacing12),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = if (displayedMonthAmount > 0.0) {
@@ -216,8 +250,41 @@ fun PaymentsTab(
                             },
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.testTag("payment_amount_text")
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("payment_amount_text")
                         )
+
+                        if (displayedMonthAmount > 0.0) {
+                            LinearProgressIndicator(
+                                progress = {
+                                    (monthPaidAmount / displayedMonthAmount).toFloat().coerceIn(0f, 1f)
+                                },
+                                color = statusAccent,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                                strokeCap = StrokeCap.Round,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(7.dp)
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "المدفوع: ${formatCurrency(monthPaidAmount)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = EmeraldGreen
+                                )
+                                Text(
+                                    text = "المتبقي: ${formatCurrency(monthRemaining)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (monthRemaining > 0.0) DangerRed else EmeraldGreen
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -226,13 +293,13 @@ fun PaymentsTab(
                     Text(
                         text = "تاريخ السداد: ${monthlyPayment?.paidAt?.take(10)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Spacer(modifier = Modifier.height(Dimens.Spacing20))
+                Spacer(modifier = Modifier.height(Dimens.Spacing16))
 
-                // Primary Toggle Action Button
+                // Primary Toggle Action Button (preserving non-reversal guard: disabled once paid)
                 Button(
                     onClick = onTogglePayment,
                     enabled = !isToggling && !isPaid,
@@ -249,7 +316,7 @@ fun PaymentsTab(
                     if (isToggling) {
                         CircularProgressIndicator(
                             color = Color.White,
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     } else {
                         Row(
@@ -263,7 +330,11 @@ fun PaymentsTab(
                             )
                             Spacer(modifier = Modifier.width(Dimens.Spacing8))
                             Text(
-                                text = if (isPaid) "تم السداد بالكامل" else if (monthlyPayment?.isPartiallyPaid == true) "تسجيل دفعة أخرى" else "تسجيل دفعة",
+                                text = when {
+                                    isPaid -> "تم السداد بالكامل"
+                                    isPartiallyPaid -> "تسجيل دفعة أخرى"
+                                    else -> "تسجيل دفعة"
+                                },
                                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -302,6 +373,7 @@ fun PaymentsTab(
                 .testTag("payment_summary_card"),
             shape = RoundedCornerShape(Dimens.Radius20),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(
@@ -318,7 +390,7 @@ fun PaymentsTab(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing10)
                 ) {
                     SummaryMetricTile(
                         title = "إجمالي المدفوع",
@@ -327,9 +399,27 @@ fun PaymentsTab(
                         modifier = Modifier.weight(1f)
                     )
                     SummaryMetricTile(
+                        title = "إجمالي المتبقي",
+                        value = formatCurrency(totalRemainingAmount),
+                        accent = if (totalRemainingAmount > 0.0) DangerRed else PrimaryIndigo,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing10)
+                ) {
+                    SummaryMetricTile(
                         title = "الأشهر المسددة",
                         value = "${paidHistory.size} شهر",
                         accent = PrimaryIndigo,
+                        modifier = Modifier.weight(1f)
+                    )
+                    SummaryMetricTile(
+                        title = "الإيصالات المسجلة",
+                        value = "${paymentTransactions.size} إيصال",
+                        accent = EmeraldGreen,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -343,7 +433,7 @@ fun PaymentsTab(
                 }
 
                 Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -359,7 +449,7 @@ fun PaymentsTab(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = "يسجل النظام حالة السداد الشهري الكامل لكل شهر وقيمة الاشتراك وفق بنية قاعدة البيانات الحالية.",
+                            text = "يحافظ النظام على سلامة الإيصالات المسجلة ولا يسمح بإلغاء شهر مدفوع من هذا الزر.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -375,6 +465,7 @@ fun PaymentsTab(
                 .testTag("payment_history_card"),
             shape = RoundedCornerShape(Dimens.Radius20),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
             Column(
@@ -439,6 +530,92 @@ fun PaymentsTab(
                 }
             }
         }
+
+        // Student Payment Transactions / Receipts Card
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("payment_transactions_card"),
+            shape = RoundedCornerShape(Dimens.Radius20),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(Dimens.Spacing16),
+                verticalArrangement = Arrangement.spacedBy(Dimens.Spacing10)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
+                        contentDescription = null,
+                        tint = EmeraldGreen,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "سجل إيصالات التحصيل (${paymentTransactions.size})",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                if (paymentTransactions.isEmpty()) {
+                    Text(
+                        text = "لا توجد إيصالات تحصيل تفصيلية محفوظة محليًا حتى الآن.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    paymentTransactions.forEachIndexed { index, tx ->
+                        if (index > 0) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${arabicMonthName(tx.month)} ${tx.year} • ${paymentMethodLabel(tx.paymentMethod)}",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                val sub = listOfNotNull(
+                                    tx.paidAt.take(10).takeIf { it.isNotBlank() },
+                                    tx.note?.takeIf { it.isNotBlank() }
+                                ).joinToString(" — ")
+                                if (sub.isNotBlank()) {
+                                    Text(
+                                        text = sub,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = EmeraldGreen.copy(alpha = 0.12f)
+                            ) {
+                                Text(
+                                    text = formatCurrency(tx.amount),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = EmeraldGreen,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     if (showAmountDialog) {
@@ -466,7 +643,7 @@ private fun SummaryMetricTile(
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(14.dp),
-        color = accent.copy(alpha = 0.08f)
+        color = accent.copy(alpha = 0.1f)
     ) {
         Column(
             modifier = Modifier.padding(Dimens.Spacing12),
@@ -489,6 +666,11 @@ private fun SummaryMetricTile(
 @Composable
 private fun PaymentHistoryRow(payment: LessonPayment) {
     val monthLabel = arabicMonthName(payment.month)
+    val rowAccent = when {
+        payment.isPaid -> EmeraldGreen
+        payment.isPartiallyPaid -> WarmAmber
+        else -> DangerRed
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -504,7 +686,8 @@ private fun PaymentHistoryRow(payment: LessonPayment) {
             )
             val detail = when {
                 payment.isPaid && !payment.paidAt.isNullOrBlank() -> "تم السداد في: ${payment.paidAt.take(10)}"
-                payment.isPaid -> "مدفوع"
+                payment.isPaid -> "مدفوع بالكامل"
+                payment.isPartiallyPaid -> "مدفوع ${formatCurrency(payment.paidAmount)} • متبقي ${formatCurrency(payment.remainingAmount)}"
                 else -> "غير مسدد"
             }
             Text(
@@ -522,12 +705,16 @@ private fun PaymentHistoryRow(payment: LessonPayment) {
             )
             Surface(
                 shape = RoundedCornerShape(8.dp),
-                color = if (payment.isPaid) EmeraldGreenLight.copy(alpha = 0.65f) else DangerRedLight.copy(alpha = 0.65f)
+                color = rowAccent.copy(alpha = 0.14f)
             ) {
                 Text(
-                    text = if (payment.isPaid) "مدفوع" else "غير مدفوع",
+                    text = when {
+                        payment.isPaid -> "مدفوع"
+                        payment.isPartiallyPaid -> "جزئي"
+                        else -> "غير مدفوع"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                    color = if (payment.isPaid) Color(0xFF047857) else DangerRed,
+                    color = rowAccent,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }
@@ -591,7 +778,8 @@ private fun EditMonthlyPaymentDialog(
                     Text(
                         text = if (paidState) "حالة الشهر: مدفوع (لا يمكن إلغاء إيصال مسجل)" else "حالة الشهر: غير مدفوع",
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
                     )
                     Switch(
                         checked = paidState,
@@ -648,4 +836,11 @@ private fun arabicMonthName(month: Int): String = when (month) {
     11 -> "نوفمبر"
     12 -> "ديسمبر"
     else -> "شهر $month"
+}
+
+private fun paymentMethodLabel(method: String): String = when (method.uppercase(Locale.US)) {
+    "CASH" -> "نقدي"
+    "BANK_TRANSFER", "TRANSFER" -> "تحويل بنكي"
+    "VODAFONE_CASH", "WALLET" -> "محفظة إلكترونية"
+    else -> "إيصال تحصيل"
 }

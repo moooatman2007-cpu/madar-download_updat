@@ -1,10 +1,7 @@
 package com.example.ui.home
 
-import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,69 +13,26 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CalendarToday
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.LocationOn
-import androidx.compose.material.icons.filled.PersonAdd
-import androidx.compose.material.icons.filled.Payments
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
-import com.example.core.model.SystemMonitoringAlert
 import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.monitoring.SystemMonitoringViewModel
-import com.example.ui.theme.DangerRed
-import com.example.ui.theme.DarkNavyCard
-import com.example.ui.theme.Dimens
-import com.example.ui.theme.ElectricBlue
-import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.EmeraldGreenLight
-import com.example.ui.theme.MidarBlue
-import com.example.ui.theme.PrimaryIndigo
-import com.example.ui.theme.PrimaryIndigoLight
-import com.example.ui.theme.VioletPurple
-import com.example.ui.theme.WarmAmber
 
 @Composable
 fun HomeScreen(
@@ -99,865 +53,261 @@ fun HomeScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val monitoringState by monitoringViewModel.uiState.collectAsStateWithLifecycle()
-    val context = LocalContext.current
+    val palette = rememberHomePalette()
+
+    LaunchedEffect(monitoringState.alerts.size) {
+        viewModel.updateOpenSystemAlertsCount(monitoringState.alerts.size)
+    }
+
+    val refreshAllAlertsAndData: () -> Unit = {
+        monitoringViewModel.loadOpenAlerts()
+        viewModel.retry()
+        viewModel.triggerOutboxSync()
+    }
+
+    val handleTaskClick: (DailyTaskItem) -> Unit = { task ->
+        when (val dest = task.destination) {
+            is HomeTaskDestination.FastAttendance -> onNavigateToFastAttendance(null, dest.groupId)
+            is HomeTaskDestination.StudentDetail -> onNavigateToStudentDetail(dest.studentId)
+            HomeTaskDestination.Students -> onNavigateToStudents(null)
+            HomeTaskDestination.Payments -> onNavigateToPayments()
+            HomeTaskDestination.RetrySyncAndAlerts -> refreshAllAlertsAndData()
+        }
+    }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = palette.background,
         modifier = modifier.testTag("home_screen")
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
-            contentPadding = PaddingValues(
-                start = Dimens.Spacing20,
-                end = Dimens.Spacing20,
-                bottom = Dimens.Spacing32,
-                top = Dimens.Spacing16
-            ),
-            verticalArrangement = Arrangement.spacedBy(Dimens.Spacing16)
+            contentAlignment = Alignment.TopCenter
         ) {
-            // ==========================================
-            // 1. HEADER (المدرس + المرحلة + التاريخ)
-            // ==========================================
-            item {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (uiState.teacherName.isNotBlank()) "أهلاً بك، أستاذ ${uiState.teacherName} 👋" else "أهلاً بك يا أستاذ 👋",
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = uiState.currentDate,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(PrimaryIndigoLight)
-                            .border(1.dp, PrimaryIndigo.copy(alpha = 0.2f), CircleShape)
-                    ) {
-                        if (!uiState.avatarUrl.isNullOrBlank()) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(uiState.avatarUrl)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = "صورة المعلم",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.Groups,
-                                contentDescription = null,
-                                tint = PrimaryIndigo,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Online Error Banner (with Retry)
-            if (uiState.errorMessage != null) {
-                item {
-                    OnlineInlineErrorBanner(
-                        isOffline = uiState.isOfflineError,
-                        message = uiState.errorMessage!!,
-                        onRetry = { viewModel.retry() }
-                    )
-                }
-            }
-
-            // System Monitoring Alerts Banner (Only shown when there are open alerts)
-            if (monitoringState.alerts.isNotEmpty()) {
-                item {
-                    SystemMonitoringBanner(alerts = monitoringState.alerts)
-                }
-            }
-
-            // ==========================================
-            // 2. DAILY SNAPSHOT CARD (ملخص اليوم السريع)
-            // ==========================================
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("home_daily_snapshot_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "📊 ملخص اليوم",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = PrimaryIndigo.copy(alpha = 0.1f),
-                                modifier = Modifier.clickable { onNavigateToStudents(null) }
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = "الطلاب: ${uiState.stats.totalStudents}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = PrimaryIndigo
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = null,
-                                        tint = PrimaryIndigo,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // Three Metrics Row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly
-                        ) {
-                            AttendanceMetric(
-                                label = "حاضر",
-                                value = uiState.todayPresentCount,
-                                color = EmeraldGreen,
-                                bg = EmeraldGreenLight
-                            )
-                            AttendanceMetric(
-                                label = "غائب",
-                                value = uiState.todayAbsentCount,
-                                color = DangerRed,
-                                bg = DangerRed.copy(alpha = 0.08f)
-                            )
-                            AttendanceMetric(
-                                label = "لم يسجل بعد",
-                                value = uiState.todayNotRecordedCount,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                bg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                            )
-                        }
-
-                        if (uiState.stats.totalStudents > 0) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "نسبة الحضور اليوم",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = "${uiState.attendancePercentage.toInt()}%",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = PrimaryIndigo
-                                    )
-                                }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                LinearProgressIndicator(
-                                    progress = { (uiState.attendancePercentage / 100f).coerceIn(0f, 1f) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(CircleShape),
-                                    color = if (uiState.attendancePercentage >= 75f) EmeraldGreen else PrimaryIndigo,
-                                    trackColor = MaterialTheme.colorScheme.surfaceVariant,
-                                    strokeCap = StrokeCap.Round
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ==========================================
-            // 3. PRIMARY ACTION (البطل: ابدأ الحصة)
-            // ==========================================
-            item {
-                Surface(
-                    onClick = { onNavigateToStartLesson() },
-                    shape = RoundedCornerShape(20.dp),
-                    color = EmeraldGreen,
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("home_primary_start_lesson_btn")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 18.dp, horizontal = 20.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .size(46.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.2f))
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(28.dp)
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(14.dp))
-
-                            Column {
-                                Text(
-                                    text = "ابدأ الحصة الآن",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
-                                    color = Color.White
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "تسجيل الحضور والتسميع والاختبارات",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.85f)
-                                )
-                            }
-                        }
-
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = "ابدأ الحصة",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-
-            // ==========================================
-            // 4. QUICK ACTIONS (الإجراءات السريعة الهامة)
-            // ==========================================
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing10)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
-                    ) {
-                        // Quick Attendance Button
-                        HomeCleanActionButton(
-                            title = "حضور سريع",
-                            subtitle = "باركود / يدوي",
-                            icon = Icons.Default.CalendarToday,
-                            color = PrimaryIndigo,
-                            bgColor = PrimaryIndigoLight,
-                            onClick = { onNavigateToFastAttendance(null, null) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("home_quick_fast_attendance_btn")
-                        )
-
-                        // Add Student Button
-                        HomeCleanActionButton(
-                            title = "إضافة طالب",
-                            subtitle = "تسجيل جديد",
-                            icon = Icons.Default.PersonAdd,
-                            color = ElectricBlue,
-                            bgColor = ElectricBlue.copy(alpha = 0.08f),
-                            onClick = { onNavigateToAddStudent(null) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("home_quick_add_student_btn")
-                        )
-                    }
-
-                    // Manage Groups Button
-                    HomeCleanActionButton(
-                        title = "إدارة المجموعات",
-                        subtitle = "تنظيم الفصول ومواعيد الحضور",
-                        icon = Icons.Default.Groups,
-                        color = VioletPurple,
-                        bgColor = VioletPurple.copy(alpha = 0.1f),
-                        onClick = onNavigateToGroups,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_quick_groups_btn")
-                    )
-
-                    HomeCleanActionButton(
-                        title = "جدول الحصص",
-                        subtitle = "يومي وأسبوعي وشهري مع التذكيرات",
-                        icon = Icons.Default.CalendarToday,
-                        color = PrimaryIndigo,
-                        bgColor = PrimaryIndigo.copy(alpha = 0.08f),
-                        onClick = onNavigateToCalendar,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_quick_calendar_btn")
-                    )
-
-                    HomeCleanActionButton(
-                        title = "الحسابات والتحصيل",
-                        subtitle = "الدفعات والمتبقي وإيصالات الطلاب",
-                        icon = Icons.Default.Payments,
-                        color = WarmAmber,
-                        bgColor = WarmAmber.copy(alpha = 0.12f),
-                        onClick = onNavigateToPayments,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("home_quick_payments_btn")
-                    )
-                }
-            }
-
-            // ==========================================
-            // 5. TODAY'S GROUPS (مجموعات اليوم الحقيقية)
-            // ==========================================
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing10)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "📅 مجموعات اليوم المجدولة",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "إدارة المجموعات",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = PrimaryIndigo,
-                            modifier = Modifier
-                                .clickable { onNavigateToGroups() }
-                                .testTag("home_view_all_groups_btn")
-                        )
-                    }
-
-                    if (uiState.todayGroups.isNotEmpty()) {
-                        uiState.todayGroups.forEach { tg ->
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onNavigateToFastAttendance(null, tg.id) }
-                                    .testTag("today_group_card_${tg.id}"),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(14.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = tg.name,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        if (tg.gradeName.isNotBlank()) {
-                                            Text(
-                                                text = tg.gradeName,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            if (tg.startTime.isNotBlank() && tg.endTime.isNotBlank()) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(Icons.Default.AccessTime, null, tint = PrimaryIndigo, modifier = Modifier.size(13.dp))
-                                                    Spacer(modifier = Modifier.width(3.dp))
-                                                    Text("${tg.startTime} - ${tg.endTime}", style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
-                                            if (!tg.location.isNullOrBlank()) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(Icons.Default.LocationOn, null, tint = WarmAmber, modifier = Modifier.size(13.dp))
-                                                    Spacer(modifier = Modifier.width(3.dp))
-                                                    Text(tg.location, style = MaterialTheme.typography.labelSmall)
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = EmeraldGreenLight,
-                                        modifier = Modifier.clickable { onNavigateToFastAttendance(null, tg.id) }
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                        ) {
-                                            Text(
-                                                text = "${tg.studentCount} طالب",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = EmeraldGreen
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Icon(
-                                                imageVector = Icons.Default.PlayArrow,
-                                                contentDescription = "تحضير",
-                                                tint = EmeraldGreen,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        // Empty State for Groups
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("home_groups_empty_card"),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 20.dp, horizontal = 16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Box(
-                                    contentAlignment = Alignment.Center,
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .background(PrimaryIndigo.copy(alpha = 0.1f))
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Groups,
-                                        contentDescription = null,
-                                        tint = PrimaryIndigo,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                Text(
-                                    text = "لا توجد مجموعات مجدولة اليوم",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    textAlign = TextAlign.Center
-                                )
-
-                                Spacer(modifier = Modifier.height(4.dp))
-
-                                Text(
-                                    text = "قد تكون مجموعاتك الدراسية مجدولة لأيام أخرى من الأسبوع. يمكنك مراجعة جدول المواعيد أو إضافة مجموعة جديدة من «إدارة المجموعات».",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-
-                                Spacer(modifier = Modifier.height(14.dp))
-
-                                Button(
-                                    onClick = { onNavigateToGroups() },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = PrimaryIndigo,
-                                        contentColor = Color.White
-                                    ),
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.testTag("home_empty_add_group_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "+ إضافة مجموعة",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // ==========================================
-            // 6. FOLLOW-UP STUDENTS SECTION (الطلاب المتابعة)
-            // ==========================================
-            if (uiState.followUpStudents.isNotEmpty()) {
-                item {
-                    FollowUpSection(
-                        followUpStudents = uiState.followUpStudents,
-                        onStudentClick = onNavigateToStudentDetail,
-                        onViewAllClick = { onNavigateToStudents(null) }
-                    )
-                }
-            }
-
-            // ==========================================
-            // 7. ONLINE-ONLY FOOTER BADGE
-            // ==========================================
-            item {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.CheckCircle,
-                                contentDescription = null,
-                                tint = EmeraldGreen,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "متصل مباشرة بالسحابة",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        Text(
-                            text = "مدار • v1.0.6",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun HomeCleanActionButton(
-    title: String,
-    subtitle: String,
-    icon: ImageVector,
-    color: Color,
-    bgColor: Color,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Card(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(bgColor)
+            if (uiState.isLoading &&
+                uiState.teacherName.isBlank() &&
+                uiState.todayGroups.isEmpty() &&
+                !uiState.dailyTasksSummary.hasAnyTasks
             ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = color,
-                    modifier = Modifier.size(20.dp)
+                HomeLoadingSkeleton(
+                    palette = palette,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 640.dp)
                 )
-            }
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 640.dp)
+                        .testTag("home_content_list"),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 14.dp,
+                        bottom = 24.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // 1. Compact Header
+                    item(key = "home_header") {
+                        TeacherHomeHeader(
+                            greetingText = uiState.greetingText,
+                            teacherName = uiState.teacherName,
+                            subjectOrCenter = uiState.teacherSubjectOrCenter,
+                            currentDate = uiState.currentDate,
+                            avatarUrl = uiState.avatarUrl,
+                            alertBadgeCount = monitoringState.alerts.size + uiState.failedOutboxCount,
+                            palette = palette,
+                            onAlertBadgeClick = refreshAllAlertsAndData
+                        )
+                    }
 
-            Spacer(modifier = Modifier.width(10.dp))
+                    // 2a. Online Network Error Banner (with real Retry)
+                    if (uiState.errorMessage != null) {
+                        item(key = "home_network_error") {
+                            OnlineInlineErrorBanner(
+                                isOffline = uiState.isOfflineError,
+                                message = uiState.errorMessage.orEmpty(),
+                                onRetry = { viewModel.retry() }
+                            )
+                        }
+                    }
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                    // 2b. Compact System / Sync / WhatsApp Alerts (only when open issues exist)
+                    if (monitoringState.alerts.isNotEmpty() || uiState.failedOutboxCount > 0) {
+                        item(key = "home_system_alerts") {
+                            HomeSystemAlertsBanner(
+                                alerts = monitoringState.alerts,
+                                failedOutboxCount = uiState.failedOutboxCount,
+                                palette = palette,
+                                onRetry = refreshAllAlertsAndData
+                            )
+                        }
+                    }
+
+                    // 3. Daily Tasks — Command Center Primary Focus
+                    item(key = "home_daily_tasks") {
+                        DailyTasksCard(
+                            summary = uiState.dailyTasksSummary,
+                            palette = palette,
+                            onTaskClick = handleTaskClick
+                        )
+                    }
+
+                    // 4. Primary Hero CTA ("ابدأ الحصة الآن")
+                    item(key = "home_start_lesson_hero") {
+                        StartLessonHeroCard(
+                            todayGroupsCount = uiState.todayGroups.size,
+                            palette = palette,
+                            onClick = onNavigateToStartLesson
+                        )
+                    }
+
+                    // 5. Today's Scheduled Groups
+                    item(key = "home_today_groups") {
+                        TodayGroupsSection(
+                            todayGroups = uiState.todayGroups,
+                            palette = palette,
+                            onGroupClick = { groupId -> onNavigateToFastAttendance(null, groupId) },
+                            onManageGroupsClick = onNavigateToGroups,
+                            onCalendarClick = onNavigateToCalendar
+                        )
+                    }
+
+                    // 6. Compact Daily Attendance Snapshot
+                    item(key = "home_attendance_snapshot") {
+                        DailyAttendanceSnapshotCard(
+                            totalStudents = uiState.stats.totalStudents,
+                            presentCount = uiState.todayPresentCount,
+                            absentCount = uiState.todayAbsentCount,
+                            notRecordedCount = uiState.todayNotRecordedCount,
+                            attendancePercentage = uiState.attendancePercentage,
+                            palette = palette,
+                            onViewStudentsClick = { onNavigateToStudents(null) }
+                        )
+                    }
+
+                    // 7. Follow-Up Students (hidden if empty)
+                    if (uiState.followUpStudents.isNotEmpty()) {
+                        item(key = "home_follow_up_students") {
+                            FollowUpStudentsSection(
+                                followUpStudents = uiState.followUpStudents,
+                                totalFollowUpCount = uiState.totalFollowUpCount,
+                                palette = palette,
+                                onStudentClick = onNavigateToStudentDetail,
+                                onViewAllClick = { onNavigateToStudents(null) }
+                            )
+                        }
+                    }
+
+                    // 8. Quick Actions
+                    item(key = "home_quick_actions") {
+                        HomeQuickActionsGrid(
+                            palette = palette,
+                            onAddStudentClick = { onNavigateToAddStudent(null) },
+                            onFastAttendanceClick = { onNavigateToFastAttendance(null, null) },
+                            onGroupsClick = onNavigateToGroups,
+                            onCalendarClick = onNavigateToCalendar
+                        )
+                    }
+
+                    // 9. Compact Footer & Connectivity
+                    item(key = "home_connectivity_footer") {
+                        HomeConnectivityFooter(
+                            connectivityState = uiState.connectivityState,
+                            pendingOutboxCount = uiState.pendingOutboxCount,
+                            failedOutboxCount = uiState.failedOutboxCount,
+                            palette = palette,
+                            onRetrySyncClick = { viewModel.triggerOutboxSync() }
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-fun AttendanceMetric(
-    label: String,
-    value: Int,
-    color: Color,
-    bg: Color
-) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = bg,
-        modifier = Modifier.padding(horizontal = 4.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = "$value",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
-                color = color
-            )
-            Spacer(modifier = Modifier.height(2.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                color = color.copy(alpha = 0.9f)
-            )
-        }
-    }
-}
-
-@Composable
-fun FollowUpSection(
-    followUpStudents: List<FollowUpStudent>,
-    onStudentClick: (String) -> Unit,
-    onViewAllClick: () -> Unit,
+private fun HomeLoadingSkeleton(
+    palette: HomePalette,
     modifier: Modifier = Modifier
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
+    Column(
+        modifier = modifier
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+            .testTag("home_loading_skeleton"),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "🎯 يحتاج متابعة",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
+            Box(
+                modifier = Modifier
+                    .size(50.dp)
+                    .clip(CircleShape)
+                    .background(palette.surfaceMuted)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.55f)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(palette.surfaceMuted)
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                Surface(
-                    shape = CircleShape,
-                    color = WarmAmber.copy(alpha = 0.15f)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.4f)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(palette.surfaceMuted)
+                )
+            }
+        }
+
+        repeat(3) { idx ->
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (idx == 0) 168.dp else 96.dp),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = palette.surface),
+                border = BorderStroke(1.dp, palette.border)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "${followUpStudents.size}",
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = WarmAmber
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.45f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(palette.surfaceMuted)
                     )
-                }
-            }
-
-            Text(
-                text = "عرض الكل",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = PrimaryIndigo,
-                modifier = Modifier.clickable { onViewAllClick() }
-            )
-        }
-
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            followUpStudents.take(3).forEach { student ->
-                FollowUpItem(
-                    student = student,
-                    onClick = { onStudentClick(student.studentId) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun FollowUpItem(
-    student: FollowUpStudent,
-    onClick: () -> Unit
-) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.5.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(WarmAmber.copy(alpha = 0.1f))
-            ) {
-                Text(
-                    text = "⚠️",
-                    fontSize = 14.sp
-                )
-            }
-
-            Spacer(modifier = Modifier.width(10.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = student.studentName,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    text = student.reason,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
-                modifier = Modifier.size(14.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun SystemMonitoringBanner(
-    alerts: List<SystemMonitoringAlert>,
-    modifier: Modifier = Modifier
-) {
-    if (alerts.isEmpty()) return
-
-    val latestAlert = alerts.first()
-    val totalCount = alerts.size
-
-    Card(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("system_monitoring_banner"),
-        shape = RoundedCornerShape(Dimens.Radius16),
-        colors = CardDefaults.cardColors(
-            containerColor = DangerRed.copy(alpha = 0.08f)
-        ),
-        border = BorderStroke(1.dp, DangerRed.copy(alpha = 0.25f))
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(Dimens.Spacing16),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(DangerRed.copy(alpha = 0.15f))
-            ) {
-                Icon(
-                    imageVector = Icons.Default.ErrorOutline,
-                    contentDescription = "تنبيه بالنظام",
-                    tint = DangerRed,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.width(Dimens.Spacing12))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = if (totalCount > 1) "تنبيه بالنظام ($totalCount تنبيهات)" else "تنبيه بالنظام",
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = DangerRed
-                )
-
-                Spacer(modifier = Modifier.height(2.dp))
-
-                val alertMessage = latestAlert.message.ifBlank {
-                    "يوجد تنبيه متعلق بخدمات النظام يتطلب متابعتك."
-                }
-
-                Text(
-                    text = alertMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (latestAlert.failureCount > 0) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "عدد حالات الفشل: ${latestAlert.failureCount}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = DangerRed
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.85f)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(palette.surfaceMuted)
                     )
+                    if (idx == 0) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.surfaceMuted)
+                        )
+                    }
                 }
             }
         }
     }
 }
-

@@ -67,3 +67,22 @@ data class PaymentTransactionEntity(
     val paidAt: String,
     val createdAt: Long
 )
+
+@Entity(
+    tableName = "grade_monthly_fees",
+    primaryKeys = ["teacherId", "gradeId"],
+    indices = [
+        Index(value = ["teacherId"])
+    ]
+)
+data class GradeMonthlyFeeEntity(
+    val teacherId: String,
+    val gradeId: String,
+    val organizationId: String? = null,
+    val monthlyFee: Double,
+    val syncStatus: String,
+    val lastError: String? = null,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+

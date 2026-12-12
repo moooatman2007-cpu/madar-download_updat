@@ -80,6 +80,37 @@ class StudentRecordAnalyzerTest {
     }
 
     @Test
+    fun overviewMetricsCombineAttendanceAssessmentsHomeworkAndOutstandingPayments() {
+        val metrics = StudentRecordAnalyzer.overviewMetrics(
+            today = today,
+            attendance = listOf(
+                Attendance(attendanceId = "a1", studentId = "s", date = "2026-12-01", status = AttendanceStatus.PRESENT),
+                Attendance(attendanceId = "a2", studentId = "s", date = "2026-12-02", status = AttendanceStatus.LATE),
+                Attendance(attendanceId = "a3", studentId = "s", date = "2026-12-03", status = AttendanceStatus.ABSENT),
+                absent("2026-10-01")
+            ),
+            exams = listOf(exam("2026-12-01", 80.0)),
+            recitations = emptyList(),
+            homework = listOf(
+                Homework(homeworkId = "h1", studentId = "s", date = "2026-12-01", title = "واجب", status = HomeworkStatus.COMPLETED),
+                Homework(homeworkId = "h2", studentId = "s", date = "2026-12-02", title = "واجب", status = HomeworkStatus.PENDING)
+            ),
+            payments = listOf(
+                LessonPayment(studentId = "s", year = 2026, month = 11, amount = 200.0, paidAmount = 50.0),
+                LessonPayment(studentId = "s", year = 2026, month = 12, amount = 100.0, paidAmount = 20.0)
+            )
+        )
+        assertEquals(66, metrics.attendanceRate)
+        assertEquals(2, metrics.attendancePresent)
+        assertEquals(1, metrics.attendanceAbsent)
+        assertEquals(80, metrics.examAverage)
+        assertEquals(50, metrics.homeworkRate)
+        assertEquals(2, metrics.homeworkTotal)
+        assertEquals(230.0, metrics.paymentRemaining, 0.001)
+        assertEquals(1, metrics.overduePaymentMonths)
+    }
+
+    @Test
     fun schoolYearStartsInSeptemberAndNotesAreNewestFirst() {
         val months = StudentRecordAnalyzer.schoolYear(
             today, listOf(absent("2026-08-30"), absent("2026-09-02")), listOf(exam("2026-11-01", 80.0)), emptyList(), emptyList()

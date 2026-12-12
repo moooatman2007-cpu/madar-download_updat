@@ -1,17 +1,60 @@
 package com.example.ui.reports
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.CalendarToday
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.HowToReg
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Summarize
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,446 +65,561 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.core.model.NotificationDeliveryStatus
-import com.example.ui.theme.*
-import java.time.format.DateTimeFormatter
+import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.DangerRed
+import com.example.ui.theme.Dimens
+import com.example.ui.theme.EmeraldGreen
+import com.example.ui.theme.PrimaryIndigo
 import java.util.Locale
 
 @Composable
-fun ReportsDashboardSection(
+fun CompactTeacherSnapshotCard(
     summary: DashboardSummaryData,
-    lastBatchSummary: NotificationBatchSummary?,
+    currentMonthFinance: FinanceSummaryData,
+    privacy: FinancialPrivacyUiState,
+    isExpanded: Boolean,
+    pendingFollowUpCount: Int,
+    onToggleExpand: () -> Unit,
+    onOpenQuickActionsHub: () -> Unit,
+    onUnlockFinance: () -> Unit,
     onPickDateClick: () -> Unit,
-    onDismissBatchSummary: () -> Unit,
-    onRefreshBatchStatus: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val formattedDate = remember(summary.date) {
-        val formatter = DateTimeFormatter.ofPattern("EEEE، d MMMM yyyy", Locale.forLanguageTag("ar"))
-        summary.date.format(formatter)
+    val canRevealFinance = privacy.isUnlocked
+    val collectionDisplay = when {
+        canRevealFinance && currentMonthFinance.hasRecordsForMonth ->
+            "${formatCurrencyCompact(currentMonthFinance.totalCollected)} ج.م"
+        canRevealFinance -> "لا سجلات"
+        else -> "••••••"
+    }
+    val attendanceDisplay = if (summary.totalStudents > 0 &&
+        (summary.presentCount + summary.absentCount + summary.excusedCount) > 0
+    ) {
+        "${summary.attendanceRate.toInt()}%"
+    } else {
+        "—"
     }
 
-    Column(
+    Card(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("reports_dashboard_section"),
-        verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
+            .testTag("compact_snapshot_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
     ) {
-        // 1. Primary Hero Dashboard Card
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(Dimens.Radius20),
-            colors = CardDefaults.cardColors(containerColor = DarkNavyCard),
-            elevation = CardDefaults.cardElevation(defaultElevation = Dimens.ElevationMedium)
-        ) {
-            Column(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Compact always-visible header strip
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(Dimens.Spacing16),
-                verticalArrangement = Arrangement.spacedBy(Dimens.Spacing14)
+                    .clickable(onClick = onToggleExpand)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "لوحة الملخص اليومي",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
-                            color = Color.White
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = formattedDate,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.78f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                SnapshotChipMetric(
+                    label = "الطلاب",
+                    value = summary.totalStudents.toString(),
+                    accent = PrimaryIndigo,
+                    modifier = Modifier.weight(1f)
+                )
+                SnapshotChipMetric(
+                    label = "المجموعات",
+                    value = summary.totalGroups.toString(),
+                    accent = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.weight(1f)
+                )
+                SnapshotChipMetric(
+                    label = "حضور اليوم",
+                    value = attendanceDisplay,
+                    accent = EmeraldGreen,
+                    modifier = Modifier.weight(1f)
+                )
+                SnapshotChipMetric(
+                    label = "التحصيل",
+                    value = collectionDisplay,
+                    accent = AmberWarning,
+                    isMasked = !canRevealFinance,
+                    modifier = Modifier.weight(1.15f)
+                )
+                Icon(
+                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (isExpanded) "إخفاء التفاصيل" else "عرض التفاصيل",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
 
-                    Surface(
-                        shape = RoundedCornerShape(Dimens.Radius12),
-                        color = Color.White.copy(alpha = 0.12f),
-                        modifier = Modifier
-                            .defaultMinSize(minHeight = 48.dp)
-                            .clip(RoundedCornerShape(Dimens.Radius12))
-                            .clickable(onClick = onPickDateClick)
-                            .testTag("dashboard_date_picker_chip")
+            AnimatedVisibility(
+                visible = isExpanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.CalendarToday,
-                                contentDescription = "اختيار التاريخ",
-                                tint = Color.White,
+                                Icons.Default.CalendarToday,
+                                contentDescription = null,
+                                tint = PrimaryIndigo,
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "تغيير اليوم",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
+                                text = "تاريخ المتابعة: ${summary.date}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                        TextButton(
+                            onClick = onPickDateClick,
+                            modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                        ) {
+                            Text("تغيير التاريخ", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenQuickActionsHub,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 44.dp)
+                                .testTag("snapshot_quick_actions_button")
+                        ) {
+                            Icon(
+                                Icons.Default.NotificationsActive,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (pendingFollowUpCount > 0) "إجراءات المتابعة ($pendingFollowUpCount)" else "إجراءات المتابعة",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!canRevealFinance) {
+                            OutlinedButton(
+                                onClick = onUnlockFinance,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = AmberWarning),
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("إظهار المالية", style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = EmeraldGreen.copy(alpha = 0.12f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(Icons.Default.LockOpen, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(15.dp))
+                                    Text(
+                                        text = if (currentMonthFinance.hasRecordsForMonth) "${currentMonthFinance.collectionRate.toInt()}% تحصيل" else "لا مدفوعات",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = EmeraldGreen,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-
-                // Total Entities Row
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(Dimens.Radius12))
-                        .background(Color.White.copy(alpha = 0.07f))
-                        .padding(vertical = 10.dp, horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DashboardEntityCounter(
-                        label = "الطلاب",
-                        count = summary.totalStudents,
-                        icon = Icons.Default.People,
-                        tint = Color.White,
-                        tag = "dashboard_total_students"
-                    )
-                    VerticalDivider(
-                        modifier = Modifier.height(28.dp),
-                        color = Color.White.copy(alpha = 0.15f)
-                    )
-                    DashboardEntityCounter(
-                        label = "المجموعات",
-                        count = summary.totalGroups,
-                        icon = Icons.Default.Groups,
-                        tint = PrimaryIndigoDark,
-                        tag = "dashboard_total_groups"
-                    )
-                    VerticalDivider(
-                        modifier = Modifier.height(28.dp),
-                        color = Color.White.copy(alpha = 0.15f)
-                    )
-                    DashboardEntityCounter(
-                        label = "الصفوف",
-                        count = summary.totalGrades,
-                        icon = Icons.Default.School,
-                        tint = WarmAmberLight,
-                        tag = "dashboard_total_grades"
-                    )
-                }
-
-                // Segmented Attendance Distribution Chart Bar
-                AttendanceBreakdownBar(
-                    summary = summary,
-                    modifier = Modifier.fillMaxWidth()
-                )
             }
-        }
-
-        // 2. Three Quick Attendance / Absence Stat Cards
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(Dimens.Spacing8)
-        ) {
-            DashboardStatMiniCard(
-                label = "حاضر",
-                count = summary.presentCount,
-                accentColor = EmeraldGreen,
-                bgTint = EmeraldGreenLight,
-                icon = Icons.Default.CheckCircle,
-                tag = "dashboard_present_card",
-                modifier = Modifier.weight(1f)
-            )
-            DashboardStatMiniCard(
-                label = "غائب",
-                count = summary.absentCount,
-                accentColor = DangerRed,
-                bgTint = DangerRedLight,
-                icon = Icons.Default.Cancel,
-                tag = "dashboard_absent_card",
-                modifier = Modifier.weight(1f)
-            )
-            DashboardStatMiniCard(
-                label = "لم يسجل",
-                count = summary.noRecordCount,
-                accentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                bgTint = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                icon = Icons.Default.Schedule,
-                tag = "dashboard_norecord_card",
-                modifier = Modifier.weight(1f)
-            )
-        }
-
-        // 3. Batch Delivery Status Summary Banner (shown after manual sends)
-        lastBatchSummary?.let { batch ->
-            BatchDeliveryStatusBanner(
-                summary = batch,
-                onDismiss = onDismissBatchSummary,
-                onRefresh = onRefreshBatchStatus
-            )
         }
     }
 }
 
 @Composable
-private fun DashboardEntityCounter(
+private fun SnapshotChipMetric(
     label: String,
-    count: Int,
-    icon: ImageVector,
-    tint: Color,
-    tag: String
+    value: String,
+    accent: Color,
+    isMasked: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     Column(
+        modifier = modifier,
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.testTag(tag)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
-            Text(
-                text = "$count",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Black),
-                color = Color.White
-            )
-        }
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Black,
+            color = if (isMasked) MaterialTheme.colorScheme.onSurfaceVariant else accent,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White.copy(alpha = 0.72f)
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-private fun AttendanceBreakdownBar(
-    summary: DashboardSummaryData,
+fun ReportsSectionTabBar(
+    selectedSection: ReportsSection,
+    onSelectSection: (ReportsSection) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val total = summary.totalStudents.coerceAtLeast(1)
-    val presentFraction = summary.presentCount.toFloat() / total
-    val absentFraction = summary.absentCount.toFloat() / total
-    val excusedFraction = summary.excusedCount.toFloat() / total
-    val rateText = String.format(Locale.US, "%.0f%%", summary.attendanceRate)
+    val scrollState = rememberScrollState()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(scrollState)
+            .testTag("reports_section_tabs"),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        ReportsSection.entries.forEach { section ->
+            val isSelected = selectedSection == section
+            val icon = when (section) {
+                ReportsSection.ATTENDANCE -> Icons.Default.HowToReg
+                ReportsSection.PERFORMANCE -> Icons.AutoMirrored.Filled.TrendingUp
+                ReportsSection.STUDENTS -> Icons.Default.Person
+                ReportsSection.TOP_AND_AT_RISK -> Icons.Default.EmojiEvents
+                ReportsSection.FINANCE -> Icons.Default.AccountBalanceWallet
+                ReportsSection.MONTHLY_EXPORT -> Icons.Default.Summarize
+            }
+            val bgColor = if (isSelected) PrimaryIndigo else MaterialTheme.colorScheme.surfaceContainerLow
+            val contentColor = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+            val border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "توزيع الحضور اليوم",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = Color.White.copy(alpha = 0.9f)
-            )
-            Text(
-                text = "نسبة الحضور: $rateText",
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = EmeraldGreenLight
-            )
+            Surface(
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable { onSelectSection(section) }
+                    .testTag("reports_tab_${section.name.lowercase(Locale.ROOT)}"),
+                shape = RoundedCornerShape(14.dp),
+                color = bgColor,
+                border = border
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = contentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = section.titleAr,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                        color = contentColor,
+                        maxLines = 1
+                    )
+                }
+            }
         }
+    }
+}
 
+@Composable
+fun BatchDeliveryStatusBanner(
+    batch: NotificationBatchSummary,
+    onDismiss: () -> Unit,
+    onRefresh: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isSuccess = batch.deliveryStatus == NotificationDeliveryStatus.SENT
+    val isFailed = batch.deliveryStatus == NotificationDeliveryStatus.FAILED ||
+        batch.deliveryStatus == NotificationDeliveryStatus.NO_PHONE
+    val tintColor = when {
+        isSuccess -> EmeraldGreen
+        isFailed -> DangerRed
+        else -> AmberWarning
+    }
+    val icon = when {
+        isSuccess -> Icons.Default.CheckCircle
+        isFailed -> Icons.Default.ErrorOutline
+        else -> Icons.Default.Schedule
+    }
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("batch_delivery_banner"),
+        shape = RoundedCornerShape(14.dp),
+        color = tintColor.copy(alpha = 0.10f),
+        border = BorderStroke(1.dp, tintColor.copy(alpha = 0.35f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(icon, contentDescription = null, tint = tintColor, modifier = Modifier.size(20.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = batch.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "وصل: ${batch.deviceDeliveredCount} • خادم: ${batch.serverSentCount} • معلق: ${batch.pendingDeliveryCount} • فشل: ${batch.failedCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (!isSuccess) {
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "تحديث الحالة", tint = tintColor, modifier = Modifier.size(18.dp))
+                }
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "إغلاق", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            }
+        }
+    }
+}
+
+@Composable
+fun AttendanceBreakdownBar(
+    presentCount: Int,
+    absentCount: Int,
+    excusedCount: Int = 0,
+    noRecordCount: Int,
+    totalStudents: Int,
+    modifier: Modifier = Modifier
+) {
+    val safeTotal = totalStudents.coerceAtLeast(presentCount + absentCount + excusedCount + noRecordCount).coerceAtLeast(1)
+    val presentFraction = presentCount.toFloat() / safeTotal
+    val absentFraction = absentCount.toFloat() / safeTotal
+    val excusedFraction = excusedCount.toFloat() / safeTotal
+    val noRecordFraction = noRecordCount.toFloat() / safeTotal
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Segmented horizontal distribution bar
+        val neutralColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(10.dp)
-                .clip(RoundedCornerShape(6.dp))
+                .height(14.dp)
+                .clip(RoundedCornerShape(7.dp))
         ) {
             val w = size.width
             val h = size.height
-            drawRoundRect(
-                color = Color.White.copy(alpha = 0.16f),
-                topLeft = Offset.Zero,
-                size = Size(w, h),
-                cornerRadius = CornerRadius(h / 2f, h / 2f)
-            )
-            if (summary.totalStudents > 0) {
-                var offsetX = 0f
-                val presentW = w * presentFraction
-                if (presentW > 0f) {
-                    drawRect(color = EmeraldGreen, topLeft = Offset(offsetX, 0f), size = Size(presentW, h))
-                    offsetX += presentW
-                }
-                val excusedW = w * excusedFraction
-                if (excusedW > 0f) {
-                    drawRect(color = ElectricBlue, topLeft = Offset(offsetX, 0f), size = Size(excusedW, h))
-                    offsetX += excusedW
-                }
-                val absentW = w * absentFraction
-                if (absentW > 0f) {
-                    drawRect(color = DangerRed, topLeft = Offset(offsetX, 0f), size = Size(absentW, h))
-                }
+            var startX = 0f
+            fun drawSeg(fraction: Float, color: Color) {
+                if (fraction <= 0f) return
+                val segW = w * fraction
+                drawRect(color = color, topLeft = Offset(startX, 0f), size = Size(segW, h))
+                startX += segW
             }
+            drawSeg(presentFraction, EmeraldGreen)
+            drawSeg(absentFraction, DangerRed)
+            drawSeg(excusedFraction, AmberWarning)
+            drawSeg(noRecordFraction, neutralColor)
         }
 
+        // Single non-duplicated legend row with counts
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            BreakdownLegendDot(label = "حاضر (${summary.presentCount})", color = EmeraldGreen)
-            BreakdownLegendDot(label = "غائب (${summary.absentCount})", color = DangerRed)
-            if (summary.excusedCount > 0) {
-                BreakdownLegendDot(label = "بعذر (${summary.excusedCount})", color = ElectricBlue)
+            BreakdownLegendItem("حاضر", presentCount, EmeraldGreen)
+            BreakdownLegendItem("غائب", absentCount, DangerRed)
+            if (excusedCount > 0) {
+                BreakdownLegendItem("بعذر", excusedCount, AmberWarning)
             }
-            BreakdownLegendDot(label = "لم يسجل (${summary.noRecordCount})", color = Color.White.copy(alpha = 0.55f))
+            BreakdownLegendItem("غير مسجل", noRecordCount, MaterialTheme.colorScheme.outline)
         }
     }
 }
 
 @Composable
-private fun BreakdownLegendDot(label: String, color: Color) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
-        Text(text = label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.85f))
+private fun BreakdownLegendItem(
+    label: String,
+    count: Int,
+    color: Color
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(color)
+        )
+        Text(
+            text = "$label: $count",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
 @Composable
-private fun DashboardStatMiniCard(
-    label: String,
-    count: Int,
-    accentColor: Color,
-    bgTint: Color,
-    icon: ImageVector,
-    tag: String,
+fun ReportsEmptyStateCard(
+    icon: ImageVector = Icons.Default.Groups,
+    title: String,
+    subtitle: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Card(
-        modifier = modifier.testTag(tag),
-        shape = RoundedCornerShape(Dimens.Radius16),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(Dimens.Spacing12),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Surface(
+                shape = CircleShape,
+                color = PrimaryIndigo.copy(alpha = 0.1f),
+                modifier = Modifier.size(52.dp)
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(bgTint)
-                ) {
-                    Icon(icon, contentDescription = label, tint = accentColor, modifier = Modifier.size(16.dp))
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(icon, contentDescription = null, tint = PrimaryIndigo, modifier = Modifier.size(26.dp))
                 }
-                Text(
-                    text = "$count",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
-                    color = accentColor
-                )
             }
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
             )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            if (actionLabel != null && onAction != null) {
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = onAction,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Text(actionLabel)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun BatchDeliveryStatusBanner(
-    summary: NotificationBatchSummary,
-    onDismiss: () -> Unit,
-    onRefresh: () -> Unit
+fun ReportsMiniBarChart(
+    items: List<Triple<String, Float?, Color>>,
+    modifier: Modifier = Modifier
 ) {
-    val isSuccess = summary.deliveryStatus == NotificationDeliveryStatus.SENT
-    val accent = when (summary.deliveryStatus) {
-        NotificationDeliveryStatus.SENT -> EmeraldGreen
-        NotificationDeliveryStatus.ALREADY_SENT -> PrimaryIndigo
-        NotificationDeliveryStatus.NO_ELIGIBLE_EVENT, NotificationDeliveryStatus.NO_PHONE -> WarmAmber
-        NotificationDeliveryStatus.FAILED -> DangerRed
-        else -> PrimaryIndigo
-    }
-    val bg = accent.copy(alpha = 0.08f)
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("batch_delivery_summary_banner"),
-        shape = RoundedCornerShape(Dimens.Radius12),
-        colors = CardDefaults.cardColors(containerColor = bg),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f))
+    val trackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(Dimens.Spacing12),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = if (isSuccess) Icons.Default.CheckCircle else Icons.Default.Info,
-                        contentDescription = null,
-                        tint = accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = summary.message,
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                }
-                if (summary.deliveryStatus != NotificationDeliveryStatus.SENT &&
-                    (summary.pendingDeliveryCount > 0 || summary.serverSentCount > 0)
-                ) {
-                    IconButton(
-                        onClick = onRefresh,
-                        modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "تحديث حالة وصول الإشعارات", tint = MaterialTheme.colorScheme.primary)
-                    }
-                }
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "إغلاق الملخص", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-
+        items.forEach { (label, value, color) ->
+            val pct = value?.coerceIn(0f, 100f)
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("مسجل: ${summary.createdCount + summary.alreadyExistsCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("وصل للجهاز: ${summary.deviceDeliveredCount}", style = MaterialTheme.typography.labelSmall, color = EmeraldGreen)
-                    Text("أرسل للخادم: ${summary.serverSentCount}", style = MaterialTheme.typography.labelSmall, color = PrimaryIndigo)
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (pct != null) "${pct.toInt()}%" else "لا توجد بيانات",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (pct != null) color else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
                 ) {
-                    Text("قيد التأكيد: ${summary.pendingDeliveryCount}", style = MaterialTheme.typography.labelSmall, color = WarmAmber)
-                    Text("فشل/مفقود: ${summary.failedCount + summary.missingDeliveryCount}", style = MaterialTheme.typography.labelSmall, color = DangerRed)
-                    Text("متخطى: ${summary.skippedCount}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                    drawRoundRect(color = trackColor, size = size, cornerRadius = radius)
+                    if (pct != null && pct > 0f) {
+                        val fillW = (size.width * (pct / 100f)).coerceAtLeast(size.height)
+                        drawRoundRect(
+                            color = color,
+                            size = Size(fillW.coerceAtMost(size.width), size.height),
+                            cornerRadius = radius
+                        )
+                    }
                 }
             }
         }
+    }
+}
+
+internal fun formatCurrencyCompact(value: Double): String {
+    return if (value % 1.0 == 0.0) {
+        String.format(Locale.US, "%,.0f", value)
+    } else {
+        String.format(Locale.US, "%,.2f", value)
     }
 }

@@ -2,62 +2,58 @@ package com.example.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.core.model.Grade
-import com.example.core.model.Teacher
-import com.example.core.model.TeacherStats
-import com.example.core.model.Student
+import com.example.core.model.ArabicDateTimeFormatter
 import com.example.core.model.Attendance
 import com.example.core.model.AttendanceStatus
-import com.example.core.model.Recitation
+import com.example.core.model.EducationalStages
 import com.example.core.model.Exam
+import com.example.core.model.Grade
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
-import com.example.core.model.GroupDayMapper
 import com.example.core.model.Homework
-import com.example.core.model.HomeworkStatus
+import com.example.core.model.LessonPayment
+import com.example.core.model.LessonSession
+import com.example.core.model.PendingRecitationNotificationDto
+import com.example.core.model.Recitation
+import com.example.core.model.Student
+import com.example.core.model.Teacher
+import com.example.core.model.TeacherStats
+import com.example.data.local.DatabaseProvider
+import com.example.data.local.dao.OutboxDao
 import com.example.data.repository.AttendanceRepository
 import com.example.data.repository.ExamRepository
 import com.example.data.repository.GradeRepository
+import com.example.data.repository.GroupRepository
+import com.example.data.repository.HomeworkRepository
+import com.example.data.repository.LessonSessionRepository
+import com.example.data.repository.NotificationEventRepository
+import com.example.data.repository.PaymentRepository
 import com.example.data.repository.RecitationRepository
 import com.example.data.repository.RepositoryProvider
-import com.example.data.repository.SettingsRepository
 import com.example.data.repository.StudentRepository
 import com.example.data.repository.TeacherRepository
+import com.example.data.security.FinancialPrivacyPinManager
+import com.example.data.sync.OutboxSyncScheduler
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
 import java.time.LocalDate
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
-
-data class FollowUpStudent(
-    val studentId: String,
-    val studentName: String,
-    val reason: String
-)
-
-data class TodayGroup(
-    val id: String,
-    val name: String,
-    val gradeName: String,
-    val startTime: String,
-    val endTime: String,
-    val location: String?,
-    val studentCount: Int
-)
+import java.time.LocalTime
+import java.time.ZoneId
 
 data class HomeUiState(
     val isLoading: Boolean = false,
@@ -65,6 +61,8 @@ data class HomeUiState(
     val stats: TeacherStats = TeacherStats(),
     val teacherName: String = "",
     val avatarUrl: String? = null,
+    val teacherSubjectOrCenter: String? = null,
+    val greetingText: String = "أهلاً بك",
     val currentDate: String = "",
     val todayPresentCount: Int = 0,
     val todayAbsentCount: Int = 0,
@@ -73,7 +71,15 @@ data class HomeUiState(
     val recitationsThisMonth: Int = 0,
     val examsThisMonth: Int = 0,
     val followUpStudents: List<FollowUpStudent> = emptyList(),
+    val totalFollowUpCount: Int = 0,
     val todayGroups: List<TodayGroup> = emptyList(),
+    val dailyTasksSummary: DailyTasksSummary = DailyTasksSummary(),
+    val pendingRecitationsCount: Int = 0,
+    val pendingOutboxCount: Int = 0,
+    val failedOutboxCount: Int = 0,
+    val isDeviceOnline: Boolean = true,
+    val connectivityState: ConnectivityBadgeState = ConnectivityBadgeState.ONLINE_SYNCED,
+    val hasScheduledGroupsToday: Boolean = false,
     val errorMessage: String? = null,
     val isOfflineError: Boolean = false
 )
@@ -84,15 +90,29 @@ class HomeViewModel(
     private val attendanceRepository: AttendanceRepository = RepositoryProvider.attendanceRepository,
     private val recitationRepository: RecitationRepository = RepositoryProvider.recitationRepository,
     private val examRepository: ExamRepository = RepositoryProvider.examRepository,
-    private val homeworkRepository: com.example.data.repository.HomeworkRepository = RepositoryProvider.homeworkRepository,
-    private val groupRepository: com.example.data.repository.GroupRepository = RepositoryProvider.groupRepository,
-    private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository
+    private val homeworkRepository: HomeworkRepository = RepositoryProvider.homeworkRepository,
+    private val groupRepository: GroupRepository = RepositoryProvider.groupRepository,
+    private val teacherRepository: TeacherRepository = RepositoryProvider.teacherRepository,
+    private val paymentRepository: PaymentRepository = RepositoryProvider.paymentRepository,
+    private val notificationEventRepository: NotificationEventRepository = RepositoryProvider.notificationEventRepository,
+    private val lessonSessionRepository: LessonSessionRepository? = null,
+    private val pinManager: FinancialPrivacyPinManager? = RepositoryProvider.financialPrivacyPinManager,
+    private val outboxDaoProvider: () -> OutboxDao? = {
+        runCatching { DatabaseProvider.getDatabase().outboxDao() }.getOrNull()
+    },
+    private val isOnlineFlow: Flow<Boolean>? = null,
+    private val cairoDateProvider: () -> LocalDate = { LocalDate.now(ZoneId.of("Africa/Cairo")) },
+    private val cairoTimeProvider: () -> LocalTime = { LocalTime.now(ZoneId.of("Africa/Cairo")) }
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(HomeUiState(isLoading = true))
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     private val _loadError = MutableStateFlow<Pair<String?, Boolean>>(null to false)
+    private val _remoteTodayAttendance = MutableStateFlow<Pair<Int, Int>?>(null)
+    private val _monthlyCounters = MutableStateFlow(0 to 0)
+    private val _pendingRecitations = MutableStateFlow<List<PendingRecitationNotificationDto>>(emptyList())
+    private val _openSystemAlertsCount = MutableStateFlow(0)
     private var streamsStarted = false
 
     init {
@@ -103,18 +123,43 @@ class HomeViewModel(
         loadData()
     }
 
-    fun loadData() {
-        val dateFormat = SimpleDateFormat("EEEE، d MMMM yyyy", Locale.forLanguageTag("ar"))
-        val todayStr = dateFormat.format(Date())
+    fun triggerOutboxSync() {
+        runCatching { OutboxSyncScheduler.scheduleSync() }
+    }
 
-        val calendar = Calendar.getInstance(java.util.TimeZone.getTimeZone("Africa/Cairo"))
-        val currentYear = calendar.get(Calendar.YEAR)
-        val currentMonth = calendar.get(Calendar.MONTH) + 1
+    fun updateOpenSystemAlertsCount(count: Int) {
+        val normalized = count.coerceAtLeast(0)
+        if (_openSystemAlertsCount.value != normalized) {
+            _openSystemAlertsCount.value = normalized
+        }
+    }
+
+    fun loadData() {
+        val today = cairoDateProvider()
+        val nowTime = cairoTimeProvider()
+        val todayStr = ArabicDateTimeFormatter.formatDateHeaderAr(today)
+        val greeting = DailyTaskEngine.greetingForHour(nowTime.hour)
+        val currentYear = today.year
+        val currentMonth = today.monthValue
 
         _loadError.value = null to false
-        _uiState.update { it.copy(currentDate = todayStr, isLoading = true, errorMessage = null, isOfflineError = false) }
+        _uiState.update {
+            it.copy(
+                currentDate = todayStr,
+                greetingText = greeting,
+                isLoading = true,
+                errorMessage = null,
+                isOfflineError = false
+            )
+        }
 
-        // 1. Fetch teacher, counts, and core collections directly from Supabase
+        val resolvedSessionRepo = lessonSessionRepository
+            ?: runCatching {
+                DatabaseProvider.getDatabase()
+                LessonSessionRepository()
+            }.getOrNull()
+
+        // 1. Fetch teacher, counts, and core collections from backend
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val teacherDeferred = async { runCatching { teacherRepository.fetchCurrentTeacher() } }
@@ -133,18 +178,35 @@ class HomeViewModel(
                 val groupsDeferred = teacher?.id?.takeIf { it.isNotBlank() }?.let { teacherId ->
                     async { groupRepository.refreshGroups(teacherId) }
                 }
+                val sessionsDeferred = teacher?.id?.takeIf { it.isNotBlank() }?.let { teacherId ->
+                    resolvedSessionRepo?.let { repo ->
+                        async { runCatching { repo.refreshSessions(teacherId, today.toString(), today.toString()) } }
+                    }
+                }
                 val attListDeferred = async { attendanceRepository.refreshAllAttendanceForTeacher() }
                 val recListDeferred = async { recitationRepository.refreshAllRecitationsForTeacher() }
                 val exListDeferred = async { examRepository.refreshAllExamsForTeacher() }
                 val hwListDeferred = async { homeworkRepository.refreshHomeworkForTeacher() }
+                val paymentsDeferred = async {
+                    runCatching { paymentRepository.fetchMonthlyPaymentsResult(currentYear, currentMonth) }
+                }
+                val pendingRecsDeferred = async {
+                    runCatching { notificationEventRepository.getPendingRecitations() }
+                }
 
                 val gradesRes = gradesDeferred.await()
                 val studentsRes = studentsDeferred.await()
                 val groupsRes = groupsDeferred?.await()
+                sessionsDeferred?.await()
                 attListDeferred.await()
                 recListDeferred.await()
                 exListDeferred.await()
                 hwListDeferred.await()
+                paymentsDeferred.await()
+                pendingRecsDeferred.await()
+                    .getOrNull()
+                    ?.getOrNull()
+                    ?.let { list -> _pendingRecitations.value = list }
 
                 val firstFailure = listOfNotNull(
                     teacherRes.exceptionOrNull(),
@@ -162,19 +224,30 @@ class HomeViewModel(
                     _loadError.value = null to false
                 }
 
+                todayAttRes.getOrNull()?.let { _remoteTodayAttendance.value = it }
                 val (todayPresent, todayAbsent) = todayAttRes.getOrElse { 0 to 0 }
                 val recThisMonth = recCountRes.getOrElse { 0 }
                 val exThisMonth = exCountRes.getOrElse { 0 }
+                _monthlyCounters.value = recThisMonth to exThisMonth
+
                 val teacherName = teacher?.fullName?.ifBlank { null } ?: teacher?.email ?: ""
+                val subjectOrCenter = listOfNotNull(
+                    teacher?.subject?.takeIf { it.isNotBlank() },
+                    teacher?.centerName?.takeIf { it.isNotBlank() }
+                ).joinToString(" • ").ifBlank { null }
+
                 _uiState.update { current ->
                     val notRecorded = (current.stats.totalStudents - (todayPresent + todayAbsent)).coerceAtLeast(0)
                     val totalRecorded = todayPresent + todayAbsent
-                    val attendancePct = if (current.stats.totalStudents > 0) (totalRecorded.toFloat() / current.stats.totalStudents.toFloat()) * 100f else 0f
+                    val attendancePct = if (current.stats.totalStudents > 0) {
+                        (totalRecorded.toFloat() / current.stats.totalStudents.toFloat()) * 100f
+                    } else 0f
                     val (errMsg, isOff) = _loadError.value
                     current.copy(
                         isLoading = false,
                         teacherName = if (current.teacherName.isBlank()) teacherName else current.teacherName,
                         avatarUrl = current.avatarUrl ?: teacher?.avatarUrl,
+                        teacherSubjectOrCenter = current.teacherSubjectOrCenter ?: subjectOrCenter,
                         todayPresentCount = todayPresent,
                         todayAbsentCount = todayAbsent,
                         todayNotRecordedCount = notRecorded,
@@ -186,7 +259,7 @@ class HomeViewModel(
                     )
                 }
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (e is CancellationException) throw e
                 _loadError.value = e.toArabicErrorMessage() to e.isOfflineOrNetworkError()
                 _uiState.update {
                     it.copy(
@@ -201,9 +274,9 @@ class HomeViewModel(
         if (streamsStarted) return
         streamsStarted = true
 
-        // 2. Observe reactive local Room streams immediately (Stale-While-Revalidate)
+        // 2. Observe reactive Room / repository streams immediately
         viewModelScope.launch {
-            val firstFive = combine(
+            val bundle1Flow = combine(
                 gradeRepository.getGrades(),
                 studentRepository.getStats(),
                 teacherRepository.getCurrentTeacher(),
@@ -214,103 +287,210 @@ class HomeViewModel(
             }
 
             @OptIn(ExperimentalCoroutinesApi::class)
-            val groupsAndDaysFlow = teacherRepository.getCurrentTeacher().flatMapLatest { teacher ->
-                if (teacher != null) {
+            val groupsDaysAndSessionsFlow = teacherRepository.getCurrentTeacher().flatMapLatest { teacher ->
+                if (teacher != null && teacher.id.isNotBlank()) {
+                    val sessionsFlow = (resolvedSessionRepo?.observeSessions(teacher.id) ?: flowOf(emptyList()))
+                        .onStart { emit(emptyList()) }
+                        .catch { emit(emptyList()) }
                     combine(
                         groupRepository.observeGroups(teacher.id),
-                        groupRepository.observeAllGroupDays(teacher.id)
-                    ) { groups, days ->
-                        Pair(groups, days)
+                        groupRepository.observeAllGroupDays(teacher.id),
+                        sessionsFlow
+                    ) { groups, days, sessions ->
+                        Triple(groups, days, sessions)
                     }
                 } else {
-                    flowOf(Pair(emptyList(), emptyList()))
+                    flowOf(Triple(emptyList(), emptyList(), emptyList()))
                 }
             }
 
-            val lastThree = combine(
+            val paymentsFlow = paymentRepository.observeAllPaymentsForTeacher()
+                .onStart { emit(emptyList()) }
+                .catch { emit(emptyList()) }
+
+            val bundle2Flow = combine(
                 recitationRepository.getAllRecitationsForTeacher(),
                 examRepository.getAllExamsForTeacher(),
                 homeworkRepository.getHomeworkForTeacher(),
-                groupsAndDaysFlow
-            ) { recitations, exams, homework, (groups, days) ->
-                DataBundle2(recitations, exams, homework, groups, days)
+                groupsDaysAndSessionsFlow,
+                paymentsFlow
+            ) { recitations, exams, homework, gds, payments ->
+                DataBundle2(
+                    recitations = recitations,
+                    exams = exams,
+                    homework = homework,
+                    groups = gds.first,
+                    groupDays = gds.second,
+                    lessonSessions = gds.third,
+                    payments = payments
+                )
             }
 
-            combine(firstFive, lastThree, _loadError) { b1, b2, (errMsg, isOffline) ->
-                val liveGrades = b1.liveGrades
-                val stats = b1.stats
-                val liveTeacher = b1.liveTeacher
-                val students = b1.students
-                val attendance = b1.attendance
+            val outboxCountsFlow = runCatching { outboxDaoProvider() }.getOrNull()?.let { dao ->
+                combine(dao.observePendingCount(), dao.observeFailedCount()) { p, f -> p to f }
+                    .onStart { emit(0 to 0) }
+                    .catch { emit(0 to 0) }
+            } ?: flowOf(0 to 0)
 
-                val recitations = b2.recitations
-                val exams = b2.exams
-                val homework = b2.homework
-                val groups = b2.groups
-                val groupDays = b2.groupDays
+            val resolvedOnlineFlow = (isOnlineFlow ?: RepositoryProvider.networkMonitor?.isOnline ?: flowOf(true))
+                .onStart { emit(true) }
+                .catch { emit(true) }
 
-                val currentTeacher = liveTeacher
-                val name = currentTeacher?.fullName?.ifBlank { null } ?: currentTeacher?.email ?: ""
-                val avatar = currentTeacher?.avatarUrl
-                val teacherStage = currentTeacher?.educationalStage
+            val bundle3Flow = combine(
+                _loadError,
+                _pendingRecitations,
+                _openSystemAlertsCount,
+                outboxCountsFlow,
+                resolvedOnlineFlow
+            ) { loadErr, pendingRecs, alertsCount, outboxCounts, online ->
+                DataBundle3(
+                    errorMessage = loadErr.first,
+                    isOfflineError = loadErr.second,
+                    pendingRecitations = pendingRecs,
+                    openAlertsCount = alertsCount,
+                    pendingOutboxCount = outboxCounts.first,
+                    failedOutboxCount = outboxCounts.second,
+                    isDeviceOnline = online
+                )
+            }
 
-                val sourceGrades = liveGrades
+            val remoteAuxFlow = combine(_remoteTodayAttendance, _monthlyCounters) { att, counters ->
+                att to counters
+            }
+
+            combine(bundle1Flow, bundle2Flow, bundle3Flow, remoteAuxFlow) { b1, b2, b3, aux ->
+                val currentDate = cairoDateProvider()
+                val currentTime = cairoTimeProvider()
+                val todayIso = currentDate.toString()
+
+                val teacher = b1.liveTeacher
+                val teacherName = teacher?.fullName?.ifBlank { null } ?: teacher?.email ?: ""
+                val subjectOrCenter = listOfNotNull(
+                    teacher?.subject?.takeIf { it.isNotBlank() },
+                    teacher?.centerName?.takeIf { it.isNotBlank() }
+                ).joinToString(" • ").ifBlank { null }
+                val teacherStage = teacher?.educationalStage
+
                 val filteredGrades = if (!teacherStage.isNullOrBlank()) {
-                    sourceGrades.filter { com.example.core.model.EducationalStages.isGradeMatchingStage(it.name, teacherStage) }
+                    b1.liveGrades.filter { EducationalStages.isGradeMatchingStage(it.name, teacherStage) }
                 } else {
-                    sourceGrades
+                    b1.liveGrades
                 }
                 val updatedGrades = filteredGrades.map { grade ->
-                    grade.copy(studentCount = stats.gradeCounts[grade.id] ?: 0)
+                    grade.copy(studentCount = b1.stats.gradeCounts[grade.id] ?: 0)
                 }.sortedBy { it.displayOrder }
 
-                val followUp = calculateFollowUpStudents(students, attendance, recitations, exams, homework)
+                val activeStudents = b1.students
+                    .filter { it.deletedAt == null }
+                    .distinctBy { it.studentId }
+                val activeStudentIds = activeStudents.mapTo(HashSet()) { it.studentId }
+                val studentNamesById = activeStudents.associate { it.studentId to it.fullName }
 
-                val todayCalendarDay = Calendar.getInstance(java.util.TimeZone.getTimeZone("Africa/Cairo")).get(Calendar.DAY_OF_WEEK)
-                val dayOfWeekArabic = GroupDayMapper.arabicForCalendarDay(todayCalendarDay)
+                val followUpResult = DailyTaskEngine.calculateFollowUpStudents(
+                    students = activeStudents,
+                    attendance = b1.attendance,
+                    recitations = b2.recitations,
+                    exams = b2.exams,
+                    homework = b2.homework,
+                    today = currentDate,
+                    displayLimit = 5
+                )
 
-                val groupsToday = groups.filter { g ->
-                    g.active && groupDays.any { gd ->
-                        gd.groupId == g.id && GroupDayMapper.matchesCalendarDay(gd.dayOfWeek, todayCalendarDay)
-                    }
-                }.map { g ->
-                    val gradeName = updatedGrades.find { gd -> gd.id == g.gradeId }?.name ?: ""
-                    val count = students.count { st -> st.groupId == g.id }
-                    TodayGroup(
-                        id = g.id,
-                        name = g.name,
-                        gradeName = gradeName,
-                        startTime = g.startTime,
-                        endTime = g.endTime,
-                        location = g.location,
-                        studentCount = count
+                val todayGroups = DailyTaskEngine.buildTodayGroups(
+                    teacherId = teacher?.id,
+                    groups = b2.groups,
+                    groupDays = b2.groupDays,
+                    lessonSessions = b2.lessonSessions,
+                    students = activeStudents,
+                    attendance = b1.attendance,
+                    grades = updatedGrades,
+                    today = currentDate,
+                    nowTime = currentTime
+                )
+
+                val currentMonthPayments = b2.payments.filter {
+                    it.year == currentDate.year && it.month == currentDate.monthValue
+                }
+
+                val isPinConfigured = runCatching { pinManager?.isPinConfigured() == true }
+                    .getOrDefault(false)
+
+                val dailyTasksSummary = DailyTaskEngine.buildDailyTasks(
+                    DailyTasksInput(
+                        todayGroups = todayGroups,
+                        followUpResult = followUpResult,
+                        pendingRecitations = b3.pendingRecitations,
+                        homework = b2.homework,
+                        activeStudentIds = activeStudentIds,
+                        studentNamesById = studentNamesById,
+                        monthlyPayments = currentMonthPayments,
+                        isFinancialPinConfigured = isPinConfigured,
+                        openSystemAlertsCount = b3.openAlertsCount,
+                        failedOutboxCount = b3.failedOutboxCount,
+                        isOnline = b3.isDeviceOnline
                     )
-                }.sortedBy { tg -> tg.startTime }
+                )
 
-                val currentPres = _uiState.value.todayPresentCount
-                val currentAbs = _uiState.value.todayAbsentCount
-                val totalStudents = stats.totalStudents
-                val notRecorded = (totalStudents - (currentPres + currentAbs)).coerceAtLeast(0)
-                val totalRecorded = currentPres + currentAbs
-                val attendancePct = if (totalStudents > 0) (totalRecorded.toFloat() / totalStudents.toFloat()) * 100f else 0f
+                // Accurate daily attendance snapshot without double counting
+                val liveTodayRecords = b1.attendance
+                    .filter { it.date == todayIso && it.studentId in activeStudentIds }
+                    .sortedByDescending { it.updatedAt }
+                    .distinctBy { it.studentId }
+
+                val (rawPresent, rawAbsent) = if (liveTodayRecords.isNotEmpty()) {
+                    val p = liveTodayRecords.count {
+                        it.status == AttendanceStatus.PRESENT || it.status == AttendanceStatus.LATE
+                    }
+                    val a = liveTodayRecords.count {
+                        it.status == AttendanceStatus.ABSENT || it.status == AttendanceStatus.EXCUSED
+                    }
+                    p to a
+                } else {
+                    aux.first ?: (0 to 0)
+                }
+
+                val totalStudents = b1.stats.totalStudents.coerceAtLeast(activeStudents.size)
+                val todayPresent = rawPresent.coerceIn(0, totalStudents)
+                val todayAbsent = rawAbsent.coerceIn(0, (totalStudents - todayPresent).coerceAtLeast(0))
+                val todayNotRecorded = (totalStudents - (todayPresent + todayAbsent)).coerceAtLeast(0)
+                val totalRecorded = todayPresent + todayAbsent
+                val attendancePct = if (totalStudents > 0) {
+                    (totalRecorded.toFloat() / totalStudents.toFloat()) * 100f
+                } else 0f
+
+                val connectivityState = DailyTaskEngine.resolveConnectivityBadgeState(
+                    isOnline = b3.isDeviceOnline && !b3.isOfflineError,
+                    pendingOutboxCount = b3.pendingOutboxCount,
+                    failedOutboxCount = b3.failedOutboxCount
+                )
 
                 HomeUiState(
                     isLoading = false,
                     grades = updatedGrades,
-                    stats = stats,
-                    teacherName = name,
-                    avatarUrl = avatar,
-                    currentDate = todayStr,
-                    todayPresentCount = currentPres,
-                    todayAbsentCount = currentAbs,
-                    todayNotRecordedCount = notRecorded,
+                    stats = b1.stats.copy(totalStudents = totalStudents),
+                    teacherName = teacherName,
+                    avatarUrl = teacher?.avatarUrl,
+                    teacherSubjectOrCenter = subjectOrCenter,
+                    greetingText = DailyTaskEngine.greetingForHour(currentTime.hour),
+                    currentDate = ArabicDateTimeFormatter.formatDateHeaderAr(currentDate),
+                    todayPresentCount = todayPresent,
+                    todayAbsentCount = todayAbsent,
+                    todayNotRecordedCount = todayNotRecorded,
                     attendancePercentage = attendancePct,
-                    recitationsThisMonth = _uiState.value.recitationsThisMonth,
-                    examsThisMonth = _uiState.value.examsThisMonth,
-                    followUpStudents = followUp,
-                    todayGroups = groupsToday,
-                    errorMessage = errMsg,
-                    isOfflineError = isOffline
+                    recitationsThisMonth = aux.second.first,
+                    examsThisMonth = aux.second.second,
+                    followUpStudents = followUpResult.displayedStudents,
+                    totalFollowUpCount = followUpResult.totalCount,
+                    todayGroups = todayGroups,
+                    dailyTasksSummary = dailyTasksSummary,
+                    pendingRecitationsCount = b3.pendingRecitations.count { !it.teacherApproved },
+                    pendingOutboxCount = b3.pendingOutboxCount,
+                    failedOutboxCount = b3.failedOutboxCount,
+                    isDeviceOnline = b3.isDeviceOnline && !b3.isOfflineError,
+                    connectivityState = connectivityState,
+                    hasScheduledGroupsToday = todayGroups.isNotEmpty(),
+                    errorMessage = b3.errorMessage,
+                    isOfflineError = b3.isOfflineError
                 )
             }.collect { newState ->
                 _uiState.value = newState
@@ -331,79 +511,18 @@ class HomeViewModel(
         val exams: List<Exam>,
         val homework: List<Homework>,
         val groups: List<Group>,
-        val groupDays: List<GroupDay>
+        val groupDays: List<GroupDay>,
+        val lessonSessions: List<LessonSession>,
+        val payments: List<LessonPayment>
     )
 
-    private fun calculateFollowUpStudents(
-        students: List<Student>,
-        attendance: List<Attendance>,
-        recitations: List<Recitation>,
-        exams: List<Exam>,
-        homework: List<Homework>
-    ): List<FollowUpStudent> {
-        val followUpList = mutableListOf<FollowUpStudent>()
-        val thirtyDaysAgo = LocalDate.now().minusDays(30).toString()
-        val fourteenDaysAgo = LocalDate.now().minusDays(14).toString()
-
-        // O(1) indexed lookups
-        val attendanceByStudent = attendance.groupBy { it.studentId }
-        val recitationsByStudent = recitations.groupBy { it.studentId }
-        val examsByStudent = exams.groupBy { it.studentId }
-        val homeworkByStudent = homework.groupBy { it.studentId }
-
-        students.forEach { student ->
-            val studentAttendance = attendanceByStudent[student.studentId] ?: emptyList()
-            val studentRecitations = recitationsByStudent[student.studentId] ?: emptyList()
-            val studentExams = examsByStudent[student.studentId] ?: emptyList()
-            val studentHomework = homeworkByStudent[student.studentId] ?: emptyList()
-
-            // Rule A: 3+ absences in last 30 days
-            val absencesInLast30Days = studentAttendance.filter { 
-                it.status == AttendanceStatus.ABSENT && it.date >= thirtyDaysAgo 
-            }.size
-            if (absencesInLast30Days >= 3) {
-                followUpList.add(FollowUpStudent(student.studentId, student.fullName, "غياب متكرر — $absencesInLast30Days مرات خلال آخر 30 يوم"))
-                return@forEach
-            }
-
-            // Rule B: Absent in last 2 recorded sessions
-            if (studentAttendance.size >= 2) {
-                val lastTwo = studentAttendance.take(2)
-                if (lastTwo.all { it.status == AttendanceStatus.ABSENT }) {
-                    followUpList.add(FollowUpStudent(student.studentId, student.fullName, "غياب في آخر حصتين"))
-                    return@forEach
-                }
-            }
-
-            // Rule C: 2+ incomplete homework in last 30 days
-            val incompleteHomeworkLast30 = studentHomework.filter {
-                it.status == HomeworkStatus.NOT_COMPLETED && it.date >= thirtyDaysAgo
-            }.size
-            if (incompleteHomeworkLast30 >= 2) {
-                followUpList.add(FollowUpStudent(student.studentId, student.fullName, "واجبان غير مكتملين أو أكثر"))
-                return@forEach
-            }
-
-            // Rule D: No recitation in last 14 days
-            if (studentRecitations.isNotEmpty()) {
-                val lastRecitationDate = studentRecitations.maxOf { it.date }
-                if (lastRecitationDate < fourteenDaysAgo) {
-                    followUpList.add(FollowUpStudent(student.studentId, student.fullName, "لم يسجل تسميع منذ 14 يوم"))
-                    return@forEach
-                }
-            }
-
-            // Rule E: Average of last 3 exams < 50%
-            if (studentExams.isNotEmpty()) {
-                val lastThreeExams = studentExams.take(3)
-                val avgPct = lastThreeExams.map { (it.score / it.maxScore) * 100.0 }.average()
-                if (avgPct < 50.0) {
-                    followUpList.add(FollowUpStudent(student.studentId, student.fullName, "درجات منخفضة في آخر الاختبارات"))
-                    return@forEach
-                }
-            }
-        }
-
-        return followUpList.take(5)
-    }
+    private data class DataBundle3(
+        val errorMessage: String?,
+        val isOfflineError: Boolean,
+        val pendingRecitations: List<PendingRecitationNotificationDto>,
+        val openAlertsCount: Int,
+        val pendingOutboxCount: Int,
+        val failedOutboxCount: Int,
+        val isDeviceOnline: Boolean
+    )
 }

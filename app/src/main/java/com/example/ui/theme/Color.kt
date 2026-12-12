@@ -55,6 +55,7 @@ val EmeraldGreenDark = MidarGreenDark
 val WhatsAppColor = Color(0xFF25D366)
 
 val AmberWarning = Color(0xFFD97706)
+val AmberWarningDark = Color(0xFFFBBF24)
 val AmberWarningLight = Color(0xFFFEF3C7)
 val WarmAmber = AmberWarning
 val WarmAmberLight = AmberWarningLight

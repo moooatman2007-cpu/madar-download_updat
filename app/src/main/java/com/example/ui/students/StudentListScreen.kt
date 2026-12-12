@@ -68,6 +68,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.model.OnlineLoadState
@@ -77,6 +79,7 @@ import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
 import com.example.ui.components.SearchHeader
 import com.example.ui.components.StudentCard
+import com.example.ui.components.formatGroupSchedule
 import com.example.ui.theme.ActionAttendanceBg
 import com.example.ui.theme.ActionAttendanceIcon
 import com.example.ui.theme.Dimens
@@ -632,11 +635,21 @@ fun StudentListScreen(
             val selected = uiState.students.filter { it.studentId in selectedStudentIds }
             val selectedGrades = selected.map { it.gradeId }.distinct()
             val groups = uiState.groups.filter { selectedGrades.size == 1 && it.gradeId == selectedGrades.firstOrNull() && it.active }
+            var groupQuery by remember(selectedGrades) { mutableStateOf("") }
+            val filteredGroups = remember(groups, groupQuery) {
+                val q = groupQuery.trim()
+                if (q.isBlank()) groups else groups.filter { it.name.contains(q, ignoreCase = true) }
+            }
             AlertDialog(
                 onDismissRequest = { activeDialog = null },
-                title = { Text("تعيين مجموعة للطلاب") },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .widthIn(max = 460.dp),
+                title = { Text("تعيين مجموعة للطلاب", fontWeight = FontWeight.Bold) },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("سيتم تعيين المجموعة لـ${selectedStudentIds.size} طالب.")
                         if (selectedGrades.size > 1) {
                             Text(
@@ -644,33 +657,74 @@ fun StudentListScreen(
                                 color = MaterialTheme.colorScheme.error
                             )
                         } else {
-                            TextButton(
+                            OutlinedButton(
                                 onClick = {
                                     viewModel.bulkAssignGroup(selectedStudentIds, null)
                                     selectedStudentIds = emptySet()
                                     activeDialog = null
                                 },
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                             ) { Text("فك ارتباط المجموعة") }
-                            Divider()
-                            groups.forEach { group ->
-                                TextButton(
-                                    onClick = {
-                                        viewModel.bulkAssignGroup(selectedStudentIds, group.id)
-                                        selectedStudentIds = emptySet()
-                                        activeDialog = null
-                                    },
+                            if (groups.size > 3) {
+                                androidx.compose.material3.OutlinedTextField(
+                                    value = groupQuery,
+                                    onValueChange = { groupQuery = it },
+                                    placeholder = { Text("ابحث باسم المجموعة...") },
+                                    singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(group.name, modifier = Modifier.weight(1f))
-                                    Text("تعيين", color = PrimaryIndigo)
+                                )
+                            }
+                            androidx.compose.material3.HorizontalDivider()
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                filteredGroups.forEach { group ->
+                                    val count = uiState.studentCountsByGroup[group.id] ?: 0
+                                    val schedule = formatGroupSchedule(group, uiState.groupDays)
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                viewModel.bulkAssignGroup(selectedStudentIds, group.id)
+                                                selectedStudentIds = emptySet()
+                                                activeDialog = null
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(group.name, fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    "$count طالب • $schedule",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Text("تعيين", color = PrimaryIndigo, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
                             }
-                            if (groups.isEmpty()) Text("لا توجد مجموعات نشطة لهذا الصف.")
+                            if (filteredGroups.isEmpty()) Text("لا توجد مجموعات نشطة مطابقة لهذا الصف.")
                         }
                     }
                 },
-                confirmButton = { TextButton(onClick = { activeDialog = null }) { Text("إغلاق") } }
+                confirmButton = {
+                    TextButton(
+                        onClick = { activeDialog = null },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("إغلاق") }
+                }
             )
         }
 

@@ -6,12 +6,17 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
@@ -30,6 +35,9 @@ import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -47,6 +55,7 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.StatusScreen
 import com.example.ui.add_edit_student.AddEditStudentScreen
 import com.example.ui.home.HomeScreen
+import com.example.ui.home.rememberHomePalette
 import com.example.ui.more.MoreScreen
 import com.example.ui.profile.TeacherProfileScreen
 import com.example.ui.reports.ReportsScreen
@@ -56,6 +65,7 @@ import com.example.ui.students.StudentBarcodesScreen
 import com.example.ui.attendance.FastAttendanceScreen
 import com.example.ui.start_lesson.StartLessonScreen
 import com.example.ui.groups.GroupsScreen
+import com.example.ui.groups.GroupAssessmentScreen
 import com.example.ui.calendar.LessonCalendarScreen
 import com.example.ui.payments.SmartPaymentsScreen
 import com.example.ui.grades.GradesScreen
@@ -159,72 +169,43 @@ fun MainAppNavigation(
         return
     }
 
-    val bottomTabs = listOf(
-        BottomNavTab.HOME,
-        BottomNavTab.STUDENTS,
-        BottomNavTab.REPORTS,
-        BottomNavTab.MORE
-    )
+    val bottomTabs = BottomNavTab.entries
 
     val isTopLevelDestination = currentDestination in listOf(
         Screen.Home.route,
         "students",
         "students?gradeId={gradeId}",
         Screen.Reports.route,
+        Screen.Payments.route,
         Screen.More.route
     )
 
     Scaffold(
         bottomBar = {
             if (isTopLevelDestination) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    contentColor = MaterialTheme.colorScheme.onSurface
-                ) {
-                    bottomTabs.forEach { tab ->
-                        val selected = when (tab) {
-                            BottomNavTab.HOME -> currentDestination == Screen.Home.route
-                            BottomNavTab.STUDENTS -> currentDestination?.startsWith("students") == true
-                            BottomNavTab.REPORTS -> currentDestination == Screen.Reports.route
-                            BottomNavTab.MORE -> currentDestination == Screen.More.route
-                        }
-
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(tab.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
+                MadarBottomNavigationBar(
+                    tabs = bottomTabs,
+                    currentDestination = currentDestination,
+                    onTabSelected = { tab ->
+                        if (currentDestination == tab.route) return@MadarBottomNavigationBar
+                        val hasHomeInBackStack = runCatching {
+                            navController.getBackStackEntry(Screen.Home.route)
+                        }.isSuccess
+                        navController.navigate(tab.route) {
+                            if (hasHomeInBackStack) {
+                                popUpTo(Screen.Home.route) {
+                                    saveState = true
                                 }
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.titleAr
-                                )
-                            },
-                            label = {
-                                Text(
-                                    text = tab.titleAr,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                )
-                            },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
-                            ),
-                            modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
-                        )
+                            } else {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
-                }
+                )
             }
         }
     ) { innerPadding ->
@@ -237,7 +218,8 @@ fun MainAppNavigation(
             startDestination = initialStartRoute,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
             enterTransition = { fadeIn(animationSpec = tween(200)) },
             exitTransition = { fadeOut(animationSpec = tween(200)) }
         ) {
@@ -385,7 +367,22 @@ fun MainAppNavigation(
                         navController.navigate(Screen.LessonCalendar.route)
                     },
                     onNavigateToPayments = {
-                        navController.navigate(Screen.Payments.route)
+                        val hasHomeInBackStack = runCatching {
+                            navController.getBackStackEntry(Screen.Home.route)
+                        }.isSuccess
+                        navController.navigate(Screen.Payments.route) {
+                            if (hasHomeInBackStack) {
+                                popUpTo(Screen.Home.route) {
+                                    saveState = true
+                                }
+                            } else {
+                                popUpTo(navController.graph.findStartDestination().id) {
+                                    saveState = true
+                                }
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 )
             }
@@ -396,12 +393,29 @@ fun MainAppNavigation(
                     onNavigateBack = { navController.popBackStack() },
                     onRecordAttendance = { groupId, sessionDate ->
                         navController.navigate(Screen.FastAttendance.createRoute(null, groupId, sessionDate = sessionDate))
+                    },
+                    onNavigateToGroups = {
+                        navController.navigate(Screen.Groups.route)
+                    },
+                    onOpenGroupDetails = { groupId ->
+                        navController.navigate(Screen.GroupDetails.createRoute(groupId))
+                    },
+                    onOpenGroupAssessments = { groupId ->
+                        navController.navigate(Screen.GroupAssessments.createRoute(groupId))
                     }
                 )
             }
 
             composable(Screen.Payments.route) {
-                SmartPaymentsScreen(onNavigateBack = { navController.popBackStack() })
+                SmartPaymentsScreen(
+                    onNavigateBack = {
+                        if (!navController.popBackStack()) {
+                            navController.navigate(Screen.Home.route) {
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                )
             }
 
             // Students Destination
@@ -554,7 +568,43 @@ fun MainAppNavigation(
                     onNavigateBack = { navController.popBackStack() },
                     onStartAttendance = { groupId, groupName ->
                         navController.navigate(Screen.FastAttendance.createRoute(null, groupId, groupName))
+                    },
+                    onManageAssessments = { groupId ->
+                        navController.navigate(Screen.GroupAssessments.createRoute(groupId))
+                    },
+                    onNavigateToStudentDetail = { studentId ->
+                        navController.navigate(Screen.StudentDetail.createRoute(studentId))
                     }
+                )
+            }
+
+            composable(
+                route = Screen.GroupDetails.route,
+                arguments = listOf(navArgument("groupId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                val groupId = backStackEntry.arguments?.getString("groupId")
+                GroupsScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onStartAttendance = { groupIdArg, groupName ->
+                        navController.navigate(Screen.FastAttendance.createRoute(null, groupIdArg, groupName))
+                    },
+                    onManageAssessments = { groupIdArg ->
+                        navController.navigate(Screen.GroupAssessments.createRoute(groupIdArg))
+                    },
+                    onNavigateToStudentDetail = { studentId ->
+                        navController.navigate(Screen.StudentDetail.createRoute(studentId))
+                    },
+                    initialGroupIdForDetails = groupId
+                )
+            }
+
+            composable(
+                route = Screen.GroupAssessments.route,
+                arguments = listOf(navArgument("groupId") { type = NavType.StringType })
+            ) { backStackEntry ->
+                GroupAssessmentScreen(
+                    groupId = backStackEntry.arguments?.getString("groupId").orEmpty(),
+                    onNavigateBack = { navController.popBackStack() }
                 )
             }
 
@@ -654,3 +704,78 @@ fun MainAppNavigation(
         }
     }
 }
+
+@Composable
+fun MadarBottomNavigationBar(
+    tabs: List<BottomNavTab>,
+    currentDestination: String?,
+    onTabSelected: (BottomNavTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = rememberHomePalette()
+
+    Column(modifier = modifier) {
+        HorizontalDivider(
+            thickness = 1.dp,
+            color = palette.border
+        )
+        NavigationBar(
+            modifier = Modifier.testTag("madar_bottom_navigation_bar"),
+            containerColor = palette.surface,
+            contentColor = palette.textPrimary,
+            tonalElevation = 0.dp,
+            windowInsets = NavigationBarDefaults.windowInsets
+        ) {
+            tabs.forEach { tab ->
+                val selected = isBottomNavTabSelected(tab, currentDestination)
+
+                NavigationBarItem(
+                    selected = selected,
+                    onClick = { onTabSelected(tab) },
+                    alwaysShowLabel = true,
+                    icon = {
+                        Icon(
+                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                            contentDescription = tab.titleAr,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = tab.titleAr,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                letterSpacing = 0.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    colors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = palette.navSelected,
+                        selectedTextColor = palette.navSelected,
+                        unselectedIconColor = palette.navUnselected,
+                        unselectedTextColor = palette.navUnselected,
+                        indicatorColor = palette.navIndicator
+                    ),
+                    modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}")
+                )
+            }
+        }
+    }
+}
+
+internal fun isBottomNavTabSelected(
+    tab: BottomNavTab,
+    currentDestination: String?
+): Boolean = when (tab) {
+    BottomNavTab.HOME -> currentDestination == Screen.Home.route
+    BottomNavTab.STUDENTS -> currentDestination?.startsWith("students") == true
+    BottomNavTab.REPORTS -> currentDestination == Screen.Reports.route
+    BottomNavTab.PAYMENTS -> currentDestination == Screen.Payments.route
+    BottomNavTab.MORE -> currentDestination == Screen.More.route
+}
+
