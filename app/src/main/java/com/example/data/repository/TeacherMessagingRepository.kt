@@ -1,0 +1,169 @@
+package com.example.data.repository
+
+import com.example.core.model.TeacherChatMessage
+import com.example.core.model.TeacherFamilyMessageDto
+import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.TeacherMessageThread
+import com.example.core.model.TeacherMessageThreadDto
+import com.example.data.SupabaseClientProvider
+import com.example.data.auth.AccountSessionManager
+import io.github.jan.supabase.auth.auth
+import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.storage.storage
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlin.time.Duration.Companion.minutes
+
+/**
+ * Teacher-scoped access to the family messaging RPCs.
+ *
+ * All inbox/thread permissions are rechecked by SECURITY DEFINER RPCs on the server.
+ * This repository never accepts a family/student identity from the caller to widen access.
+ */
+class TeacherMessagingRepository {
+    private val client get() = SupabaseClientProvider.client
+
+    private suspend fun activeTeacherId(): String? {
+        val teacherId = SupabaseClientProvider.mockTeacherId
+            ?: client.auth.currentUserOrNull()?.id
+        return teacherId?.takeIf { it.isNotBlank() && AccountSessionManager.isSessionActive(it) }
+    }
+
+    private suspend fun teacherSubject(): String {
+        val teacher = runCatching { RepositoryProvider.teacherRepository.fetchCurrentTeacher() }.getOrNull()
+        return teacher?.subject?.takeIf { it.isNotBlank() } ?: "التواصل مع الأسرة"
+    }
+
+    suspend fun getInbox(): Result<List<TeacherMessageThread>> = runCatching {
+        val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+        val subject = teacherSubject()
+        val rows = client.postgrest.rpc(
+            function = "get_teacher_message_threads",
+            parameters = buildJsonObject {
+                put("p_limit", 100)
+                put("p_offset", 0)
+            },
+        ).decodeList<TeacherMessageThreadDto>()
+
+        // The RPC itself is teacher-scoped. Keep a second client-side guard against
+        // accidental cross-teacher rows or a stale account after session switching.
+        if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
+        rows.map { row ->
+            row.toDomain(subject)
+        }
+    }
+
+    suspend fun getThread(threadId: String): Result<TeacherMessageThread> = runCatching {
+        require(threadId.isNotBlank()) { "معرّف المحادثة غير صالح." }
+        val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+        val thread = getInbox().getOrThrow().firstOrNull { it.id == threadId }
+            ?: error("هذه المحادثة غير متاحة لهذا المدرس.")
+
+        runCatching {
+            client.postgrest.rpc(
+                function = "mark_family_thread_read",
+                parameters = buildJsonObject { put("p_thread_id", threadId) },
+            )
+        }
+
+        val messages = client.postgrest.rpc(
+            function = "get_family_thread_messages",
+            parameters = buildJsonObject {
+                put("p_thread_id", threadId)
+                put("p_limit", 100)
+                put("p_offset", 0)
+            },
+        ).decodeList<TeacherFamilyMessageDto>()
+
+        if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
+        thread.copy(messages = messages.reversed().map { it.toDomain() })
+    }
+
+    suspend fun sendReply(
+        threadId: String,
+        body: String,
+        attachment: TeacherMessageAttachment? = null,
+    ): Result<String> {
+        if (body.isBlank() && attachment == null) {
+            return Result.failure(IllegalArgumentException("اكتب رسالة أو أرفق ملفًا أولاً."))
+        }
+        if (attachment != null && !attachment.isAllowed()) {
+            return Result.failure(IllegalArgumentException("نوع الملف أو حجمه غير مسموح. الحد الأقصى 5 ميجابايت."))
+        }
+        return runCatching {
+            val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+            val path = attachment?.let { uploadAttachment(threadId, it).getOrThrow() }
+            try {
+                val messageId = client.postgrest.rpc(
+                    function = "send_teacher_reply",
+                    parameters = buildJsonObject {
+                        put("p_thread_id", threadId)
+                        put("p_body", body.trim().ifBlank { "مرفق" })
+                        if (path != null) put("p_attachment_path", path)
+                    },
+                ).decodeAs<String>()
+
+                if (attachment != null && path != null) {
+                    client.postgrest.rpc(
+                        function = "register_family_message_attachment",
+                        parameters = buildJsonObject {
+                            put("p_message_id", messageId)
+                            put("p_storage_path", path)
+                            put("p_file_name", attachment.fileName)
+                            put("p_mime_type", attachment.mimeType.lowercase())
+                            put("p_byte_size", attachment.byteSize)
+                        },
+                    )
+                }
+                if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس أثناء الإرسال.")
+                messageId
+            } catch (error: Throwable) {
+                if (path != null) {
+                    runCatching { client.storage.from("family-message-attachments").delete(path) }
+                }
+                throw error
+            }
+        }
+    }
+
+    private suspend fun uploadAttachment(
+        threadId: String,
+        attachment: TeacherMessageAttachment,
+    ): Result<String> = runCatching {
+        val uid = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+        val safeName = attachment.fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment" }
+        val path = "$threadId/$uid/${System.currentTimeMillis()}_$safeName"
+        client.storage.from("family-message-attachments").upload(path, attachment.bytes)
+        path
+    }
+
+    suspend fun createSignedAttachmentUrl(storagePath: String): Result<String> = runCatching {
+        require(storagePath.isNotBlank() && !storagePath.contains("..")) { "مسار المرفق غير صالح." }
+        activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+        client.storage.from("family-message-attachments").createSignedUrl(
+            storagePath,
+            expiresIn = 5.minutes,
+        )
+    }
+
+    private fun TeacherMessageThreadDto.toDomain(subject: String) = TeacherMessageThread(
+        id = threadId,
+        familyStudentId = familyStudentId,
+        teacherStudentId = teacherStudentId,
+        studentName = studentName,
+        subjectName = subject,
+        status = status,
+        lastMessagePreview = lastMessagePreview?.takeIf { it.isNotBlank() } ?: "ابدأ المحادثة مع ولي الأمر",
+        lastMessageAt = lastMessageAt?.take(16)?.replace("T", " ") ?: "",
+    )
+
+    private fun TeacherFamilyMessageDto.toDomain() = TeacherChatMessage(
+        id = messageId,
+        senderRole = senderRole.uppercase(),
+        body = body,
+        createdAt = createdAt.take(16).replace("T", " "),
+        attachmentPath = attachmentPath,
+        attachmentName = attachmentPath?.substringAfterLast('/'),
+        isRead = readAt != null || status.equals("read", ignoreCase = true),
+    )
+}
