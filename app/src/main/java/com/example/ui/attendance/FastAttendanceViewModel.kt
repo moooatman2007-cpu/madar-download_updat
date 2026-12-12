@@ -138,82 +138,113 @@ class FastAttendanceViewModel(
 
     fun loadExistingAttendance() {
         viewModelScope.launch {
-            val state = _uiState.value
-            val date = state.currentDate
-            val groupId = state.selectedGroupId
-            _uiState.update { it.copy(isLoadingAttendance = true) }
+            val requestedState = _uiState.value
+            val requestedDate = requestedState.currentDate
+            val requestedGradeId = requestedState.selectedGradeId
+            val requestedGroupId = requestedState.selectedGroupId
+
+            fun isSameAttendanceScope(current: FastAttendanceUiState): Boolean =
+                current.currentDate == requestedDate &&
+                    current.selectedGradeId == requestedGradeId &&
+                    current.selectedGroupId == requestedGroupId
+
+            _uiState.update { current ->
+                if (isSameAttendanceScope(current)) current.copy(isLoadingAttendance = true) else current
+            }
+
             try {
-                val result = attendanceRepository.fetchAttendanceForDateAndGroupResult(date, groupId)
+                val result = attendanceRepository.fetchAttendanceForDateAndGroupResult(
+                    requestedDate,
+                    requestedGroupId
+                )
+
                 if (result.isFailure) {
                     val ex = result.exceptionOrNull()
-                    _uiState.update {
-                        it.copy(
-                            isLoadingAttendance = false,
-                            errorMessage = ex?.toArabicErrorMessage() ?: "تعذر تحميل سجل الحضور الحالي."
-                        )
+                    _uiState.update { current ->
+                        if (isSameAttendanceScope(current)) {
+                            current.copy(
+                                isLoadingAttendance = false,
+                                errorMessage = ex?.toArabicErrorMessage()
+                                    ?: "تعذر تحميل سجل الحضور الحالي."
+                            )
+                        } else {
+                            current
+                        }
                     }
                     return@launch
                 }
+
                 val records = result.getOrDefault(emptyList())
-                val loadedPresent = records.filter { it.status == AttendanceStatus.PRESENT || it.status == AttendanceStatus.LATE }
-                    .map { it.studentId }
-                    .toSet()
-                val loadedAbsent = records.filter { it.status == AttendanceStatus.ABSENT }
-                    .map { it.studentId }
-                    .toSet()
-                val loadedLate = records.filter { it.status == AttendanceStatus.LATE }
-                    .map { it.studentId }
-                    .toSet()
-                val loadedExcused = records.filter { it.status == AttendanceStatus.EXCUSED }
-                    .map { it.studentId }
-                    .toSet()
-                val statusMap = records.associate { it.studentId to it.status }
-
-                val allScopeIds = state.allStudentsInScope.map { it.studentId }.toSet()
-                val extraFromDb = if (groupId == null) {
-                    records.filter { !allScopeIds.contains(it.studentId) }
-                        .mapNotNull { rec -> allStudentsList.find { it.studentId == rec.studentId } }
-                } else {
-                    emptyList()
-                }
-
+                var appliedToCurrentScope = false
                 _uiState.update { currentState ->
-                    val combinedExtra = if (currentState.selectedGroupId == null) {
-                        (currentState.extraSessionStudents + extraFromDb).distinctBy { it.studentId }
+                    // A slow response from a previous date, grade or group must never
+                    // overwrite the current attendance session.
+                    if (!isSameAttendanceScope(currentState)) {
+                        currentState
                     } else {
-                        emptyList()
+                        // Only use persisted attendance for students in the selected
+                        // group/grade or explicitly scanned into this session.
+                        val combinedExtra = if (requestedGroupId == null) {
+                            currentState.extraSessionStudents
+                        } else {
+                            emptyList()
+                        }
+                        val combinedScope = (currentState.baseGroupStudents + combinedExtra)
+                            .distinctBy { it.studentId }
+                        val allowedStudentIds = combinedScope.mapTo(HashSet()) { it.studentId }
+                        val scopedRecords = records.filter { it.studentId in allowedStudentIds }
+
+                        val loadedPresent = scopedRecords
+                            .filter { it.status == AttendanceStatus.PRESENT || it.status == AttendanceStatus.LATE }
+                            .map { it.studentId }
+                            .toSet()
+                        val loadedAbsent = scopedRecords
+                            .filter { it.status == AttendanceStatus.ABSENT }
+                            .map { it.studentId }
+                            .toSet()
+                        val loadedLate = scopedRecords
+                            .filter { it.status == AttendanceStatus.LATE }
+                            .map { it.studentId }
+                            .toSet()
+                        val loadedExcused = scopedRecords
+                            .filter { it.status == AttendanceStatus.EXCUSED }
+                            .map { it.studentId }
+                            .toSet()
+                        val statusMap = scopedRecords.associate { it.studentId to it.status }
+
+                        val updatedPresent = currentState.presentStudentIds + loadedPresent
+                        val updatedAbsent = (currentState.absentStudentIds + loadedAbsent) - updatedPresent
+
+                        appliedToCurrentScope = true
+                        currentState.copy(
+                            presentStudentIds = updatedPresent,
+                            absentStudentIds = updatedAbsent,
+                            lateStudentIds = currentState.lateStudentIds + loadedLate,
+                            excusedStudentIds = currentState.excusedStudentIds + loadedExcused,
+                            attendanceStatusMap = currentState.attendanceStatusMap + statusMap,
+                            extraSessionStudents = combinedExtra,
+                            allStudentsInScope = combinedScope,
+                            isLoadingAttendance = false,
+                            errorMessage = null
+                        )
                     }
-                    val combinedScope = (currentState.baseGroupStudents + combinedExtra).distinctBy { it.studentId }
-                    
-                    // Merge loaded attendance with potentially already scanned students
-                    val updatedPresent = (currentState.presentStudentIds + loadedPresent)
-                    val updatedAbsent = (currentState.absentStudentIds + loadedAbsent) - updatedPresent
-                    val updatedLate = (currentState.lateStudentIds + loadedLate)
-                    val updatedExcused = (currentState.excusedStudentIds + loadedExcused)
-                    
-                    currentState.copy(
-                        presentStudentIds = updatedPresent,
-                        absentStudentIds = updatedAbsent,
-                        lateStudentIds = updatedLate,
-                        excusedStudentIds = updatedExcused,
-                        attendanceStatusMap = currentState.attendanceStatusMap + statusMap,
-                        extraSessionStudents = combinedExtra,
-                        allStudentsInScope = combinedScope,
-                        isLoadingAttendance = false
-                    )
                 }
-                applyFilters()
+                if (appliedToCurrentScope) applyFilters()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (BuildConfig.DEBUG) {
                     android.util.Log.e("FastAttendanceVM", "Failed to load existing attendance", e)
                 }
-                _uiState.update {
-                    it.copy(
-                        isLoadingAttendance = false,
-                        errorMessage = e.toArabicErrorMessage()
-                    )
+                _uiState.update { current ->
+                    if (isSameAttendanceScope(current)) {
+                        current.copy(
+                            isLoadingAttendance = false,
+                            errorMessage = e.toArabicErrorMessage()
+                        )
+                    } else {
+                        current
+                    }
                 }
             }
         }
@@ -235,11 +266,7 @@ class FastAttendanceViewModel(
 
     fun setInitialGradeId(gradeId: String?) {
         if (!gradeId.isNullOrBlank()) {
-            _uiState.update { it.copy(selectedGradeId = gradeId) }
-            val currentGroupId = _uiState.value.selectedGroupId
-            updateLookupMaps(allStudentsList, gradeId, currentGroupId)
-            applyFilters()
-            loadExistingAttendance()
+            onGradeSelected(gradeId)
         }
     }
 
@@ -556,25 +583,45 @@ class FastAttendanceViewModel(
     }
 
     fun onGradeSelected(gradeId: String?) {
-        if (_uiState.value.selectedGroupId != null) return // Lock scope to the selected group
-        val currentGroupId = _uiState.value.selectedGroupId
-        updateLookupMaps(allStudentsList, gradeId, currentGroupId)
+        val previousState = _uiState.value
+        if (previousState.selectedGroupId != null) return // Lock scope to the selected group
 
-        _uiState.update { state ->
-            val scope = when {
-                state.selectedGroupId != null -> allStudentsList.filter { it.groupId == state.selectedGroupId }
-                gradeId != null -> allStudentsList.filter { it.gradeId == gradeId }
-                else -> allStudentsList
+        val gradeChanged = previousState.selectedGradeId != gradeId
+        val scope = if (gradeId == null) {
+            allStudentsList
+        } else {
+            allStudentsList.filter { it.gradeId == gradeId }
+        }
+
+        _uiState.update { current ->
+            val clearedForNewGrade = if (gradeChanged) {
+                current.copy(
+                    extraSessionStudents = emptyList(),
+                    presentStudentIds = emptySet(),
+                    absentStudentIds = emptySet(),
+                    lateStudentIds = emptySet(),
+                    excusedStudentIds = emptySet(),
+                    attendanceStatusMap = emptyMap(),
+                    previousLessonAbsentStudentIds = emptySet(),
+                    recentScannedStudents = emptyList(),
+                    scanFeedback = null,
+                    statusChangeMessage = null
+                )
+            } else {
+                current
             }
-            val paid = scope.count { state.paymentsMap[it.studentId]?.isPaid == true }
+            val paid = scope.count { clearedForNewGrade.paymentsMap[it.studentId]?.isPaid == true }
             val unpaid = (scope.size - paid).coerceAtLeast(0)
-            state.copy(
+            clearedForNewGrade.copy(
                 selectedGradeId = gradeId,
+                baseGroupStudents = scope,
                 allStudentsInScope = scope,
                 paidCount = paid,
                 unpaidCount = unpaid
             )
         }
+
+        updateLookupMaps(allStudentsList, gradeId, null)
         applyFilters()
         loadExistingAttendance()
     }
