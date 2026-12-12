@@ -19,6 +19,7 @@ data class TeacherMessagingUiState(
     val selectedAttachment: TeacherMessageAttachment? = null,
     val errorMessage: String? = null,
     val attachmentUrlToOpen: String? = null,
+    val lastSentMessageId: String? = null,
 )
 
 class TeacherMessagingViewModel(
@@ -120,9 +121,9 @@ class TeacherMessagingViewModel(
         viewModelScope.launch {
             try {
                 repository.sendReply(thread.id, body, current.selectedAttachment)
-                .onSuccess {
+                .onSuccess { messageId ->
                     if (generation != sessionGeneration) return@launch
-                    _uiState.update { it.copy(selectedAttachment = null) }
+                    _uiState.update { it.copy(selectedAttachment = null, lastSentMessageId = messageId) }
                     repository.getThread(thread.id).onSuccess { refreshed ->
                         _uiState.update { state ->
                             state.copy(
