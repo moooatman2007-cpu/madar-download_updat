@@ -18,6 +18,7 @@ import com.example.data.repository.MockTeacherRepository
 import com.example.ui.attendance.FastAttendanceViewModel
 import com.example.ui.attendance.ScanResultType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -71,6 +72,105 @@ class FastAttendanceAndBarcodeTest {
      * Requirement A:
      * 100 students -> efficient loading and correct attendance filtering.
      */
+    @Test
+    fun staleAttendanceFromPreviousGradeCannotOverwriteSelectedGrade() = runTest {
+        val grades = gradeRepository.getGrades().first()
+        val grade1 = grades[0]
+        val grade2 = grades[1]
+        val student1 = Student(
+            studentId = "stale-scope-g1",
+            teacherId = "t1",
+            gradeId = grade1.id,
+            fullName = "طالب الصف الأول",
+            studentCode = "STALE_G1"
+        )
+        val student2 = Student(
+            studentId = "stale-scope-g2",
+            teacherId = "t1",
+            gradeId = grade2.id,
+            fullName = "طالب الصف الثاني",
+            studentCode = "STALE_G2"
+        )
+
+        class DeferredAttendanceRepository(
+            delegate: AttendanceRepository
+        ) : AttendanceRepository by delegate {
+            val responses = mutableListOf<CompletableDeferred<Result<List<Attendance>>>>()
+
+            override suspend fun fetchAttendanceForDateAndGroupResult(
+                date: String,
+                groupId: String?
+            ): Result<List<Attendance>> {
+                val response = CompletableDeferred<Result<List<Attendance>>>()
+                responses += response
+                return response.await()
+            }
+        }
+
+        val deferredRepository = DeferredAttendanceRepository(attendanceRepository)
+        val students = MockStudentRepository(gradeRepository, listOf(student1, student2))
+        val viewModel = FastAttendanceViewModel(
+            studentRepository = students,
+            gradeRepository = gradeRepository,
+            attendanceRepository = deferredRepository,
+            paymentRepository = paymentRepository,
+            groupRepository = MockGroupRepository(),
+            teacherRepository = MockTeacherRepository(
+                initialTeacher = Teacher(id = "t1", email = "test@teacher.com", fullName = "مدرس تجريبي")
+            )
+        )
+
+        // The ViewModel's initial all-grade query is deliberately held in flight.
+        testScheduler.runCurrent()
+        assertTrue(deferredRepository.responses.isNotEmpty())
+
+        viewModel.onGradeSelected(grade1.id)
+        testScheduler.runCurrent()
+        assertTrue(deferredRepository.responses.size >= 2)
+
+        val currentDate = viewModel.uiState.value.currentDate
+        val currentGradeResult = listOf(
+            Attendance(
+                attendanceId = "att-current-grade",
+                studentId = student1.studentId,
+                date = currentDate,
+                status = AttendanceStatus.ABSENT
+            ),
+            // Even if the backend query returns another grade's attendance,
+            // it must not become an extra student in the current grade.
+            Attendance(
+                attendanceId = "att-other-grade",
+                studentId = student2.studentId,
+                date = currentDate,
+                status = AttendanceStatus.ABSENT
+            )
+        )
+        deferredRepository.responses[1].complete(Result.success(currentGradeResult))
+        testScheduler.runCurrent()
+
+        // Now the older all-grade request completes late with the other-grade row.
+        deferredRepository.responses[0].complete(
+            Result.success(
+                listOf(
+                    Attendance(
+                        attendanceId = "att-stale-grade",
+                        studentId = student2.studentId,
+                        date = currentDate,
+                        status = AttendanceStatus.PRESENT
+                    )
+                )
+            )
+        )
+        testScheduler.runCurrent()
+
+        val state = viewModel.uiState.value
+        assertEquals(grade1.id, state.selectedGradeId)
+        assertTrue(state.absentStudentIds.contains(student1.studentId))
+        assertFalse(state.attendanceStatusMap.containsKey(student2.studentId))
+        assertFalse(state.allStudentsInScope.any { it.studentId == student2.studentId })
+        assertFalse(state.extraSessionStudents.any { it.studentId == student2.studentId })
+    }
+
     @Test
     fun testA_100Students_correctAttendanceFiltering() = runTest {
         val grades = gradeRepository.getGrades().first()
