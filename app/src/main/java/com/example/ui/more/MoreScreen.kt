@@ -278,8 +278,8 @@ fun MoreScreen(
                     )
                     SettingMenuItem(
                         icon = Icons.Default.ChatBubbleOutline,
-                        title = "رسائل أولياء الأمور",
-                        subtitle = "صندوق الوارد والرد على استفسارات الأسر",
+                        title = "محادثات الطلاب والأسر",
+                        subtitle = "صندوق الوارد والرد على رسائل ولي الأمر والطالب",
                         iconBg = Color(0xFFDCFCE7),
                         iconColor = Color(0xFF15803D),
                         onClick = onNavigateToMessages,
