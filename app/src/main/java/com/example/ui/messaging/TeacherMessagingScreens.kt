@@ -86,9 +86,9 @@ fun TeacherMessagingListScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("رسائل أولياء الأمور", fontWeight = FontWeight.Bold)
+                        Text("محادثات الطلاب والأسر", fontWeight = FontWeight.Bold)
                         Text(
-                            "تواصل مباشر مع ولي أمر كل طالب",
+                            "تواصل مباشر مع ولي الأمر والطالب المصرّح له",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -148,7 +148,7 @@ fun TeacherMessagingListScreen(
                         Text("لا توجد محادثات بعد", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "عندما يفتح ولي الأمر قناة تواصل معك من تطبيق مدار فاملي ستظهر المحادثة هنا.",
+                            "عندما يفتح ولي الأمر قناة تواصل معك من مدار فاملي ستظهر هنا، ويمكن للطالب المشاركة إذا سمح ولي الأمر بذلك.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -367,7 +367,7 @@ fun TeacherMessageThreadScreen(
                             value = draft,
                             onValueChange = { draft = it },
                             modifier = Modifier.weight(1f).testTag("teacher_message_draft"),
-                            placeholder = { Text("اكتب ردك لولي الأمر...") },
+                            placeholder = { Text("اكتب ردك للأسرة أو الطالب...") },
                             enabled = !state.isSending && thread?.isOpen == true,
                             maxLines = 4,
                         )
@@ -423,7 +423,7 @@ fun TeacherMessageThreadScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "لا توجد رسائل حتى الآن. اكتب أول رد لولي الأمر.",
+                                "لا توجد رسائل حتى الآن. اكتب أول رد للأسرة.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
