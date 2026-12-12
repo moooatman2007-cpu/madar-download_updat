@@ -54,6 +54,7 @@ class ReportsRedesignAndNotificationsTest {
     private lateinit var homeworkRepo: MockHomeworkRepository
     private lateinit var monthlyRepo: MockMonthlyReportRepository
     private lateinit var teacherRepo: MockTeacherRepository
+    private lateinit var paymentRepo: MockPaymentRepository
 
     private class FakeNotificationRepo(
         var rpcHandler: (Triple<String, String, String>) -> Result<ManualNotificationRequestResult> = { (_, src, _) ->
@@ -154,6 +155,10 @@ class ReportsRedesignAndNotificationsTest {
         examRepo = MockExamRepository()
         homeworkRepo = MockHomeworkRepository()
         teacherRepo = MockTeacherRepository(initialTeacher = teacher)
+        paymentRepo = MockPaymentRepository(
+            studentRepository = studentRepo,
+            teacherIdProvider = { teacher.id }
+        )
         monthlyRepo = MockMonthlyReportRepository(
             studentRepository = studentRepo,
             gradeRepository = gradeRepo,
@@ -215,7 +220,8 @@ class ReportsRedesignAndNotificationsTest {
             teacherRepository = teacherRepo,
             notificationEventRepository = notifRepo,
             ioDispatcher = testDispatcher,
-            monthlyReportRepository = monthlyRepo
+            monthlyReportRepository = monthlyRepo,
+            paymentRepository = paymentRepo
         )
     }
 

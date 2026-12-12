@@ -248,7 +248,11 @@ class ReportsViewModel(
                     recitationRepository.getAllRecitationsForTeacher(),
                     examRepository.getAllExamsForTeacher(),
                     homeworkRepository.getHomeworkForTeacher(),
-                    paymentRepository.observeAllPaymentsForTeacher().catch { emit(emptyList()) }
+                    paymentRepository.observeAllPaymentsForTeacher()
+                        // Finance data is optional for the first render; do not block attendance,
+                        // homework, exams, or recitations while the local/remote payment stream starts.
+                        .onStart { emit(emptyList()) }
+                        .catch { emit(emptyList()) }
                 ) { rec, ex, hw, pay ->
                     listOf(rec, ex, hw, pay)
                 }

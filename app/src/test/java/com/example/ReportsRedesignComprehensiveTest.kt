@@ -63,6 +63,69 @@ class ReportsRedesignComprehensiveTest {
     }
 
     @Test
+    fun groupMetrics_countLateStudentsAsAttendedConsistently() {
+        val attendance = listOf(
+            Attendance(
+                attendanceId = "late-1",
+                studentId = s1.studentId,
+                teacherId = teacherId,
+                groupId = groupA.id,
+                status = AttendanceStatus.LATE,
+                date = "2026-05-10"
+            ),
+            Attendance(
+                attendanceId = "present-1",
+                studentId = s1.studentId,
+                teacherId = teacherId,
+                groupId = groupA.id,
+                status = AttendanceStatus.PRESENT,
+                date = "2026-05-12"
+            ),
+            Attendance(
+                attendanceId = "absent-1",
+                studentId = s2.studentId,
+                teacherId = teacherId,
+                groupId = groupA.id,
+                status = AttendanceStatus.ABSENT,
+                date = "2026-05-12"
+            )
+        )
+
+        val state = ReportsAnalyticsCalculator.buildUiState(
+            ReportsSnapshotInput(
+                tab = ReportsTab.GROUP_DAILY,
+                isMonthlyReportMode = false,
+                quickActionScope = QuickActionScope.SELECTED_DATE,
+                selectedDate = today,
+                startDate = start,
+                endDate = end,
+                selectedMonth = 5,
+                selectedYear = 2026,
+                monthlyGradeFilterId = null,
+                monthlyGroupFilterId = null,
+                selectedStudentId = null,
+                selectedGradeId = grade1.id,
+                selectedGroupId = groupA.id,
+                groupReportMode = GroupReportMode.PERIOD,
+                topStudentsMode = TopStudentsMode.CLASS,
+                teacherId = teacherId,
+                students = listOf(s1, s2),
+                grades = listOf(grade1),
+                groups = listOf(groupA),
+                attendance = attendance,
+                recitations = emptyList(),
+                exams = emptyList(),
+                homework = emptyList()
+            )
+        )
+
+        val report = state.groupReport!!
+        assertEquals(100f, report.studentStats.single { it.student.studentId == s1.studentId }.attendanceRate, 0.01f)
+        assertEquals(0f, report.studentStats.single { it.student.studentId == s2.studentId }.attendanceRate, 0.01f)
+        assertEquals(66.666f, report.avgAttendance, 0.01f)
+    }
+
+    @Test
     fun atRisk_enforcesInsufficientDataGuardForDeclineDetection() {
         // s1 has only 2 scored records -> MUST NOT be classified as declining
         val recs = listOf(

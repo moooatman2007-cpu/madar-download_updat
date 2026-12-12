@@ -632,12 +632,20 @@ internal object ReportsAnalyticsCalculator {
             val sAtt = gAtt.filter { it.studentId == s.studentId }
             val sRec = gRec.filter { it.studentId == s.studentId }
             val sEx = gEx.filter { it.studentId == s.studentId }
-            val sAttRate = if (sAtt.isNotEmpty()) (sAtt.count { it.status == AttendanceStatus.PRESENT }.toFloat() / sAtt.size) * 100f else 0f
+            val sAttRate = if (sAtt.isNotEmpty()) {
+                (sAtt.count {
+                    it.status == AttendanceStatus.PRESENT || it.status == AttendanceStatus.LATE
+                }.toFloat() / sAtt.size) * 100f
+            } else 0f
             val sRecRate = if (sRec.isNotEmpty()) sRec.map { if (it.maxScore > 0) (it.score / it.maxScore) * 100 else 0.0 }.average().toFloat() else 0f
             val sExRate = if (sEx.isNotEmpty()) sEx.map { if (it.maxScore > 0) (it.score / it.maxScore) * 100 else 0.0 }.average().toFloat() else 0f
             StudentGroupMetric(s, sAttRate, sRecRate, sExRate)
         }
-        val avgAtt = if (gAtt.isNotEmpty()) (gAtt.count { it.status == AttendanceStatus.PRESENT }.toFloat() / gAtt.size) * 100f else 0f
+        val avgAtt = if (gAtt.isNotEmpty()) {
+            (gAtt.count {
+                it.status == AttendanceStatus.PRESENT || it.status == AttendanceStatus.LATE
+            }.toFloat() / gAtt.size) * 100f
+        } else 0f
         val avgEx = if (gEx.isNotEmpty()) gEx.map { if (it.maxScore > 0) (it.score / it.maxScore) * 100 else 0.0 }.average().toFloat() else 0f
         return GroupReportData(
             grade = grade,
