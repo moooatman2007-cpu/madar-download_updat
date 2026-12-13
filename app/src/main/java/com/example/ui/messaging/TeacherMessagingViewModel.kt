@@ -3,6 +3,7 @@ package com.example.ui.messaging
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.TeacherChatMessage
 import com.example.core.model.TeacherMessageThread
 import com.example.data.SupabaseClientProvider
 import com.example.data.TeacherChatRealtimeObserver
