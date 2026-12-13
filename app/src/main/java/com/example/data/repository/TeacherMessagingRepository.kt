@@ -91,10 +91,12 @@ class TeacherMessagingRepository {
                 ).decodeList<TeacherFamilyMessageDto>()
             }
             val reactionsRequest = async {
-                client.postgrest.rpc(
-                    function = "get_family_thread_message_reactions",
-                    parameters = buildJsonObject { put("p_thread_id", threadId) },
-                ).decodeList<TeacherMessageReactionDto>()
+                runCatching {
+                    client.postgrest.rpc(
+                        function = "get_family_thread_message_reactions",
+                        parameters = buildJsonObject { put("p_thread_id", threadId) },
+                    ).decodeList<TeacherMessageReactionDto>()
+                }.getOrDefault(emptyList())
             }
             val markReadRequest = async {
                 runCatching {
@@ -134,10 +136,12 @@ class TeacherMessagingRepository {
                 ).decodeList<TeacherFamilyMessageDto>()
             }
             val reactionsRequest = async {
-                client.postgrest.rpc(
-                    function = "get_family_thread_message_reactions",
-                    parameters = buildJsonObject { put("p_thread_id", threadId) },
-                ).decodeList<TeacherMessageReactionDto>()
+                runCatching {
+                    client.postgrest.rpc(
+                        function = "get_family_thread_message_reactions",
+                        parameters = buildJsonObject { put("p_thread_id", threadId) },
+                    ).decodeList<TeacherMessageReactionDto>()
+                }.getOrDefault(emptyList())
             }
             messagesRequest.await() to reactionsRequest.await()
         }
