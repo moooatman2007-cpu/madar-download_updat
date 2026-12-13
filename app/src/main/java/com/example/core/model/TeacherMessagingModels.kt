@@ -42,6 +42,12 @@ data class TeacherMessageThread(
     val isOpen: Boolean get() = status.equals("open", ignoreCase = true)
 }
 
+data class TeacherMessageReaction(
+    val emoji: String,
+    val count: Int,
+    val reactedByMe: Boolean,
+)
+
 data class TeacherChatMessage(
     val id: String,
     val senderRole: String,
@@ -50,6 +56,8 @@ data class TeacherChatMessage(
     val attachmentPath: String? = null,
     val attachmentName: String? = null,
     val isRead: Boolean = false,
+    val attachmentMimeType: String? = null,
+    val reactions: List<TeacherMessageReaction> = emptyList(),
 ) {
     val isFromTeacher: Boolean get() = senderRole.equals("TEACHER", ignoreCase = true)
 }
@@ -63,8 +71,14 @@ data class TeacherMessageAttachment(
     fun isAllowed(): Boolean =
         mimeType.lowercase() in ALLOWED_MIME_TYPES && bytes.isNotEmpty() && bytes.size <= MAX_BYTES
 
+    val isAudio: Boolean get() = mimeType.lowercase().startsWith("audio/")
+
     companion object {
-        const val MAX_BYTES = 5_242_880
-        val ALLOWED_MIME_TYPES = setOf("image/jpeg", "image/png", "image/webp", "application/pdf")
+        const val MAX_BYTES = 15_728_640
+        val ALLOWED_MIME_TYPES = setOf(
+            "image/jpeg", "image/png", "image/webp", "application/pdf",
+            "audio/mp4", "audio/aac", "audio/ogg", "audio/webm",
+            "audio/mpeg", "audio/3gpp", "audio/amr",
+        )
     }
 }
