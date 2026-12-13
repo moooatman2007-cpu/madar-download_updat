@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.core.model.BatchSyncStatus
 import com.example.core.model.Student
+import com.example.core.model.StudentLinkInvitation
 import com.example.core.model.SyncResult
 import com.example.core.model.TeacherStats
 import kotlinx.coroutines.flow.Flow
@@ -12,6 +13,8 @@ interface StudentRepository {
     fun getStudentsByGrade(gradeId: String): Flow<List<Student>>
     suspend fun refreshStudents(): Result<List<Student>> = Result.success(emptyList())
     suspend fun getStudentById(studentId: String): Student?
+    suspend fun createStudentLinkInvitation(studentId: String, ttlHours: Int = 72): Result<StudentLinkInvitation> =
+        Result.failure(UnsupportedOperationException("إصدار كود ربط الأسرة غير مدعوم في هذا المستودع."))
     suspend fun fetchStudentById(studentId: String): Result<Student?> =
         runCatching { getStudentById(studentId) }
     suspend fun getStudentByCode(studentCode: String): Student?
