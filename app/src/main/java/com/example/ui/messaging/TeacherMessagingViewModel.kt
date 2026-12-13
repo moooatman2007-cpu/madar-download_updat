@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.TeacherMessageAttachment
 import com.example.core.model.TeacherMessageThread
+import com.example.data.SupabaseClientProvider
+import com.example.data.TeacherChatRealtimeObserver
 import com.example.data.repository.TeacherMessagingRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -89,6 +91,29 @@ class TeacherMessagingViewModel(
                     }
                 }
         }
+    }
+
+    private var realtimeThreadId: String? = null
+    private var realtimeJob: Job? = null
+
+    fun startRealtimeThread(threadId: String) {
+        if (threadId.isBlank() || !SupabaseClientProvider.isConfigured) return
+        if (realtimeThreadId == threadId && realtimeJob?.isActive == true) return
+        realtimeJob?.cancel()
+        realtimeThreadId = threadId
+        realtimeJob = TeacherChatRealtimeObserver.observe(
+            client = SupabaseClientProvider.client,
+            threadId = threadId,
+            scope = viewModelScope,
+            onChanged = { refreshThread(threadId) },
+        )
+    }
+
+    fun stopRealtimeThread(threadId: String) {
+        if (realtimeThreadId != threadId) return
+        realtimeJob?.cancel()
+        realtimeJob = null
+        realtimeThreadId = null
     }
 
     fun refreshThread(threadId: String) {
