@@ -1,6 +1,9 @@
 package com.example.ui.messaging
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.widget.Toast
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
@@ -27,6 +30,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -46,6 +52,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +61,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -249,6 +257,30 @@ fun TeacherMessageThreadScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var draft by remember(threadId) { mutableStateOf("") }
+    val recorder = remember(context) { TeacherVoiceRecorder(context) }
+    var isRecording by remember(threadId) { mutableStateOf(false) }
+    val recordPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            runCatching { recorder.start(); isRecording = true }
+                .onFailure { Toast.makeText(context, "تعذر بدء التسجيل الصوتي.", Toast.LENGTH_SHORT).show() }
+        } else {
+            Toast.makeText(context, "اسمح باستخدام الميكروفون لتسجيل رسالة صوتية.", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val toggleVoiceRecording: () -> Unit = {
+        if (isRecording) {
+            val voiceNote = recorder.stop()
+            isRecording = false
+            if (voiceNote != null) viewModel.selectAttachment(voiceNote)
+            else Toast.makeText(context, "التسجيل قصير جدًا أو تعذر حفظه.", Toast.LENGTH_SHORT).show()
+        } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            runCatching { recorder.start(); isRecording = true }
+                .onFailure { Toast.makeText(context, "تعذر بدء التسجيل الصوتي.", Toast.LENGTH_SHORT).show() }
+        } else {
+            recordPermission.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+    DisposableEffect(recorder) { onDispose { recorder.cancel() } }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -357,11 +389,22 @@ fun TeacherMessageThreadScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         IconButton(
-                            onClick = { picker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "application/pdf")) },
+                            onClick = { picker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "application/pdf", "audio/*")) },
                             enabled = !state.isSending && thread?.isOpen == true,
                             modifier = Modifier.testTag("teacher_message_attachment"),
                         ) {
-                            Icon(Icons.Default.AttachFile, contentDescription = "إرفاق ملف")
+                            Icon(Icons.Default.AttachFile, contentDescription = "إرفاق صورة أو ملف")
+                        }
+                        IconButton(
+                            onClick = toggleVoiceRecording,
+                            enabled = !state.isSending && thread?.isOpen == true,
+                            modifier = Modifier.testTag("teacher_message_voice"),
+                        ) {
+                            Icon(
+                                if (isRecording) Icons.Default.MicOff else Icons.Default.Mic,
+                                contentDescription = if (isRecording) "إنهاء التسجيل الصوتي" else "تسجيل رسالة صوتية",
+                                tint = if (isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            )
                         }
                         OutlinedTextField(
                             value = draft,
@@ -438,6 +481,7 @@ fun TeacherMessageThreadScreen(
                                 TeacherMessageBubble(
                                     message = message,
                                     onOpenAttachment = viewModel::openAttachment,
+                                    onToggleReaction = { emoji -> viewModel.toggleReaction(threadId, message.id, emoji) },
                                 )
                             }
                         }
@@ -452,6 +496,7 @@ fun TeacherMessageThreadScreen(
 private fun TeacherMessageBubble(
     message: com.example.core.model.TeacherChatMessage,
     onOpenAttachment: (String) -> Unit,
+    onToggleReaction: (String) -> Unit,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -482,15 +527,72 @@ private fun TeacherMessageBubble(
                 Spacer(Modifier.height(4.dp))
                 Text(message.body, style = MaterialTheme.typography.bodyMedium)
                 message.attachmentName?.let { name ->
+                    val isVoice = message.attachmentMimeType?.startsWith("audio/") == true
+                    val isImage = message.attachmentMimeType?.startsWith("image/") == true
                     Spacer(Modifier.height(8.dp))
-                    Text(
-                        "مرفق: $name",
-                        modifier = Modifier.clickable {
-                            message.attachmentPath?.let(onOpenAttachment)
-                        },
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                    Surface(
+                        onClick = { message.attachmentPath?.let(onOpenAttachment) },
+                        enabled = !message.attachmentPath.isNullOrBlank(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (message.isFromTeacher) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+                            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                if (isVoice) Icons.Default.PlayCircle else Icons.Default.AttachFile,
+                                contentDescription = if (isVoice) "تشغيل التسجيل الصوتي" else if (isImage) "فتح الصورة" else "فتح المرفق",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    when { isVoice -> "رسالة صوتية"; isImage -> "صورة"; else -> name },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    if (isVoice) "اضغط للاستماع" else name,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (message.reactions.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        message.reactions.forEach { reaction ->
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (reaction.reactedByMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Text(
+                                    "${reaction.emoji} ${reaction.count}",
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf("👍", "❤️", "😂", "😮", "😢", "👏").forEach { emoji ->
+                        val active = message.reactions.firstOrNull { it.emoji == emoji }?.reactedByMe == true
+                        Surface(
+                            onClick = { onToggleReaction(emoji) },
+                            shape = RoundedCornerShape(50),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Text(emoji, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
+                        }
+                    }
                 }
                 Spacer(Modifier.height(5.dp))
                 Text(
