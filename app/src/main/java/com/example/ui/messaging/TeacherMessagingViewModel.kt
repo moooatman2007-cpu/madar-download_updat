@@ -201,7 +201,7 @@ class TeacherMessagingViewModel(
             _uiState.update { it.copy(selectedAttachment = attachment, errorMessage = null) }
         } else {
             _uiState.update {
-                it.copy(errorMessage = "الملف غير مسموح. استخدم صورة JPG أو PNG أو WEBP أو PDF بحجم لا يتجاوز 5 ميجابايت.")
+                it.copy(errorMessage = "الملف غير مسموح. أرفق صورة أو PDF أو تسجيلًا صوتيًا حتى 15 ميجابايت.")
             }
         }
     }
