@@ -7,6 +7,7 @@ import com.example.core.model.TeacherMessageThread
 import com.example.data.SupabaseClientProvider
 import com.example.data.TeacherChatRealtimeObserver
 import com.example.data.repository.TeacherMessagingRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -97,7 +98,7 @@ class TeacherMessagingViewModel(
     private var realtimeJob: Job? = null
 
     fun startRealtimeThread(threadId: String) {
-        if (threadId.isBlank() || !SupabaseClientProvider.isConfigured) return
+        if (threadId.isBlank() || SupabaseClientProvider.baseUrl.contains("placeholder", ignoreCase = true)) return
         if (realtimeThreadId == threadId && realtimeJob?.isActive == true) return
         realtimeJob?.cancel()
         realtimeThreadId = threadId
