@@ -53,7 +53,7 @@ object MadarNotificationHelper {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             data.forEach { (key, value) -> putExtra("fcm_$key", value) }
             data["deep_link"]?.let { deepLink ->
-                runCatching { Uri.parse(deepLink) }.getOrNull()?.let { data = it }
+                runCatching { Uri.parse(deepLink) }.getOrNull()?.let { this.data = it }
             }
         }
         val pendingIntent = PendingIntent.getActivity(
