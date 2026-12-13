@@ -371,6 +371,13 @@ fun TeacherMessageThreadScreen(
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                 ) {
+                    if (isRecording) {
+                        Text(
+                            "جارٍ تسجيل الرسالة الصوتية… اضغط الميكروفون لإنهاء التسجيل",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     state.selectedAttachment?.let { file ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
