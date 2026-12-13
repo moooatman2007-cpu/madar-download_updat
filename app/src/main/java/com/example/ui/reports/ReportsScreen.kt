@@ -30,8 +30,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.security.SupabaseTeacherReauthenticator
 import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
 import com.example.ui.payments.FinancialPrivacyPinScreen
@@ -61,7 +65,24 @@ fun ReportsScreen(
     var singleExamConfirmTarget by remember { mutableStateOf<StudentDailyExam?>(null) }
     var noPhoneStudentName by remember { mutableStateOf<String?>(null) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.refreshFinancialPrivacyState()
+                Lifecycle.Event.ON_STOP -> viewModel.lockFinanceTotals()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.lockFinanceTotals()
+        }
+    }
+
     LaunchedEffect(Unit) {
+        viewModel.refreshFinancialPrivacyState()
         viewModel.refresh()
     }
 
@@ -113,6 +134,16 @@ fun ReportsScreen(
 
     fun exportReport(kind: ReportExportKind, save: Boolean) {
         if (isExportingReport) return
+        val requiresFinancialUnlock = kind == ReportExportKind.FEE_COLLECTION ||
+            kind == ReportExportKind.TEACHER_SUMMARY
+        if (requiresFinancialUnlock && !uiState.financialPrivacy.isUnlocked) {
+            showReportExportDialog = false
+            viewModel.requestFinanceUnlock()
+            exportScope.launch {
+                snackbarHostState.showSnackbar("أدخل رمز الخصوصية أولًا لتصدير تقارير التحصيل والمالية.")
+            }
+            return
+        }
         exportScope.launch {
             isExportingReport = true
             try {
@@ -405,6 +436,7 @@ fun ReportsScreen(
             FinancePinMode.UNLOCK -> PinScreenMode.UNLOCK
             FinancePinMode.CHANGE -> PinScreenMode.CHANGE
         }
+        val reauthenticator = remember { SupabaseTeacherReauthenticator() }
         FinancialPrivacyPinScreen(
             mode = pinMode,
             pinError = uiState.financialPrivacy.pinError,
@@ -415,7 +447,10 @@ fun ReportsScreen(
             onCreatePin = viewModel::createFinancePin,
             onUnlock = viewModel::unlockFinancePin,
             onVerifyCurrentPin = viewModel::verifyFinancePin,
-            onChangePin = viewModel::changeFinancePin
+            onChangePin = viewModel::changeFinancePin,
+            contextLabel = "إجماليات التحصيل والمالية",
+            reauthenticator = reauthenticator,
+            onResetPinWithVerifiedReauth = viewModel::resetFinancePinAfterReauth
         )
     }
 

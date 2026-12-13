@@ -10,18 +10,22 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -32,12 +36,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,6 +73,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -75,6 +82,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -84,17 +92,20 @@ import com.example.core.model.Grade
 import com.example.core.model.SmartPaymentCollectionRow
 import com.example.core.model.PaymentReceipt
 import com.example.core.model.Student
+import com.example.data.SupabaseClientProvider
+import com.example.data.auth.AccountSessionManager
+import com.example.data.repository.GroupRepository
+import com.example.data.repository.GradeRepository
+import com.example.data.repository.PaymentRepository
+import com.example.data.repository.RepositoryProvider
+import com.example.data.repository.SmartPaymentsRepositoryAdapter
+import com.example.data.repository.StudentRepository
 import com.example.data.security.FinancialPrivacyPinManager
 import com.example.data.security.PinChangeResult
 import com.example.data.security.PinSetupResult
 import com.example.data.security.PinVerifyResult
-import com.example.data.SupabaseClientProvider
-import com.example.data.repository.GroupRepository
-import com.example.data.repository.GradeRepository
-import com.example.data.repository.PaymentRepository
-import com.example.data.repository.SmartPaymentsRepositoryAdapter
-import com.example.data.repository.RepositoryProvider
-import com.example.data.repository.StudentRepository
+import com.example.data.security.SupabaseTeacherReauthenticator
+import com.example.data.security.TeacherReauthenticator
 import com.example.util.PaymentReceiptPdfGenerator
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.Job
@@ -157,8 +168,7 @@ class SmartPaymentsViewModel(
             }
         }
         viewModelScope.launch {
-            val teacherId = SupabaseClientProvider.mockTeacherId
-                ?: runCatching { SupabaseClientProvider.client.auth.currentUserOrNull()?.id }.getOrNull()
+            val teacherId = AccountSessionManager.getActiveTeacherId()
             if (!teacherId.isNullOrBlank()) {
                 groupRepository.observeGroups(teacherId).collectLatest { groups ->
                     mutableState.value = mutableState.value.copy(groups = groups)
@@ -368,11 +378,19 @@ class SmartPaymentsViewModel(
     }
 }
 
+private enum class SmartPinRequestTarget {
+    COLLECTIONS_ENTRY,
+    TOTAL_COLLECTIONS,
+    CHANGE_PIN
+}
+
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun SmartPaymentsScreen(
     onNavigateBack: () -> Unit,
-    viewModel: SmartPaymentsViewModel = viewModel()
+    viewModel: SmartPaymentsViewModel = viewModel(),
+    pinManager: FinancialPrivacyPinManager? = null,
+    reauthenticator: TeacherReauthenticator? = null
 ) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
@@ -382,50 +400,93 @@ fun SmartPaymentsScreen(
     var duesDialog by remember { mutableStateOf(false) }
     var batchConfirm by remember { mutableStateOf(false) }
     var batchPaymentMethod by remember { mutableStateOf("cash") }
-    var overdueFilter by remember { mutableStateOf(false) }
     var saveReceipt by remember { mutableStateOf<PaymentReceipt?>(null) }
 
-    // Reuse the same six-digit Keystore-backed PIN that protects the existing payment screen.
-    // A missing or unavailable PIN manager deliberately keeps this screen locked (fail closed).
-    val pinManager = remember { RepositoryProvider.financialPrivacyPinManager }
-    var pinConfigured by remember(pinManager) {
-        mutableStateOf(runCatching { pinManager?.isPinConfigured() == true }.getOrDefault(false))
+    // Unified 6-digit Keystore-backed PIN manager protecting two independent lock areas:
+    // 1) Area 1: Full collections list (collectionsUnlocked)
+    // 2) Area 2: Total collections summary amounts (totalsUnlocked)
+    val resolvedPinManager = remember(pinManager, context) {
+        pinManager
+            ?: RepositoryProvider.financialPrivacyPinManager
+            ?: FinancialPrivacyPinManager(context.applicationContext)
     }
+    val resolvedReauthenticator = remember(reauthenticator) {
+        reauthenticator ?: SupabaseTeacherReauthenticator()
+    }
+
+    var trackedTeacherId by remember { mutableStateOf(AccountSessionManager.getActiveTeacherId()) }
+    var trackedSessionEpoch by remember { mutableLongStateOf(AccountSessionManager.currentSessionEpoch()) }
+    var pinConfigured by remember(resolvedPinManager, trackedTeacherId) {
+        mutableStateOf(runCatching { resolvedPinManager.isPinConfigured() }.getOrDefault(false))
+    }
+    var collectionsUnlocked by remember { mutableStateOf(false) }
     var totalsUnlocked by remember { mutableStateOf(false) }
+    var activePinTarget by remember { mutableStateOf<SmartPinRequestTarget?>(null) }
     var pinError by remember { mutableStateOf<String?>(null) }
-    var lockoutRemainingSeconds by remember(pinManager) {
-        mutableStateOf(runCatching { pinManager?.getLockoutStatus()?.remainingSeconds ?: 0L }.getOrDefault(0L))
-    }
-    var pinFlow by remember(pinManager) {
-        mutableStateOf<PinScreenMode?>(if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE)
+    var lockoutRemainingSeconds by remember(resolvedPinManager, trackedTeacherId) {
+        mutableLongStateOf(runCatching { resolvedPinManager.getLockoutStatus().remainingSeconds }.getOrDefault(0L))
     }
     val lifecycleOwner = LocalLifecycleOwner.current
 
     fun refreshPinLockout() {
-        val manager = pinManager
-        pinConfigured = runCatching { manager?.isPinConfigured() == true }.getOrDefault(false)
+        val currentTeacherId = AccountSessionManager.getActiveTeacherId()
+        val currentEpoch = AccountSessionManager.currentSessionEpoch()
+        if (currentTeacherId != trackedTeacherId || currentEpoch != trackedSessionEpoch) {
+            trackedTeacherId = currentTeacherId
+            trackedSessionEpoch = currentEpoch
+            collectionsUnlocked = false
+            totalsUnlocked = false
+            activePinTarget = null
+            pinError = null
+        }
+        pinConfigured = runCatching { resolvedPinManager.isPinConfigured() }.getOrDefault(false)
         lockoutRemainingSeconds = runCatching {
-            manager?.getLockoutStatus()?.remainingSeconds ?: 0L
+            resolvedPinManager.getLockoutStatus().remainingSeconds
         }.getOrDefault(0L)
     }
 
-    fun verifyFinancialPin(candidate: String, unlockOnSuccess: Boolean): Boolean {
-        val manager = pinManager
-        if (manager == null) {
-            pinError = "تعذر الوصول إلى وحدة الحماية المحلية. تظل المبالغ مخفية."
-            totalsUnlocked = false
-            return false
-        }
-        return when (val result = manager.verifyPin(candidate)) {
+    fun lockAllFinancialAreas() {
+        collectionsUnlocked = false
+        totalsUnlocked = false
+        activePinTarget = null
+        pinError = null
+        paymentTarget = null
+        duesDialog = false
+        batchConfirm = false
+        viewModel.closeReceipts()
+        refreshPinLockout()
+    }
+
+    fun verifyFinancialPinForTarget(
+        candidate: String,
+        target: SmartPinRequestTarget,
+        applyUnlock: Boolean
+    ): Boolean {
+        return when (val result = resolvedPinManager.verifyPin(candidate)) {
             PinVerifyResult.Success -> {
                 pinConfigured = true
                 pinError = null
                 lockoutRemainingSeconds = 0L
-                if (unlockOnSuccess) totalsUnlocked = true
+                if (applyUnlock) {
+                    when (target) {
+                        // Unlocking Area 1 (collections list) MUST NOT unlock Area 2 (total collections).
+                        SmartPinRequestTarget.COLLECTIONS_ENTRY -> {
+                            collectionsUnlocked = true
+                            totalsUnlocked = false
+                        }
+                        // Unlocking Area 2 reveals total collections only.
+                        SmartPinRequestTarget.TOTAL_COLLECTIONS -> {
+                            totalsUnlocked = true
+                        }
+                        SmartPinRequestTarget.CHANGE_PIN -> Unit
+                    }
+                    activePinTarget = null
+                }
                 true
             }
             PinVerifyResult.NotConfigured -> {
                 pinConfigured = false
+                collectionsUnlocked = false
                 totalsUnlocked = false
                 pinError = "لم يتم تعيين رمز الخصوصية. أنشئ رمزًا جديدًا من 6 أرقام."
                 lockoutRemainingSeconds = 0L
@@ -443,25 +504,40 @@ fun SmartPaymentsScreen(
             }
             is PinVerifyResult.SecurityStorageError -> {
                 pinError = result.messageAr
+                if (target == SmartPinRequestTarget.COLLECTIONS_ENTRY) {
+                    collectionsUnlocked = false
+                }
                 totalsUnlocked = false
                 false
             }
         }
     }
 
-    fun createFinancialPin(pin: String, confirmPin: String): Boolean {
-        val manager = pinManager
-        if (manager == null) {
-            pinError = "تعذر تهيئة وحدة الحماية المحلية. تظل المبالغ مخفية."
-            totalsUnlocked = false
-            return false
-        }
-        return when (val result = manager.createPin(pin, confirmPin)) {
+    fun createFinancialPinForTarget(
+        pin: String,
+        confirmPin: String,
+        target: SmartPinRequestTarget
+    ): Boolean {
+        return when (val result = resolvedPinManager.createPin(pin, confirmPin)) {
             PinSetupResult.Success -> {
                 pinConfigured = true
-                totalsUnlocked = true
                 pinError = null
                 lockoutRemainingSeconds = 0L
+                when (target) {
+                    // Creating PIN on screen entry opens Area 1 only; Area 2 remains locked until explicitly unlocked.
+                    SmartPinRequestTarget.COLLECTIONS_ENTRY -> {
+                        collectionsUnlocked = true
+                        totalsUnlocked = false
+                    }
+                    SmartPinRequestTarget.TOTAL_COLLECTIONS -> {
+                        totalsUnlocked = true
+                    }
+                    SmartPinRequestTarget.CHANGE_PIN -> Unit
+                }
+                activePinTarget = null
+                scope.launch {
+                    snackbar.showSnackbar("تم حفظ رمز الخصوصية بنجاح.")
+                }
                 true
             }
             is PinSetupResult.ValidationError -> {
@@ -470,6 +546,7 @@ fun SmartPaymentsScreen(
             }
             is PinSetupResult.SecurityStorageError -> {
                 pinError = result.messageAr
+                collectionsUnlocked = false
                 totalsUnlocked = false
                 false
             }
@@ -477,20 +554,20 @@ fun SmartPaymentsScreen(
     }
 
     fun changeFinancialPin(current: String, next: String, confirm: String): Boolean {
-        val manager = pinManager
-        if (manager == null) {
-            pinError = "تعذر الوصول إلى وحدة الحماية المحلية."
-            return false
-        }
-        return when (val result = manager.changePin(current, next, confirm)) {
+        return when (val result = resolvedPinManager.changePin(current, next, confirm)) {
             PinChangeResult.Success -> {
                 pinConfigured = true
                 pinError = null
                 lockoutRemainingSeconds = 0L
+                activePinTarget = null
+                scope.launch {
+                    snackbar.showSnackbar("تم تغيير رمز الخصوصية بنجاح وتحديثه لجميع الأقسام المحمية.")
+                }
                 true
             }
             PinChangeResult.NotConfigured -> {
                 pinConfigured = false
+                collectionsUnlocked = false
                 totalsUnlocked = false
                 pinError = "لم يتم تعيين رمز الخصوصية بعد."
                 false
@@ -515,23 +592,36 @@ fun SmartPaymentsScreen(
         }
     }
 
+    fun resetPinAfterVerifiedReauth() {
+        resolvedPinManager.resetPinAfterVerifiedReauth()
+        pinConfigured = false
+        collectionsUnlocked = false
+        totalsUnlocked = false
+        pinError = null
+        lockoutRemainingSeconds = 0L
+        activePinTarget = SmartPinRequestTarget.COLLECTIONS_ENTRY
+        scope.launch {
+            snackbar.showSnackbar("تم التحقق من الحساب. أنشئ رمز خصوصية جديدًا الآن.")
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                // Hide all payment data and close sensitive dialogs whenever the app backgrounds.
-                totalsUnlocked = false
-                refreshPinLockout()
-                pinError = null
-                pinFlow = if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE
-                paymentTarget = null
-                duesDialog = false
-                batchConfirm = false
-                viewModel.closeReceipts()
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> refreshPinLockout()
+                Lifecycle.Event.ON_STOP -> {
+                    // Lock both Area 1 (collections list) and Area 2 (total collections) on backgrounding.
+                    lockAllFinancialAreas()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            collectionsUnlocked = false
+            totalsUnlocked = false
+            activePinTarget = null
             viewModel.closeReceipts()
         }
     }
@@ -558,6 +648,9 @@ fun SmartPaymentsScreen(
         refreshPinLockout()
         viewModel.load()
     }
+    LaunchedEffect(state.groups, state.students) {
+        refreshPinLockout()
+    }
     LaunchedEffect(state.message) {
         state.message?.let {
             snackbar.showSnackbar(it)
@@ -565,12 +658,23 @@ fun SmartPaymentsScreen(
         }
     }
 
-    val visiblePinMode = pinFlow ?: if (!totalsUnlocked) {
-        if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE
+    val effectivePinTarget = activePinTarget ?: if (!collectionsUnlocked) {
+        SmartPinRequestTarget.COLLECTIONS_ENTRY
     } else {
         null
     }
-    if (visiblePinMode != null) {
+    val visiblePinMode = when (effectivePinTarget) {
+        null -> null
+        SmartPinRequestTarget.CHANGE_PIN -> if (pinConfigured) PinScreenMode.CHANGE else PinScreenMode.CREATE
+        SmartPinRequestTarget.COLLECTIONS_ENTRY,
+        SmartPinRequestTarget.TOTAL_COLLECTIONS -> if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE
+    }
+    if (visiblePinMode != null && effectivePinTarget != null) {
+        val contextLabel = when (effectivePinTarget) {
+            SmartPinRequestTarget.COLLECTIONS_ENTRY -> "قائمة التحصيلات"
+            SmartPinRequestTarget.TOTAL_COLLECTIONS -> "المجموع الكلي للتحصيلات"
+            SmartPinRequestTarget.CHANGE_PIN -> null
+        }
         FinancialPrivacyPinScreen(
             mode = visiblePinMode,
             pinError = pinError,
@@ -579,16 +683,33 @@ fun SmartPaymentsScreen(
             onClearError = { pinError = null },
             onDismiss = {
                 pinError = null
-                if (totalsUnlocked) {
-                    pinFlow = null
-                } else {
-                    onNavigateBack()
+                when (effectivePinTarget) {
+                    SmartPinRequestTarget.COLLECTIONS_ENTRY -> {
+                        if (collectionsUnlocked) {
+                            activePinTarget = null
+                        } else {
+                            onNavigateBack()
+                        }
+                    }
+                    SmartPinRequestTarget.TOTAL_COLLECTIONS,
+                    SmartPinRequestTarget.CHANGE_PIN -> {
+                        activePinTarget = null
+                    }
                 }
             },
-            onCreatePin = ::createFinancialPin,
-            onUnlock = { candidate -> verifyFinancialPin(candidate, unlockOnSuccess = true) },
-            onVerifyCurrentPin = { candidate -> verifyFinancialPin(candidate, unlockOnSuccess = false) },
-            onChangePin = ::changeFinancialPin
+            onCreatePin = { pin, confirmPin ->
+                createFinancialPinForTarget(pin, confirmPin, effectivePinTarget)
+            },
+            onUnlock = { candidate ->
+                verifyFinancialPinForTarget(candidate, effectivePinTarget, applyUnlock = true)
+            },
+            onVerifyCurrentPin = { candidate ->
+                verifyFinancialPinForTarget(candidate, effectivePinTarget, applyUnlock = false)
+            },
+            onChangePin = ::changeFinancialPin,
+            contextLabel = contextLabel,
+            reauthenticator = resolvedReauthenticator,
+            onResetPinWithVerifiedReauth = ::resetPinAfterVerifiedReauth
         )
         return
     }
@@ -622,13 +743,15 @@ fun SmartPaymentsScreen(
         .sortedBy { it.fullName }
         .toList()
 
-    val totalDue = visibleRows.sumOf { it.dueAmount }
-    val totalPaid = visibleRows.sumOf { it.paidAmount }
-    val totalRemaining = visibleRows.sumOf { it.remainingAmount }
+    // Compute total collection figures ONLY after Area 2 PIN verification succeeds.
+    val totalDue = if (totalsUnlocked) visibleRows.sumOf { it.dueAmount } else null
+    val totalPaid = if (totalsUnlocked) visibleRows.sumOf { it.paidAmount } else null
+    val totalRemaining = if (totalsUnlocked) visibleRows.sumOf { it.remainingAmount } else null
     val selectedCount = visibleRows.count { it.studentId in state.selectedStudentIds && it.remainingAmount > 0.0 }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
+        modifier = Modifier.testTag("smart_payments_screen"),
         topBar = {
             TopAppBar(
                 title = {
@@ -647,22 +770,15 @@ fun SmartPaymentsScreen(
                         onClick = {
                             refreshPinLockout()
                             pinError = null
-                            pinFlow = PinScreenMode.CHANGE
-                        }
+                            activePinTarget = SmartPinRequestTarget.CHANGE_PIN
+                        },
+                        modifier = Modifier.testTag("smart_payments_change_pin_btn")
                     ) {
                         Text("تغيير PIN")
                     }
                     IconButton(
-                        onClick = {
-                            totalsUnlocked = false
-                            pinError = null
-                            refreshPinLockout()
-                            pinFlow = if (pinConfigured) PinScreenMode.UNLOCK else PinScreenMode.CREATE
-                            paymentTarget = null
-                            duesDialog = false
-                            batchConfirm = false
-                            viewModel.closeReceipts()
-                        }
+                        onClick = { lockAllFinancialAreas() },
+                        modifier = Modifier.testTag("smart_payments_lock_all_btn")
                     ) {
                         Icon(Icons.Default.Lock, contentDescription = "قفل المبالغ")
                     }
@@ -703,11 +819,19 @@ fun SmartPaymentsScreen(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                MetricCard("المستحق", totalDue, Color(0xFF334155), Modifier.weight(1f))
-                MetricCard("المحصل", totalPaid, Color(0xFF047857), Modifier.weight(1f))
-                MetricCard("المتبقي", totalRemaining, Color(0xFFB45309), Modifier.weight(1f))
-            }
+            // Area 2: Independent PIN-protected Total Collections summary
+            TotalCollectionsPrivacySection(
+                isUnlocked = totalsUnlocked,
+                totalDue = totalDue,
+                totalPaid = totalPaid,
+                totalRemaining = totalRemaining,
+                onUnlockClick = {
+                    refreshPinLockout()
+                    pinError = null
+                    activePinTarget = SmartPinRequestTarget.TOTAL_COLLECTIONS
+                },
+                onHideClick = { totalsUnlocked = false }
+            )
 
             if (!state.selectedGroupId.isNullOrBlank()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -878,19 +1002,130 @@ private fun PeriodSelector(year: Int, month: Int, onPrevious: () -> Unit, onNext
 }
 
 @Composable
-private fun MetricCard(label: String, value: Double, accent: Color, modifier: Modifier = Modifier) {
+private fun TotalCollectionsPrivacySection(
+    isUnlocked: Boolean,
+    totalDue: Double?,
+    totalPaid: Double?,
+    totalRemaining: Double?,
+    onUnlockClick: () -> Unit,
+    onHideClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (!isUnlocked) Modifier.clickable(onClick = onUnlockClick) else Modifier)
+            .testTag("smart_payments_totals_section"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isUnlocked) MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+            else Color(0xFFD97706).copy(alpha = 0.45f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isUnlocked) Icons.Default.LockOpen else Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = if (isUnlocked) Color(0xFF047857) else Color(0xFFD97706),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "المجموع الكلي للتحصيلات",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (isUnlocked) {
+                    TextButton(
+                        onClick = onHideClick,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("smart_payments_hide_totals_btn")
+                    ) {
+                        Icon(Icons.Default.VisibilityOff, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("إخفاء المجموع", style = MaterialTheme.typography.labelMedium)
+                    }
+                } else {
+                    TextButton(
+                        onClick = onUnlockClick,
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("smart_payments_unlock_totals_btn")
+                    ) {
+                        Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("إظهار برمز PIN", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                MetricCard(
+                    label = "المستحق",
+                    value = totalDue,
+                    accent = Color(0xFF334155),
+                    modifier = Modifier.weight(1f),
+                    valueTestTag = "smart_totals_due"
+                )
+                MetricCard(
+                    label = "المحصل",
+                    value = totalPaid,
+                    accent = Color(0xFF047857),
+                    modifier = Modifier.weight(1f),
+                    valueTestTag = "smart_totals_paid"
+                )
+                MetricCard(
+                    label = "المتبقي",
+                    value = totalRemaining,
+                    accent = Color(0xFFB45309),
+                    modifier = Modifier.weight(1f),
+                    valueTestTag = "smart_totals_remaining"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetricCard(
+    label: String,
+    value: Double?,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    valueTestTag: String? = null
+) {
     Card(modifier = modifier, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
         Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(
-                text = moneyText(value),
+                text = if (value != null) "${moneyText(value)} ج.م" else MASKED_AMOUNT,
                 style = MaterialTheme.typography.titleMedium,
-                color = accent,
+                color = if (value != null) accent else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (valueTestTag != null) Modifier.testTag(valueTestTag) else Modifier
             )
-            Text("جنيه", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = if (value != null) "جنيه" else "محمي بـ PIN",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

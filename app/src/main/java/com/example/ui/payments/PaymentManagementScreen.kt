@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.model.PaymentTransaction
+import com.example.data.security.SupabaseTeacherReauthenticator
 import com.example.util.PaymentReceiptGenerator
 import com.example.util.WhatsAppReceiptSharer
 import java.time.format.TextStyle
@@ -62,11 +63,18 @@ fun PaymentManagementScreen(
     var activePinFlow by remember { mutableStateOf<PinScreenMode?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(Unit) {
+        viewModel.refreshPinState()
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) {
-                viewModel.lockTotals()
-                activePinFlow = null
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.refreshPinState()
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.lockTotals()
+                    activePinFlow = null
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -78,6 +86,7 @@ fun PaymentManagementScreen(
     }
 
     val periodTitle = state.period.month.getDisplayName(TextStyle.FULL, Locale.forLanguageTag("ar")) + " " + state.period.year
+    val reauthenticator = remember { SupabaseTeacherReauthenticator() }
 
     val activePinMode = activePinFlow
     if (activePinMode != null) {
@@ -96,6 +105,12 @@ fun PaymentManagementScreen(
             onVerifyCurrentPin = { currentPin -> viewModel.verifyCurrentPinForChange(currentPin) },
             onChangePin = { currentPin, newPin, confirmPin ->
                 viewModel.changeTotalsPin(currentPin, newPin, confirmPin)
+            },
+            contextLabel = "إجماليات التحصيل",
+            reauthenticator = reauthenticator,
+            onResetPinWithVerifiedReauth = {
+                viewModel.resetTotalsPinAfterReauth()
+                activePinFlow = PinScreenMode.CREATE
             }
         )
         return

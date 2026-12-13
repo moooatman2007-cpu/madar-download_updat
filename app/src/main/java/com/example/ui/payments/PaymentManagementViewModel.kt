@@ -129,6 +129,7 @@ class PaymentManagementViewModel(
             activeTeacherId = teacher?.id?.takeIf { it.isNotBlank() }
                 ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
             teacherStage = teacher?.educationalStage
+            refreshPinState()
 
             studentRepository.refreshStudents()
             gradeRepository.refreshGrades()
@@ -430,6 +431,19 @@ class PaymentManagementViewModel(
         _uiState.update { it.copy(pinError = null) }
     }
 
+    fun resetTotalsPinAfterReauth() {
+        pinManager?.resetPinAfterVerifiedReauth()
+        _uiState.update {
+            it.copy(
+                isPinConfigured = false,
+                isTotalsUnlocked = false,
+                pinError = null,
+                pinLockoutRemainingSeconds = 0L,
+                message = "تم التحقق من الحساب. أنشئ رمز خصوصية جديدًا الآن."
+            )
+        }
+    }
+
     fun setupTotalsPin(pin: String, confirmPin: String): Boolean {
         val manager = pinManager ?: run {
             _uiState.update {
@@ -444,7 +458,8 @@ class PaymentManagementViewModel(
                         isPinConfigured = true,
                         isTotalsUnlocked = true,
                         pinError = null,
-                        pinLockoutRemainingSeconds = 0L
+                        pinLockoutRemainingSeconds = 0L,
+                        message = "تم حفظ رمز الخصوصية بنجاح."
                     )
                 }
                 true

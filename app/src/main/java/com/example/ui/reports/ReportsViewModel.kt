@@ -157,6 +157,7 @@ class ReportsViewModel(
                 val teacher = teacherRepository.fetchCurrentTeacher()
                 val teacherId = teacher?.id ?: ""
                 _teacherId.value = teacherId
+                refreshFinancialPrivacyState()
 
                 coroutineScope {
                     val groupsDef = async(ioDispatcher) {
@@ -474,11 +475,18 @@ class ReportsViewModel(
         _financialPrivacy.value = _financialPrivacy.value.copy(pinError = null)
     }
 
-    fun refreshPinLockout() {
+    fun refreshFinancialPrivacyState() {
         val manager = pinManager ?: return
+        val configured = runCatching { manager.isPinConfigured() }.getOrDefault(false)
+        val lockout = runCatching { manager.getLockoutStatus().remainingSeconds }.getOrDefault(0L)
         _financialPrivacy.value = _financialPrivacy.value.copy(
-            lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
+            isPinConfigured = configured,
+            lockoutRemainingSeconds = lockout
         )
+    }
+
+    fun refreshPinLockout() {
+        refreshFinancialPrivacyState()
     }
 
     fun createFinancePin(pin: String, confirmPin: String): Boolean {
@@ -493,6 +501,7 @@ class ReportsViewModel(
                     pinError = null,
                     lockoutRemainingSeconds = 0L
                 )
+                _notificationMessage.value = "تم حفظ رمز الخصوصية بنجاح."
                 true
             }
             is PinSetupResult.ValidationError -> {
@@ -610,6 +619,7 @@ class ReportsViewModel(
                     pinError = null,
                     lockoutRemainingSeconds = 0L
                 )
+                _notificationMessage.value = "تم تغيير رمز الخصوصية بنجاح."
                 true
             }
             is PinChangeResult.NotConfigured -> {
@@ -657,6 +667,20 @@ class ReportsViewModel(
             showPinScreen = false,
             pinError = null
         )
+    }
+
+    fun resetFinancePinAfterReauth() {
+        val manager = pinManager ?: return
+        manager.resetPinAfterVerifiedReauth()
+        _financialPrivacy.value = FinancialPrivacyUiState(
+            isPinConfigured = false,
+            isUnlocked = false,
+            showPinScreen = true,
+            pinMode = FinancePinMode.CREATE,
+            pinError = null,
+            lockoutRemainingSeconds = 0L
+        )
+        _notificationMessage.value = "تم التحقق من الحساب. أنشئ رمز خصوصية جديدًا الآن."
     }
 
     fun selectTab(tab: ReportsTab) {

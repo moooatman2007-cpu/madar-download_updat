@@ -63,8 +63,20 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.example.data.security.FinancialPrivacyPinManager
+import com.example.data.security.ReauthAvailability
+import com.example.data.security.ReauthResult
+import com.example.data.security.TeacherReauthenticator
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal enum class PinScreenMode {
     CREATE,
@@ -90,7 +102,10 @@ internal fun FinancialPrivacyPinScreen(
     onCreatePin: (pin: String, confirmPin: String) -> Boolean,
     onUnlock: (pin: String) -> Boolean,
     onVerifyCurrentPin: (currentPin: String) -> Boolean,
-    onChangePin: (currentPin: String, newPin: String, confirmNewPin: String) -> Boolean
+    onChangePin: (currentPin: String, newPin: String, confirmNewPin: String) -> Boolean,
+    contextLabel: String? = null,
+    reauthenticator: TeacherReauthenticator? = null,
+    onResetPinWithVerifiedReauth: (() -> Unit)? = null
 ) {
     val initialStage = when (mode) {
         PinScreenMode.CREATE -> PinFlowStage.ENTER_NEW
@@ -103,6 +118,8 @@ internal fun FinancialPrivacyPinScreen(
     var firstNewPin by remember(mode) { mutableStateOf("") }
     var verifiedOldPin by remember(mode) { mutableStateOf("") }
     var localError by remember(mode) { mutableStateOf<String?>(null) }
+    var showForgotDialog by remember(mode) { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
 
     DisposableEffect(mode) {
         onDispose {
@@ -139,10 +156,14 @@ internal fun FinancialPrivacyPinScreen(
         PinFlowStage.ENTER_NEW -> if (mode == PinScreenMode.CHANGE) {
             "أدخل رمز الخصوصية الجديد المكون من 6 أرقام."
         } else {
-            "أنشئ رمزًا من 6 أرقام لحماية إجماليات التحصيل والمجموعات."
+            "أنشئ رمز خصوصية موحدًا من 6 أرقام لحماية قائمة التحصيلات والمجموع الكلي للتحصيلات."
         }
         PinFlowStage.CONFIRM_NEW -> "أكد رمز الخصوصية بإدخال الأرقام الستة مرة ثانية."
-        PinFlowStage.UNLOCK_VERIFY -> "أدخل رمز الخصوصية المكون من 6 أرقام لعرض الإجماليات."
+        PinFlowStage.UNLOCK_VERIFY -> if (!contextLabel.isNullOrBlank()) {
+            "أدخل رمز الخصوصية المكون من 6 أرقام لفتح $contextLabel."
+        } else {
+            "أدخل رمز الخصوصية المكون من 6 أرقام لعرض الإجماليات."
+        }
     }
 
     val isLockedOut = lockoutRemainingSeconds > 0L &&
@@ -476,9 +497,132 @@ internal fun FinancialPrivacyPinScreen(
                     }
                 }
 
+                if (reauthenticator != null && onResetPinWithVerifiedReauth != null &&
+                    (stage == PinFlowStage.UNLOCK_VERIFY || stage == PinFlowStage.VERIFY_CURRENT)
+                ) {
+                    TextButton(
+                        onClick = { showForgotDialog = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("pin_forgot_btn")
+                    ) {
+                        Text("نسيت رمز الخصوصية؟")
+                    }
+                }
+
                 Spacer(modifier = Modifier.weight(0.5f, fill = true))
             }
         }
+    }
+
+    if (showForgotDialog && reauthenticator != null && onResetPinWithVerifiedReauth != null) {
+        val availability = remember(showForgotDialog) { reauthenticator.checkAvailability() }
+        var password by remember(showForgotDialog) { mutableStateOf("") }
+        var isVerifying by remember(showForgotDialog) { mutableStateOf(false) }
+        var dialogError by remember(showForgotDialog) { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isVerifying) showForgotDialog = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .widthIn(max = 420.dp)
+                .testTag("pin_forgot_dialog"),
+            title = { Text("إعادة تعيين رمز الخصوصية", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    when (availability) {
+                        is ReauthAvailability.Unavailable -> {
+                            Text(
+                                text = availability.reasonAr,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        is ReauthAvailability.Available -> {
+                            Text(
+                                text = "لإعادة تعيين رمز الخصوصية، أكّد هويتك بإدخال كلمة مرور الحساب (${availability.email}):",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = {
+                                    password = it
+                                    dialogError = null
+                                },
+                                label = { Text("كلمة مرور الحساب") },
+                                singleLine = true,
+                                enabled = !isVerifying,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("pin_reauth_password_input")
+                            )
+                            dialogError?.let { err ->
+                                Text(
+                                    text = err,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.testTag("pin_reauth_error")
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                if (availability is ReauthAvailability.Available) {
+                    Button(
+                        enabled = !isVerifying && password.isNotBlank(),
+                        modifier = Modifier.testTag("pin_reauth_confirm_btn"),
+                        onClick = {
+                            isVerifying = true
+                            dialogError = null
+                            coroutineScope.launch {
+                                when (val res = reauthenticator.verifyTeacherPassword(password)) {
+                                    ReauthResult.Verified -> {
+                                        password = ""
+                                        isVerifying = false
+                                        showForgotDialog = false
+                                        currentDigits = ""
+                                        firstNewPin = ""
+                                        verifiedOldPin = ""
+                                        onResetPinWithVerifiedReauth()
+                                    }
+                                    is ReauthResult.Failed -> {
+                                        isVerifying = false
+                                        dialogError = res.messageAr
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        if (isVerifying) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        } else {
+                            Text("تحقق وإعادة التعيين")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    enabled = !isVerifying,
+                    onClick = {
+                        password = ""
+                        showForgotDialog = false
+                    }
+                ) {
+                    Text("إغلاق")
+                }
+            }
+        )
     }
 }
 
