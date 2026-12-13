@@ -29,10 +29,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,6 +51,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import android.content.Intent
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
 import com.example.data.sync.OutboxSyncScheduler
@@ -80,13 +85,40 @@ import io.github.jan.supabase.auth.status.SessionStatus
 
 @Composable
 fun MainAppNavigation(
-    navController: NavHostController = rememberNavController()
+    navController: NavHostController = rememberNavController(),
+    incomingNotificationIntents: Flow<Intent> = emptyFlow(),
 ) {
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination?.route
     val teacherMessagingViewModel: TeacherMessagingViewModel = viewModel()
 
     val sessionStatus by SupabaseClientProvider.client.auth.sessionStatus.collectAsState()
+
+    LaunchedEffect(navController, incomingNotificationIntents) {
+        incomingNotificationIntents.collect { incoming ->
+            val uri = incoming.data ?: return@collect
+            if (
+                uri.scheme != "madar" ||
+                uri.host != "teacher" ||
+                uri.pathSegments.firstOrNull() != "messages"
+            ) return@collect
+
+            val authStatus = snapshotFlow { sessionStatus }.first {
+                it is SessionStatus.Authenticated || it is SessionStatus.NotAuthenticated
+            }
+            if (authStatus !is SessionStatus.Authenticated) return@collect
+
+            val readyRoute = snapshotFlow { currentDestination }.first {
+                it == Screen.Home.route || it?.startsWith("status/") == true
+            }
+            if (readyRoute != Screen.Home.route) return@collect
+
+            val threadId = uri.pathSegments.getOrNull(1)
+                ?.takeIf { it.matches(Regex("^[0-9a-fA-F-]{36}$")) }
+            val target = threadId?.let(Screen.MessageThread::createRoute) ?: Screen.Messages.route
+            navController.navigate(target) { launchSingleTop = true }
+        }
+    }
 
     LaunchedEffect(sessionStatus) {
         if (sessionStatus is SessionStatus.NotAuthenticated) {
