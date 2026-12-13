@@ -5,6 +5,8 @@ import com.example.core.model.TeacherFamilyMessageDto
 import com.example.core.model.TeacherMessageAttachment
 import com.example.core.model.TeacherMessageThread
 import com.example.core.model.TeacherMessageThreadDto
+import com.example.core.model.TeacherMessageReaction
+import com.example.core.model.TeacherMessageReactionDto
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
 import io.github.jan.supabase.auth.auth
@@ -75,8 +77,33 @@ class TeacherMessagingRepository {
             },
         ).decodeList<TeacherFamilyMessageDto>()
 
+        val reactionRows = client.postgrest.rpc(
+            function = "get_family_thread_message_reactions",
+            parameters = buildJsonObject { put("p_thread_id", threadId) },
+        ).decodeList<TeacherMessageReactionDto>()
+        val reactionsByMessage = reactionRows.groupBy { it.messageId }.mapValues { (_, rows) ->
+            rows.map { TeacherMessageReaction(it.reaction, it.reactionCount, it.reactedByMe) }
+        }
         if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
-        thread.copy(messages = messages.reversed().map { it.toDomain() })
+        thread.copy(
+            messages = messages.reversed().map { message ->
+                message.toDomain().copy(reactions = reactionsByMessage[message.messageId].orEmpty())
+            },
+        )
+    }
+
+    suspend fun toggleReaction(messageId: String, reaction: String): Result<Unit> = runCatching {
+        require(messageId.isNotBlank()) { "معرّف الرسالة غير صالح." }
+        val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+        client.postgrest.rpc(
+            function = "toggle_family_message_reaction",
+            parameters = buildJsonObject {
+                put("p_message_id", messageId)
+                put("p_reaction", reaction)
+            },
+        )
+        if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
+        Unit
     }
 
     suspend fun sendReply(
@@ -165,5 +192,21 @@ class TeacherMessagingRepository {
         attachmentPath = attachmentPath,
         attachmentName = attachmentPath?.substringAfterLast('/'),
         isRead = readAt != null || status.equals("read", ignoreCase = true),
+        attachmentMimeType = attachmentPath?.substringAfterLast('.')?.lowercase()?.let { extension ->
+            when (extension) {
+                "jpg", "jpeg" -> "image/jpeg"
+                "png" -> "image/png"
+                "webp" -> "image/webp"
+                "pdf" -> "application/pdf"
+                "m4a", "mp4" -> "audio/mp4"
+                "aac" -> "audio/aac"
+                "ogg" -> "audio/ogg"
+                "webm" -> "audio/webm"
+                "mp3" -> "audio/mpeg"
+                "3gp" -> "audio/3gpp"
+                "amr" -> "audio/amr"
+                else -> null
+            }
+        },
     )
 }
