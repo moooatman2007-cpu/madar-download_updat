@@ -427,7 +427,7 @@ fun TeacherMessageThreadScreen(
                         )
                         IconButton(
                             onClick = { viewModel.sendReply(draft) },
-                            enabled = !state.isSending && thread?.isOpen == true &&
+                            enabled = !state.isSending && !isRecording && thread?.isOpen == true &&
                                 (draft.isNotBlank() || state.selectedAttachment != null),
                             modifier = Modifier.testTag("teacher_message_send"),
                         ) {
