@@ -28,6 +28,14 @@ data class TeacherFamilyMessageDto(
     @SerialName("created_at") val createdAt: String,
 )
 
+@Serializable
+data class TeacherMessageReactionDto(
+    @SerialName("message_id") val messageId: String,
+    val reaction: String,
+    @SerialName("reaction_count") val reactionCount: Int,
+    @SerialName("reacted_by_me") val reactedByMe: Boolean,
+)
+
 data class TeacherMessageThread(
     val id: String,
     val familyStudentId: String,
