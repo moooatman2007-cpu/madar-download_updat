@@ -84,7 +84,7 @@ fun TeacherMessagingListScreen(
     LaunchedEffect(Unit) {
         viewModel.loadInbox()
         while (true) {
-            delay(10_000)
+            delay(30_000)
             viewModel.loadInbox()
         }
     }
