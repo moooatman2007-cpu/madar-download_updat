@@ -115,7 +115,7 @@ class TeacherMessagingRepository {
             return Result.failure(IllegalArgumentException("اكتب رسالة أو أرفق ملفًا أولاً."))
         }
         if (attachment != null && !attachment.isAllowed()) {
-            return Result.failure(IllegalArgumentException("نوع الملف أو حجمه غير مسموح. الحد الأقصى 5 ميجابايت."))
+            return Result.failure(IllegalArgumentException("نوع الملف أو حجمه غير مسموح. الحد الأقصى 15 ميجابايت."))
         }
         return runCatching {
             val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
@@ -125,7 +125,7 @@ class TeacherMessagingRepository {
                     function = "send_teacher_reply",
                     parameters = buildJsonObject {
                         put("p_thread_id", threadId)
-                        put("p_body", body.trim().ifBlank { "مرفق" })
+                        put("p_body", body.trim().ifBlank { if (attachment?.isAudio == true) "رسالة صوتية" else "مرفق" })
                         if (path != null) put("p_attachment_path", path)
                     },
                 ).decodeAs<String>()
