@@ -188,6 +188,7 @@ fun MainAppNavigation(
         "students?gradeId={gradeId}",
         Screen.Reports.route,
         Screen.Payments.route,
+        Screen.Messages.route,
         Screen.More.route
     )
 
@@ -813,6 +814,7 @@ internal fun isBottomNavTabSelected(
     BottomNavTab.STUDENTS -> currentDestination?.startsWith("students") == true
     BottomNavTab.REPORTS -> currentDestination == Screen.Reports.route
     BottomNavTab.PAYMENTS -> currentDestination == Screen.Payments.route
+    BottomNavTab.MESSAGES -> currentDestination == Screen.Messages.route
     BottomNavTab.MORE -> currentDestination == Screen.More.route
 }
 
