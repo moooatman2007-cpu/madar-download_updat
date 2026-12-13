@@ -323,10 +323,14 @@ fun TeacherMessageThreadScreen(
 
     LaunchedEffect(threadId) {
         viewModel.openThread(threadId)
+        viewModel.startRealtimeThread(threadId)
         while (true) {
-            delay(5_000)
+            delay(30_000)
             viewModel.refreshThread(threadId)
         }
+    }
+    DisposableEffect(threadId) {
+        onDispose { viewModel.stopRealtimeThread(threadId) }
     }
 
     LaunchedEffect(state.attachmentUrlToOpen) {
