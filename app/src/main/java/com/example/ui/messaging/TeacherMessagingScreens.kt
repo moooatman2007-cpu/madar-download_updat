@@ -565,7 +565,7 @@ private fun TeacherMessageBubble(
                                     color = MaterialTheme.colorScheme.primary,
                                 )
                                 Text(
-                                    if (isVoice) "اضغط للاستماع" else name,
+                                    if (message.attachmentPath.isNullOrBlank()) "جارٍ الإرسال" else if (isVoice) "اضغط للاستماع" else name,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
