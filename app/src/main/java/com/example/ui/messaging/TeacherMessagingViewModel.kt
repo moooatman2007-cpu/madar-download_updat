@@ -107,6 +107,30 @@ class TeacherMessagingViewModel(
         }
     }
 
+    fun toggleReaction(threadId: String, messageId: String, emoji: String) {
+        val generation = sessionGeneration
+        viewModelScope.launch {
+            repository.toggleReaction(messageId, emoji)
+                .onSuccess {
+                    if (generation != sessionGeneration) return@launch
+                    repository.getThread(threadId).onSuccess { refreshed ->
+                        if (generation != sessionGeneration) return@onSuccess
+                        _uiState.update { current ->
+                            current.copy(
+                                threads = current.threads.upsert(refreshed),
+                                selectedThread = if (current.selectedThread?.id == threadId) refreshed else current.selectedThread,
+                            )
+                        }
+                    }
+                }
+                .onFailure { error ->
+                    if (generation == sessionGeneration) {
+                        _uiState.update { it.copy(errorMessage = error.message ?: "تعذر حفظ التفاعل.") }
+                    }
+                }
+        }
+    }
+
     fun sendReply(body: String) {
         val current = _uiState.value
         val thread = current.selectedThread ?: return
