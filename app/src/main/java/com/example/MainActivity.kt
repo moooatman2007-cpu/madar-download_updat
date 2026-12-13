@@ -65,6 +65,7 @@ class MainActivity : ComponentActivity() {
     private fun forwardNotificationNavigation(incomingIntent: Intent?) {
         val source = incomingIntent ?: return
         val uri = source.data
+            ?: source.getStringExtra("deep_link")?.let(Uri::parse)
             ?: source.getStringExtra("fcm_deep_link")?.let(Uri::parse)
             ?: return
         if (uri.scheme != "madar" || uri.host != "teacher" || uri.pathSegments.firstOrNull() != "messages") return
