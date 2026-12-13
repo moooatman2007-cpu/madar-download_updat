@@ -242,10 +242,13 @@ class TeacherMessagingViewModel(
             _uiState.update { it.copy(selectedAttachment = attachment, errorMessage = null) }
         } else {
             _uiState.update {
-                it.copy(errorMessage = "الملف غير مسموح. أرفق صورة أو PDF أو تسجيلًا صوتيًا حتى 15 ميجابايت.")
+                it.copy(errorMessage = "الملف غير مسموح. أرفق صورة أو PDF أو تسجيلًا صوتيًا أو فيديو حتى 25 ميجابايت.")
             }
         }
     }
+
+    suspend fun resolveAttachmentUrl(storagePath: String): String? =
+        repository.createSignedAttachmentUrl(storagePath).getOrNull()
 
     fun openAttachment(storagePath: String) {
         viewModelScope.launch {

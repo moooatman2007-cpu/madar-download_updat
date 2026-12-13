@@ -400,7 +400,7 @@ fun TeacherMessageThreadScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         IconButton(
-                            onClick = { picker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "application/pdf", "audio/*")) },
+                            onClick = { picker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "application/pdf", "audio/*", "video/mp4", "video/webm")) },
                             enabled = !state.isSending && thread?.isOpen == true,
                             modifier = Modifier.testTag("teacher_message_attachment"),
                         ) {
@@ -492,6 +492,7 @@ fun TeacherMessageThreadScreen(
                                 TeacherMessageBubble(
                                     message = message,
                                     onOpenAttachment = viewModel::openAttachment,
+                                    onResolveAttachmentUrl = viewModel::resolveAttachmentUrl,
                                     onToggleReaction = { emoji -> viewModel.toggleReaction(threadId, message.id, emoji) },
                                 )
                             }
@@ -507,6 +508,7 @@ fun TeacherMessageThreadScreen(
 private fun TeacherMessageBubble(
     message: com.example.core.model.TeacherChatMessage,
     onOpenAttachment: (String) -> Unit,
+    onResolveAttachmentUrl: suspend (String) -> String?,
     onToggleReaction: (String) -> Unit,
 ) {
     Column(
@@ -537,43 +539,13 @@ private fun TeacherMessageBubble(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(message.body, style = MaterialTheme.typography.bodyMedium)
-                message.attachmentName?.let { name ->
-                    val isVoice = message.attachmentMimeType?.startsWith("audio/") == true
-                    val isImage = message.attachmentMimeType?.startsWith("image/") == true
+                message.attachmentName?.let {
                     Spacer(Modifier.height(8.dp))
-                    Surface(
-                        onClick = { message.attachmentPath?.let(onOpenAttachment) },
-                        enabled = !message.attachmentPath.isNullOrBlank(),
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (message.isFromTeacher) MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-                            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(
-                                if (isVoice) Icons.Default.PlayCircle else Icons.Default.AttachFile,
-                                contentDescription = if (isVoice) "تشغيل التسجيل الصوتي" else if (isImage) "فتح الصورة" else "فتح المرفق",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    when { isVoice -> "رسالة صوتية"; isImage -> "صورة"; else -> name },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                Text(
-                                    if (message.attachmentPath.isNullOrBlank()) "جارٍ الإرسال" else if (isVoice) "اضغط للاستماع" else name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
+                    TeacherChatAttachmentPreview(
+                        message = message,
+                        onOpenAttachment = onOpenAttachment,
+                        onResolveAttachmentUrl = onResolveAttachmentUrl,
+                    )
                 }
                 if (message.reactions.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
