@@ -51,8 +51,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -64,10 +66,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.auth.AccountSessionManager
+import com.example.data.security.SupabaseTeacherReauthenticator
 import com.example.ui.components.DeleteConfirmationBottomSheet
 import com.example.ui.components.OnlineStatusStateView
+import com.example.ui.payments.FinancialPrivacyPinScreen
+import com.example.ui.payments.PinScreenMode
 import com.example.ui.student_detail.dialogs.AddEditAttendanceDialog
 import com.example.ui.student_detail.dialogs.AddEditExamDialog
 import com.example.ui.student_detail.dialogs.AddEditHomeworkDialog
@@ -106,6 +115,40 @@ fun StudentDetailScreen(
 
     val tabBarListState = rememberLazyListState()
     val bodyListState = rememberLazyListState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val observedSessionEpoch by AccountSessionManager.sessionEpochFlow.collectAsStateWithLifecycle()
+
+    var showPdfPinScreen by remember { mutableStateOf(false) }
+    var pdfPinMode by remember { mutableStateOf(PinScreenMode.UNLOCK) }
+    var pdfPinError by remember { mutableStateOf<String?>(null) }
+    var pdfPinLockoutSeconds by remember { mutableLongStateOf(0L) }
+    var pendingPdfPreview by remember { mutableStateOf(false) }
+
+    LaunchedEffect(observedSessionEpoch) {
+        showPdfPinScreen = false
+        pendingPdfPreview = false
+        pdfPinError = null
+        viewModel.revokePdfExportAuthorization()
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                showPdfPinScreen = false
+                pendingPdfPreview = false
+                pdfPinError = null
+                viewModel.revokePdfExportAuthorization()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            showPdfPinScreen = false
+            pendingPdfPreview = false
+            pdfPinError = null
+            viewModel.revokePdfExportAuthorization()
+        }
+    }
 
     LaunchedEffect(studentId) {
         viewModel.loadStudent(studentId)
@@ -127,6 +170,17 @@ fun StudentDetailScreen(
                 }
                 is StudentDetailEvent.ShowMessage -> {
                     snackbarHostState.showSnackbar(event.message)
+                }
+                is StudentDetailEvent.RequireFinancialPinForPdf -> {
+                    pdfPinMode = if (viewModel.isFinancialPinConfigured()) {
+                        PinScreenMode.UNLOCK
+                    } else {
+                        PinScreenMode.CREATE
+                    }
+                    pdfPinError = null
+                    pdfPinLockoutSeconds = viewModel.financialPinLockoutSeconds()
+                    pendingPdfPreview = true
+                    showPdfPinScreen = true
                 }
             }
         }
@@ -714,6 +768,80 @@ fun StudentDetailScreen(
                 )
             }
         }
+    }
+
+    if (showPdfPinScreen) {
+        val reauthenticator = remember { SupabaseTeacherReauthenticator() }
+        FinancialPrivacyPinScreen(
+            mode = pdfPinMode,
+            pinError = pdfPinError,
+            lockoutRemainingSeconds = pdfPinLockoutSeconds,
+            onRefreshLockout = {
+                pdfPinLockoutSeconds = viewModel.financialPinLockoutSeconds()
+            },
+            onClearError = { pdfPinError = null },
+            onDismiss = {
+                showPdfPinScreen = false
+                pendingPdfPreview = false
+                pdfPinError = null
+            },
+            onCreatePin = { pin, confirmPin ->
+                val (ok, error) = viewModel.createPinForPdfExport(pin, confirmPin)
+                pdfPinError = error
+                pdfPinLockoutSeconds = viewModel.financialPinLockoutSeconds()
+                if (ok) {
+                    showPdfPinScreen = false
+                    if (pendingPdfPreview) {
+                        pendingPdfPreview = false
+                        viewModel.generateAndPreviewMonthlyReportPdf(context)
+                    }
+                }
+                ok
+            },
+            onUnlock = { pin ->
+                val (ok, error) = viewModel.unlockPinForPdfExport(pin)
+                pdfPinError = error
+                pdfPinLockoutSeconds = viewModel.financialPinLockoutSeconds()
+                if (!ok && !viewModel.isFinancialPinConfigured()) {
+                    pdfPinMode = PinScreenMode.CREATE
+                }
+                if (ok) {
+                    showPdfPinScreen = false
+                    if (pendingPdfPreview) {
+                        pendingPdfPreview = false
+                        viewModel.generateAndPreviewMonthlyReportPdf(context)
+                    }
+                }
+                ok
+            },
+            onVerifyCurrentPin = { currentPin ->
+                val (ok, error) = viewModel.verifyCurrentPinForPdfExport(currentPin)
+                pdfPinError = error
+                pdfPinLockoutSeconds = viewModel.financialPinLockoutSeconds()
+                ok
+            },
+            onChangePin = { currentPin, newPin, confirmNewPin ->
+                val (ok, error) = viewModel.changePinForPdfExport(currentPin, newPin, confirmNewPin)
+                pdfPinError = error
+                pdfPinLockoutSeconds = viewModel.financialPinLockoutSeconds()
+                if (ok) {
+                    showPdfPinScreen = false
+                    if (pendingPdfPreview) {
+                        pendingPdfPreview = false
+                        viewModel.generateAndPreviewMonthlyReportPdf(context)
+                    }
+                }
+                ok
+            },
+            contextLabel = "تصدير التقرير الشهري PDF",
+            reauthenticator = reauthenticator,
+            onResetPinWithVerifiedReauth = {
+                viewModel.resetPinAfterVerifiedReauth()
+                pdfPinMode = PinScreenMode.CREATE
+                pdfPinError = null
+                pdfPinLockoutSeconds = 0L
+            }
+        )
     }
 }
 

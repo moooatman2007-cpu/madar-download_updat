@@ -32,8 +32,17 @@ import com.example.data.repository.NotificationEventCreationResult
 import com.example.data.repository.NotificationEventRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.StudentRepository
+import com.example.data.auth.AccountSessionManager
+import com.example.data.security.FinancialAuthorizationGrant
+import com.example.data.security.FinancialAuthorizationScope
+import com.example.data.security.FinancialPrivacyPinManager
+import com.example.data.security.PinAuthorizeChangeResult
+import com.example.data.security.PinAuthorizeSetupResult
+import com.example.data.security.PinAuthorizeVerifyResult
+import com.example.data.security.PinVerifyResult
 import io.github.jan.supabase.auth.auth
 import com.example.util.DateUtils
+import com.example.util.FinancialExportUnauthorizedException
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
 import android.content.Context
@@ -153,6 +162,7 @@ data class StudentDetailUiState(
 sealed class StudentDetailEvent {
     data object StudentDeleted : StudentDetailEvent()
     data class ShowMessage(val message: String) : StudentDetailEvent()
+    data object RequireFinancialPinForPdf : StudentDetailEvent()
 }
 
 class StudentDetailViewModel(
@@ -167,7 +177,8 @@ class StudentDetailViewModel(
     private val paymentRepository: PaymentRepository = RepositoryProvider.paymentRepository,
     private val groupRepository: GroupRepository = RepositoryProvider.groupRepository,
     private val notificationEventRepository: NotificationEventRepository = RepositoryProvider.notificationEventRepository,
-    private val settingsRepository: SettingsRepository = RepositoryProvider.settingsRepository
+    private val settingsRepository: SettingsRepository = RepositoryProvider.settingsRepository,
+    private val pinManager: FinancialPrivacyPinManager? = RepositoryProvider.financialPrivacyPinManager
 ) : ViewModel() {
 
     private val studentIdArg: String? = savedStateHandle?.get<String>("studentId")
@@ -177,6 +188,12 @@ class StudentDetailViewModel(
 
     private val _events = MutableSharedFlow<StudentDetailEvent>()
     val events: SharedFlow<StudentDetailEvent> = _events.asSharedFlow()
+
+    @Volatile
+    private var currentPdfExportAuthorization: FinancialAuthorizationGrant? = null
+
+    @Volatile
+    private var lastKnownSessionEpoch: Long = AccountSessionManager.currentSessionEpoch()
 
     private var loadStudentJob: Job? = null
     private var refreshJob: Job? = null
@@ -189,7 +206,144 @@ class StudentDetailViewModel(
 
     init {
         updateMonthName()
+        observeSessionChanges()
         studentIdArg?.let { loadStudent(it) }
+    }
+
+    private fun observeSessionChanges() {
+        viewModelScope.launch {
+            AccountSessionManager.sessionEpochFlow.collect { epoch ->
+                if (epoch != lastKnownSessionEpoch) {
+                    lastKnownSessionEpoch = epoch
+                    revokePdfExportAuthorization()
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        revokePdfExportAuthorization()
+        super.onCleared()
+    }
+
+    fun activePdfExportAuthorizationOrNull(): FinancialAuthorizationGrant? {
+        val manager = pinManager ?: return null
+        val grant = currentPdfExportAuthorization ?: return null
+        val valid = runCatching {
+            manager.validateAuthorization(grant, FinancialAuthorizationScope.FINANCIAL_EXPORT)
+        }.getOrDefault(false)
+        if (!valid) {
+            currentPdfExportAuthorization = null
+            return null
+        }
+        return grant
+    }
+
+    fun revokePdfExportAuthorization() {
+        val grant = currentPdfExportAuthorization
+        currentPdfExportAuthorization = null
+        runCatching { pinManager?.revokeAuthorization(grant) }
+    }
+
+    fun isFinancialPinConfigured(): Boolean =
+        runCatching { pinManager?.isPinConfigured() == true }.getOrDefault(false)
+
+    fun financialPinLockoutSeconds(): Long =
+        runCatching { pinManager?.getLockoutStatus()?.remainingSeconds ?: 0L }.getOrDefault(0L)
+
+    fun createPinForPdfExport(pin: String, confirmPin: String): Pair<Boolean, String?> {
+        val manager = pinManager ?: return false to "تعذر تهيئة حماية رمز الخصوصية."
+        return when (val result = manager.createPinAndAuthorize(pin, confirmPin, FinancialAuthorizationScope.FINANCIAL_EXPORT)) {
+            is PinAuthorizeSetupResult.Success -> {
+                currentPdfExportAuthorization = result.grant
+                true to null
+            }
+            is PinAuthorizeSetupResult.ValidationError -> false to result.messageAr
+            is PinAuthorizeSetupResult.SecurityStorageError -> {
+                revokePdfExportAuthorization()
+                false to result.messageAr
+            }
+        }
+    }
+
+    fun unlockPinForPdfExport(pin: String): Pair<Boolean, String?> {
+        val manager = pinManager ?: return false to "تعذر تهيئة حماية رمز الخصوصية."
+        return when (val result = manager.verifyPinAndAuthorize(pin, FinancialAuthorizationScope.FINANCIAL_EXPORT)) {
+            is PinAuthorizeVerifyResult.Success -> {
+                currentPdfExportAuthorization = result.grant
+                true to null
+            }
+            is PinAuthorizeVerifyResult.NotConfigured -> {
+                revokePdfExportAuthorization()
+                false to "يرجى إنشاء رمز خصوصية أولًا."
+            }
+            is PinAuthorizeVerifyResult.WrongPin -> {
+                false to "رمز الخصوصية غير صحيح. المتبقي قبل القفل المؤقت: ${result.remainingAttemptsBeforeLockout}."
+            }
+            is PinAuthorizeVerifyResult.LockedOut -> {
+                false to "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
+            }
+            is PinAuthorizeVerifyResult.SecurityStorageError -> {
+                revokePdfExportAuthorization()
+                false to result.messageAr
+            }
+        }
+    }
+
+    fun verifyCurrentPinForPdfExport(currentPin: String): Pair<Boolean, String?> {
+        val manager = pinManager ?: return false to "تعذر تهيئة حماية رمز الخصوصية."
+        return when (val result = manager.verifyPin(currentPin)) {
+            is PinVerifyResult.Success -> true to null
+            is PinVerifyResult.NotConfigured -> false to "لا يوجد رمز خصوصية مسجّل."
+            is PinVerifyResult.WrongPin -> {
+                false to "الرمز الحالي غير صحيح. المتبقي قبل القفل المؤقت: ${result.remainingAttemptsBeforeLockout}."
+            }
+            is PinVerifyResult.LockedOut -> {
+                false to "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
+            }
+            is PinVerifyResult.SecurityStorageError -> false to result.messageAr
+        }
+    }
+
+    fun changePinForPdfExport(
+        currentPin: String,
+        newPin: String,
+        confirmNewPin: String
+    ): Pair<Boolean, String?> {
+        val manager = pinManager ?: return false to "تعذر تهيئة حماية رمز الخصوصية."
+        return when (
+            val result = manager.changePinAndAuthorize(
+                currentPin = currentPin,
+                newPin = newPin,
+                confirmNewPin = confirmNewPin,
+                authorizationScope = FinancialAuthorizationScope.FINANCIAL_EXPORT
+            )
+        ) {
+            is PinAuthorizeChangeResult.Success -> {
+                currentPdfExportAuthorization = result.grant
+                true to null
+            }
+            is PinAuthorizeChangeResult.NotConfigured -> {
+                revokePdfExportAuthorization()
+                false to "لا يوجد رمز مسجّل. أنشئ رمزًا جديدًا."
+            }
+            is PinAuthorizeChangeResult.CurrentPinWrong -> {
+                false to "الرمز الحالي غير صحيح. المتبقي قبل القفل المؤقت: ${result.remainingAttemptsBeforeLockout}."
+            }
+            is PinAuthorizeChangeResult.LockedOut -> {
+                false to "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
+            }
+            is PinAuthorizeChangeResult.NewPinInvalid -> false to result.messageAr
+            is PinAuthorizeChangeResult.SecurityStorageError -> {
+                revokePdfExportAuthorization()
+                false to result.messageAr
+            }
+        }
+    }
+
+    fun resetPinAfterVerifiedReauth() {
+        revokePdfExportAuthorization()
+        runCatching { pinManager?.resetPinAfterVerifiedReauth() }
     }
 
     private fun getArabicMonthName(month: Int): String {
@@ -1386,9 +1540,30 @@ class StudentDetailViewModel(
         }
     }
 
-    fun generateAndPreviewMonthlyReportPdf(context: Context) {
+    fun generateAndPreviewMonthlyReportPdf(
+        context: Context,
+        authorization: FinancialAuthorizationGrant? = currentPdfExportAuthorization
+    ) {
         val state = _uiState.value
         val student = state.student ?: return
+
+        val manager = pinManager
+        val grantToUse = authorization ?: currentPdfExportAuthorization
+        val isAuthorized = manager != null && runCatching {
+            manager.validateAuthorization(grantToUse, FinancialAuthorizationScope.FINANCIAL_EXPORT)
+        }.getOrDefault(false)
+        if (!isAuthorized) {
+            revokePdfExportAuthorization()
+            viewModelScope.launch {
+                _events.emit(StudentDetailEvent.RequireFinancialPinForPdf)
+            }
+            return
+        }
+
+        val initialTeacherId = student.teacherId?.takeIf { it.isNotBlank() }
+            ?: AccountSessionManager.getActiveTeacherId().orEmpty()
+        val initialSessionEpoch = AccountSessionManager.currentSessionEpoch()
+
         val performance = state.studentMonthlyPerformance
         val year = state.selectedYear
         val month = state.selectedMonth
@@ -1415,6 +1590,7 @@ class StudentDetailViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingReportNote = true) }
+            var generatedFile: java.io.File? = null
             try {
                 val pdfData = com.example.util.MonthlyReportPdfData(
                     student = student,
@@ -1438,17 +1614,43 @@ class StudentDetailViewModel(
                     homeworkList = state.homeworks,
                     monthlyDueAmount = dueAmount,
                     monthlyPaidAmount = paidAmount,
-                    monthlyRemainingAmount = remainingAmount
+                    monthlyRemainingAmount = remainingAmount,
+                    includeFinancialSummary = true
                 )
 
-                val file = com.example.util.MonthlyReportPdfExporter.generateMonthlyReportPdf(context, pdfData)
+                val file = com.example.util.MonthlyReportPdfExporter.generateMonthlyReportPdf(
+                    context = context,
+                    reportData = pdfData,
+                    authorization = grantToUse,
+                    pinManager = manager
+                )
+                generatedFile = file
+
+                val stillAuthorized = AccountSessionManager.currentSessionEpoch() == initialSessionEpoch &&
+                    (initialTeacherId.isBlank() || AccountSessionManager.getActiveTeacherId() == initialTeacherId) &&
+                    runCatching {
+                        manager.validateAuthorization(grantToUse, FinancialAuthorizationScope.FINANCIAL_EXPORT)
+                    }.getOrDefault(false)
+
+                if (!stillAuthorized) {
+                    runCatching { if (file != null && file.exists()) file.delete() }
+                    revokePdfExportAuthorization()
+                    _events.emit(StudentDetailEvent.RequireFinancialPinForPdf)
+                    return@launch
+                }
+
                 if (file != null && file.exists()) {
                     com.example.util.MonthlyReportPdfExporter.openPdf(context, file)
                     _events.emit(StudentDetailEvent.ShowMessage("تم تجهيز وفتح معاينة التقرير الشهري PDF 📄"))
                 } else {
                     _events.emit(StudentDetailEvent.ShowMessage("تعذر إنشاء ملف PDF للتقرير الشهري"))
                 }
+            } catch (e: FinancialExportUnauthorizedException) {
+                runCatching { generatedFile?.takeIf { it.exists() }?.delete() }
+                revokePdfExportAuthorization()
+                _events.emit(StudentDetailEvent.RequireFinancialPinForPdf)
             } catch (e: Exception) {
+                runCatching { generatedFile?.takeIf { it.exists() }?.delete() }
                 _events.emit(StudentDetailEvent.ShowMessage("حدث خطأ أثناء إنشاء PDF: ${e.message}"))
             } finally {
                 _uiState.update { it.copy(isSavingReportNote = false) }

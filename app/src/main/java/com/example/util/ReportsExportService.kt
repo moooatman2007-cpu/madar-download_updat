@@ -155,12 +155,27 @@ object ReportsExportService {
         }
         val snapshot = loadSnapshot(state, month, includePayments = requiresFinancialAuth, dataSource = dataSource)
         return when (kind) {
-            ReportExportKind.ALL_STUDENTS_MONTHLY_PDF -> createAllStudentsPdfZip(context, snapshot, month, dataSource)
+            ReportExportKind.ALL_STUDENTS_MONTHLY_PDF -> createAllStudentsPdfZip(
+                context = context,
+                snapshot = snapshot,
+                month = month,
+                dataSource = dataSource,
+                authorization = authorization,
+                pinManager = pinManager
+            )
             ReportExportKind.SELECTED_STUDENT_MONTHLY_PDF -> {
                 val student = snapshot.students.firstOrNull { it.studentId == state.selectedStudentId }
                     ?: throw IllegalStateException("اختر طالبًا من تبويب الطلاب أولًا.")
                 ReportExportArtifact(
-                    createStudentPdf(context, snapshot, student, month, dataSource),
+                    createStudentPdf(
+                        context = context,
+                        snapshot = snapshot,
+                        student = student,
+                        month = month,
+                        dataSource = dataSource,
+                        authorization = authorization,
+                        pinManager = pinManager
+                    ),
                     PDF_MIME,
                     "التقرير الشهري - ${student.fullName}"
                 )
@@ -277,7 +292,9 @@ object ReportsExportService {
         snapshot: Snapshot,
         student: Student,
         month: YearMonth,
-        dataSource: ExportDataSource
+        dataSource: ExportDataSource,
+        authorization: FinancialAuthorizationGrant?,
+        pinManager: FinancialPrivacyPinManager?
     ): File {
         val metrics = calculateMetrics(snapshot, student, month)
         val attendance = snapshot.attendance.filter { it.studentId == student.studentId && inMonth(it.date, month) }
@@ -314,30 +331,50 @@ object ReportsExportService {
             homeworkList = homework,
             monthlyDueAmount = metrics.dueAmount,
             monthlyPaidAmount = metrics.paidAmount,
-            monthlyRemainingAmount = metrics.remainingAmount
+            monthlyRemainingAmount = metrics.remainingAmount,
+            includeFinancialSummary = true
         )
-        return MonthlyReportPdfExporter.generateMonthlyReportPdf(context, data)
-            ?: throw IllegalStateException("تعذر إنشاء PDF للطالب ${student.fullName}.")
+        return MonthlyReportPdfExporter.generateMonthlyReportPdf(
+            context = context,
+            reportData = data,
+            authorization = authorization,
+            pinManager = pinManager
+        ) ?: throw IllegalStateException("تعذر إنشاء PDF للطالب ${student.fullName}.")
     }
 
     private suspend fun createAllStudentsPdfZip(
         context: Context,
         snapshot: Snapshot,
         month: YearMonth,
-        dataSource: ExportDataSource
+        dataSource: ExportDataSource,
+        authorization: FinancialAuthorizationGrant?,
+        pinManager: FinancialPrivacyPinManager?
     ): ReportExportArtifact {
         if (snapshot.students.isEmpty()) throw IllegalStateException("لا يوجد طلاب نشطون لإنشاء التقارير.")
         val target = File(exportDirectory(context), "monthly_student_reports_${month}_${System.currentTimeMillis()}.zip")
-        withContext(Dispatchers.IO) {
-            ZipOutputStream(FileOutputStream(target)).use { zip ->
-                snapshot.students.sortedBy { it.fullName }.forEach { student ->
-                    val pdf = createStudentPdf(context, snapshot, student, month, dataSource)
-                    val entryName = "${safeName(student.studentCode.ifBlank { student.studentId })}_${safeName(student.fullName)}.pdf"
-                    zip.putNextEntry(ZipEntry(entryName))
-                    FileInputStream(pdf).use { input -> input.copyTo(zip) }
-                    zip.closeEntry()
+        try {
+            withContext(Dispatchers.IO) {
+                ZipOutputStream(FileOutputStream(target)).use { zip ->
+                    snapshot.students.sortedBy { it.fullName }.forEach { student ->
+                        val pdf = createStudentPdf(
+                            context = context,
+                            snapshot = snapshot,
+                            student = student,
+                            month = month,
+                            dataSource = dataSource,
+                            authorization = authorization,
+                            pinManager = pinManager
+                        )
+                        val entryName = "${safeName(student.studentCode.ifBlank { student.studentId })}_${safeName(student.fullName)}.pdf"
+                        zip.putNextEntry(ZipEntry(entryName))
+                        FileInputStream(pdf).use { input -> input.copyTo(zip) }
+                        zip.closeEntry()
+                    }
                 }
             }
+        } catch (t: Throwable) {
+            runCatching { if (target.exists()) target.delete() }
+            throw t
         }
         return ReportExportArtifact(target, ZIP_MIME, "التقارير الشهرية لجميع الطلاب")
     }

@@ -17,6 +17,7 @@ secrets.defaults.properties
 # Signing keys / certificates / credentials
 *.jks
 *.keystore
+debug.keystore.base64
 *.p12
 *.pfx
 *.pem

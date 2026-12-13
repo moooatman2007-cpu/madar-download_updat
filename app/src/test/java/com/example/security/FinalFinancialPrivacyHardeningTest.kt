@@ -81,13 +81,18 @@ import com.example.ui.reports.ReportsSection
 import com.example.ui.reports.ReportsSnapshotInput
 import com.example.ui.reports.ReportsUiState
 import com.example.ui.reports.ReportsViewModel
+import com.example.ui.student_detail.StudentDetailEvent
+import com.example.ui.student_detail.StudentDetailViewModel
 import com.example.ui.theme.StudentManagerTheme
 import com.example.util.FinancialExportUnauthorizedException
+import com.example.util.MonthlyReportPdfData
+import com.example.util.MonthlyReportPdfExporter
 import com.example.util.ReportExportKind
 import com.example.util.ReportsExportService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
@@ -1129,5 +1134,225 @@ class FinalFinancialPrivacyHardeningTest {
         // Revoking all clears all active grants
         manager.revokeAllAuthorizations()
         assertFalse(manager.validateAuthorization(secondGrant, FinancialAuthorizationScope.FINANCIAL_TOTALS))
+    }
+
+    // ------------------------------------------------------------------------------------
+    // 16. MonthlyReportPdfExporter generator-level enforcement & zero temp files on block
+    // ------------------------------------------------------------------------------------
+    private fun sampleStudent(tId: String = teacherId): Student = Student(
+        studentId = "st_pdf_1",
+        teacherId = tId,
+        gradeId = "g_1",
+        groupId = "grp_1",
+        fullName = "أحمد محمد علي",
+        studentCode = "STD-101"
+    )
+
+    private fun sampleMonthlyPdfData(
+        due: Double = 300.0,
+        paid: Double = 200.0,
+        remaining: Double = 100.0,
+        includeFinancialSummary: Boolean = false
+    ): MonthlyReportPdfData = MonthlyReportPdfData(
+        student = sampleStudent(),
+        month = 5,
+        year = 2025,
+        monthNameAr = "مايو 2025",
+        attendanceRate = 90f,
+        attendancePresent = 9,
+        attendanceAbsent = 1,
+        attendanceTotal = 10,
+        absenceList = emptyList(),
+        recitationAverage = 88f,
+        recitationCount = 2,
+        recitationList = emptyList(),
+        examAverage = 92f,
+        examCount = 1,
+        examList = emptyList(),
+        teacherNote = "ملاحظة تجريبية",
+        homeworkCompletedCount = 3,
+        homeworkTotalCount = 4,
+        homeworkList = emptyList(),
+        monthlyDueAmount = due,
+        monthlyPaidAmount = paid,
+        monthlyRemainingAmount = remaining,
+        includeFinancialSummary = includeFinancialSummary
+    )
+
+    @Test
+    fun monthlyStudentPdfExporter_blocksFinancialPdfWithoutGrantAndCreatesNoFiles() = runBlocking {
+        val manager = newPinManager()
+        assertTrue(manager.createPin(validPin, validPin) is PinSetupResult.Success)
+        val reportsDir = File(context.cacheDir, "monthly_reports")
+
+        // Non-zero amounts without grant
+        var threwNonZero = false
+        try {
+            MonthlyReportPdfExporter.generateMonthlyReportPdf(
+                context = context,
+                reportData = sampleMonthlyPdfData(due = 300.0, paid = 150.0, remaining = 150.0),
+                authorization = null,
+                pinManager = manager
+            )
+        } catch (_: FinancialExportUnauthorizedException) {
+            threwNonZero = true
+        }
+        assertTrue(threwNonZero)
+
+        // includeFinancialSummary = true even with zero amounts without grant
+        var threwSummaryZero = false
+        try {
+            MonthlyReportPdfExporter.generateMonthlyReportPdf(
+                context = context,
+                reportData = sampleMonthlyPdfData(due = 0.0, paid = 0.0, remaining = 0.0, includeFinancialSummary = true),
+                authorization = null,
+                pinManager = manager
+            )
+        } catch (_: FinancialExportUnauthorizedException) {
+            threwSummaryZero = true
+        }
+        assertTrue(threwSummaryZero)
+
+        assertTrue("No PDF files may be created when unauthorized", reportsDir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun monthlyStudentPdfExporter_succeedsWithValidGrant_rejectsAfterTtlAndAccountSwitch() = runBlocking {
+        val manager = newPinManager()
+        val grant = (manager.createPinAndAuthorize(validPin, validPin, FinancialAuthorizationScope.FINANCIAL_EXPORT)
+            as PinAuthorizeSetupResult.Success).grant
+
+        // Succeeds with valid FINANCIAL_EXPORT grant
+        val created = MonthlyReportPdfExporter.generateMonthlyReportPdf(
+            context = context,
+            reportData = sampleMonthlyPdfData(due = 300.0, paid = 300.0, remaining = 0.0, includeFinancialSummary = true),
+            authorization = grant,
+            pinManager = manager
+        )
+        assertNotNull(created)
+        assertTrue(created!!.exists())
+        created.delete()
+
+        val reportsDir = File(context.cacheDir, "monthly_reports")
+        assertTrue(reportsDir.listFiles().orEmpty().isEmpty())
+
+        // Rejects after TTL expiry
+        nowMs += 10 * 60 * 1000L
+        var threwExpired = false
+        try {
+            MonthlyReportPdfExporter.generateMonthlyReportPdf(
+                context = context,
+                reportData = sampleMonthlyPdfData(due = 300.0, paid = 100.0, remaining = 200.0, includeFinancialSummary = true),
+                authorization = grant,
+                pinManager = manager
+            )
+        } catch (_: FinancialExportUnauthorizedException) {
+            threwExpired = true
+        }
+        assertTrue("Expired grant must be rejected", threwExpired)
+        assertTrue("No PDF file created on expired grant", reportsDir.listFiles().orEmpty().isEmpty())
+
+        // Fresh grant rejected after account switch
+        val freshGrant = (manager.verifyPinAndAuthorize(validPin, FinancialAuthorizationScope.FINANCIAL_EXPORT)
+            as PinAuthorizeVerifyResult.Success).grant
+        AccountSessionManager.setActiveTeacherId(otherTeacherId)
+        SupabaseClientProvider.mockTeacherId = otherTeacherId
+
+        var threwAccountSwitch = false
+        try {
+            MonthlyReportPdfExporter.generateMonthlyReportPdf(
+                context = context,
+                reportData = sampleMonthlyPdfData(due = 300.0, paid = 100.0, remaining = 200.0, includeFinancialSummary = true),
+                authorization = freshGrant,
+                pinManager = manager
+            )
+        } catch (_: FinancialExportUnauthorizedException) {
+            threwAccountSwitch = true
+        }
+        assertTrue("Grant from previous account must be rejected", threwAccountSwitch)
+        assertTrue("No PDF file created after account switch", reportsDir.listFiles().orEmpty().isEmpty())
+    }
+
+    @Test
+    fun monthlyStudentPdfExporter_nonFinancialPdfStillWorksWithoutPin() = runBlocking {
+        val manager = newPinManager()
+        assertTrue(manager.createPin(validPin, validPin) is PinSetupResult.Success)
+        val nonFinancialData = sampleMonthlyPdfData(
+            due = 0.0,
+            paid = 0.0,
+            remaining = 0.0,
+            includeFinancialSummary = false
+        )
+        assertFalse(nonFinancialData.containsFinancialData)
+
+        val file = MonthlyReportPdfExporter.generateMonthlyReportPdf(
+            context = context,
+            reportData = nonFinancialData,
+            authorization = null,
+            pinManager = manager
+        )
+        assertNotNull(file)
+        assertTrue(file!!.exists())
+    }
+
+    @Test
+    fun studentDetailViewModel_blocksMonthlyPdfWithoutGrantAndEmitsRequirePinEvent() {
+        val manager = newPinManager()
+        assertTrue(manager.createPin(validPin, validPin) is PinSetupResult.Success)
+        val gradeRepo = MockGradeRepository()
+        val studentRepo = MockStudentRepository(gradeRepo, customStudents = listOf(sampleStudent()))
+        val attendanceRepo = MockAttendanceRepository()
+        val recitationRepo = MockRecitationRepository()
+        val examRepo = MockExamRepository()
+        val monthlyReportRepo = MockMonthlyReportRepository(
+            studentRepository = studentRepo,
+            gradeRepository = gradeRepo,
+            attendanceRepository = attendanceRepo,
+            recitationRepository = recitationRepo,
+            examRepository = examRepo
+        )
+        val vm = StudentDetailViewModel(
+            studentRepository = studentRepo,
+            gradeRepository = gradeRepo,
+            attendanceRepository = attendanceRepo,
+            recitationRepository = recitationRepo,
+            examRepository = examRepo,
+            monthlyReportRepository = monthlyReportRepo,
+            homeworkRepository = MockHomeworkRepository(emptyList()),
+            paymentRepository = MockPaymentRepository(emptyList(), studentRepository = studentRepo, teacherIdProvider = { teacherId }),
+            groupRepository = MockGroupRepository(emptyList()),
+            notificationEventRepository = MockNotificationEventRepository(),
+            settingsRepository = MockSettingsRepository(),
+            pinManager = manager
+        )
+
+        val field = StudentDetailViewModel::class.java.getDeclaredField("_uiState")
+        field.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = field.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.ui.student_detail.StudentDetailUiState>
+        stateFlow.value = stateFlow.value.copy(
+            student = sampleStudent(),
+            defaultMonthlyFee = 300.0,
+            selectedYear = 2025,
+            selectedMonth = 5,
+            monthNameAr = "مايو 2025"
+        )
+
+        val events = mutableListOf<StudentDetailEvent>()
+        val collectJob = kotlinx.coroutines.CoroutineScope(testDispatcher).launch {
+            vm.events.collect { events.add(it) }
+        }
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        vm.generateAndPreviewMonthlyReportPdf(context, authorization = null)
+        testDispatcher.scheduler.advanceUntilIdle()
+        collectJob.cancel()
+
+        assertTrue(
+            "Expected RequireFinancialPinForPdf when grant is missing",
+            events.any { it is StudentDetailEvent.RequireFinancialPinForPdf }
+        )
+        val reportsDir = File(context.cacheDir, "monthly_reports")
+        assertTrue("No PDF files may be created without grant", reportsDir.listFiles().orEmpty().isEmpty())
     }
 }

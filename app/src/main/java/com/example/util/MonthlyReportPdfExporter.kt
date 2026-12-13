@@ -13,6 +13,11 @@ import android.text.TextPaint
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import com.example.core.model.Student
+import com.example.data.auth.AccountSessionManager
+import com.example.data.repository.RepositoryProvider
+import com.example.data.security.FinancialAuthorizationGrant
+import com.example.data.security.FinancialAuthorizationScope
+import com.example.data.security.FinancialPrivacyPinManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -43,8 +48,15 @@ data class MonthlyReportPdfData(
     val homeworkList: List<com.example.core.model.Homework> = emptyList(),
     val monthlyDueAmount: Double = 0.0,
     val monthlyPaidAmount: Double = 0.0,
-    val monthlyRemainingAmount: Double = 0.0
-)
+    val monthlyRemainingAmount: Double = 0.0,
+    val includeFinancialSummary: Boolean = false
+) {
+    val containsFinancialData: Boolean
+        get() = includeFinancialSummary ||
+            monthlyDueAmount != 0.0 ||
+            monthlyPaidAmount != 0.0 ||
+            monthlyRemainingAmount != 0.0
+}
 
 object MonthlyReportPdfExporter {
 
@@ -122,14 +134,54 @@ object MonthlyReportPdfExporter {
         fun draw(canvas: Canvas, topY: Float, usableWidth: Int, styles: PdfStyles)
     }
 
+    private fun ensureFinancialExportAuthorized(
+        reportData: MonthlyReportPdfData,
+        authorization: FinancialAuthorizationGrant?,
+        pinManager: FinancialPrivacyPinManager?,
+        expectedTeacherId: String?,
+        expectedSessionEpoch: Long
+    ) {
+        if (!reportData.containsFinancialData) return
+        val currentTeacherId = AccountSessionManager.getActiveTeacherId()?.trim()
+        val currentEpoch = AccountSessionManager.currentSessionEpoch()
+        if (currentTeacherId.isNullOrBlank() ||
+            expectedTeacherId.isNullOrBlank() ||
+            currentTeacherId != expectedTeacherId ||
+            currentEpoch != expectedSessionEpoch
+        ) {
+            throw FinancialExportUnauthorizedException()
+        }
+        val authorized = pinManager != null &&
+            pinManager.validateAuthorization(
+                grant = authorization,
+                requiredScope = FinancialAuthorizationScope.FINANCIAL_EXPORT
+            )
+        if (!authorized) {
+            throw FinancialExportUnauthorizedException()
+        }
+    }
+
     suspend fun generateMonthlyReportPdf(
         context: Context,
-        reportData: MonthlyReportPdfData
+        reportData: MonthlyReportPdfData,
+        authorization: FinancialAuthorizationGrant? = null,
+        pinManager: FinancialPrivacyPinManager? = RepositoryProvider.financialPrivacyPinManager
     ): File? {
+        val expectedTeacherId = AccountSessionManager.getActiveTeacherId()?.trim()
+        val expectedSessionEpoch = AccountSessionManager.currentSessionEpoch()
+        ensureFinancialExportAuthorized(
+            reportData = reportData,
+            authorization = authorization,
+            pinManager = pinManager,
+            expectedTeacherId = expectedTeacherId,
+            expectedSessionEpoch = expectedSessionEpoch
+        )
+
         val appContext = context.applicationContext
 
         return withContext(Dispatchers.Default) {
             val pdfDocument = PdfDocument()
+            var createdFile: File? = null
             try {
                 val styles = PdfStyles()
                 val usableWidth = (PAGE_WIDTH - (2 * MARGIN)).toInt()
@@ -156,19 +208,39 @@ object MonthlyReportPdfExporter {
                 }
 
                 ensureActive()
+                ensureFinancialExportAuthorized(
+                    reportData = reportData,
+                    authorization = authorization,
+                    pinManager = pinManager,
+                    expectedTeacherId = expectedTeacherId,
+                    expectedSessionEpoch = expectedSessionEpoch
+                )
 
                 withContext(Dispatchers.IO) {
                     val sanitizedName = reportData.student.fullName.replace(Regex("[^a-zA-Z0-9\u0600-\u06FF]"), "_")
                     val outputFile = File(appContext.cacheDir, "monthly_report_${reportData.year}_${reportData.month}_$sanitizedName.pdf")
+                    createdFile = outputFile
                     FileOutputStream(outputFile).use { fos ->
                         pdfDocument.writeTo(fos)
                         fos.flush()
                     }
+                    ensureFinancialExportAuthorized(
+                        reportData = reportData,
+                        authorization = authorization,
+                        pinManager = pinManager,
+                        expectedTeacherId = expectedTeacherId,
+                        expectedSessionEpoch = expectedSessionEpoch
+                    )
                     outputFile
                 }
             } catch (e: CancellationException) {
+                runCatching { createdFile?.delete() }
+                throw e
+            } catch (e: FinancialExportUnauthorizedException) {
+                runCatching { createdFile?.delete() }
                 throw e
             } catch (e: Exception) {
+                runCatching { createdFile?.delete() }
                 e.printStackTrace()
                 null
             } finally {
@@ -241,7 +313,7 @@ object MonthlyReportPdfExporter {
 
         blocks += SectionHeaderBlock("إحصائيات الأداء الشهرية", keepWithNext = true)
         blocks += object : PdfBlock {
-            val metricsBoxHeight = 168f
+            val metricsBoxHeight = if (data.containsFinancialData) 168f else 138f
             override val height = metricsBoxHeight + 18f
             override fun draw(canvas: Canvas, topY: Float, usableWidth: Int, styles: PdfStyles) {
                 val rect = RectF(MARGIN, topY, PAGE_WIDTH - MARGIN, topY + metricsBoxHeight)
@@ -275,17 +347,19 @@ object MonthlyReportPdfExporter {
                 }
                 drawLeftStatic(canvas, homeworkText, styles.valueTextPaint, leftColX, metricY, colWidth)
 
-                metricY += 30f
-                drawRightStatic(canvas, "تحصيل الاشتراك:", styles.labelTextPaint, rightColX, metricY, colWidth)
-                val feeText = String.format(
-                    Locale.ENGLISH,
-                    "مستحق %.0f | محصل %.0f | متبقٍ %.0f ج.م",
-                    data.monthlyDueAmount,
-                    data.monthlyPaidAmount,
-                    data.monthlyRemainingAmount
-                )
-                val compactPaint = TextPaint(styles.valueTextPaint).apply { textSize = 9.5f }
-                drawLeftStatic(canvas, feeText, compactPaint, leftColX, metricY, colWidth)
+                if (data.containsFinancialData) {
+                    metricY += 30f
+                    drawRightStatic(canvas, "تحصيل الاشتراك:", styles.labelTextPaint, rightColX, metricY, colWidth)
+                    val feeText = String.format(
+                        Locale.ENGLISH,
+                        "مستحق %.0f | محصل %.0f | متبقٍ %.0f ج.م",
+                        data.monthlyDueAmount,
+                        data.monthlyPaidAmount,
+                        data.monthlyRemainingAmount
+                    )
+                    val compactPaint = TextPaint(styles.valueTextPaint).apply { textSize = 9.5f }
+                    drawLeftStatic(canvas, feeText, compactPaint, leftColX, metricY, colWidth)
+                }
             }
         }
 
