@@ -14,6 +14,8 @@ import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.storage.storage
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlin.time.Duration.Companion.minutes
 
 /**
@@ -90,6 +92,38 @@ class TeacherMessagingRepository {
                 message.toDomain().copy(reactions = reactionsByMessage[message.messageId].orEmpty())
             },
         )
+    }
+
+    /** Fetch only the active thread's messages/reactions; never reload the entire teacher inbox on Realtime. */
+    suspend fun getThreadMessages(threadId: String): Result<List<TeacherChatMessage>> = runCatching {
+        require(threadId.isNotBlank()) { "معرّف المحادثة غير صالح." }
+        val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+        val (messages, reactionRows) = coroutineScope {
+            val messagesRequest = async {
+                client.postgrest.rpc(
+                    function = "get_family_thread_messages",
+                    parameters = buildJsonObject {
+                        put("p_thread_id", threadId)
+                        put("p_limit", 100)
+                        put("p_offset", 0)
+                    },
+                ).decodeList<TeacherFamilyMessageDto>()
+            }
+            val reactionsRequest = async {
+                client.postgrest.rpc(
+                    function = "get_family_thread_message_reactions",
+                    parameters = buildJsonObject { put("p_thread_id", threadId) },
+                ).decodeList<TeacherMessageReactionDto>()
+            }
+            messagesRequest.await() to reactionsRequest.await()
+        }
+        if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
+        val reactionsByMessage = reactionRows.groupBy { it.messageId }.mapValues { (_, rows) ->
+            rows.map { TeacherMessageReaction(it.reaction, it.reactionCount, it.reactedByMe) }
+        }
+        messages.reversed().map { message ->
+            message.toDomain().copy(reactions = reactionsByMessage[message.messageId].orEmpty())
+        }
     }
 
     suspend fun toggleReaction(messageId: String, reaction: String): Result<Unit> = runCatching {
