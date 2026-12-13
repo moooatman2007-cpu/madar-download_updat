@@ -30,6 +30,7 @@ internal data class ReportsSnapshotInput(
     val exams: List<Exam>,
     val homework: List<Homework>,
     val payments: List<LessonPayment> = emptyList(),
+    val includeFinanceSummaries: Boolean = false,
     val selectedSection: ReportsSection = ReportsSection.ATTENDANCE,
     val selectedAttendanceSubTab: AttendanceSubTab = AttendanceSubTab.GROUP,
     val selectedTopRiskSubTab: TopRiskSubTab = TopRiskSubTab.TOP
@@ -226,17 +227,29 @@ internal object ReportsAnalyticsCalculator {
             allHomework = input.homework
         )
 
-        val financeSummary = buildFinanceSummary(
-            year = input.selectedYear,
-            month = input.selectedMonth.coerceIn(1, 12),
-            filteredStudents = filteredStudents,
-            filteredGrades = filteredGrades,
-            filteredGroups = filteredGroups,
-            allPayments = input.payments
-        )
+        val financeSummary = if (input.includeFinanceSummaries) {
+            buildFinanceSummary(
+                year = input.selectedYear,
+                month = input.selectedMonth.coerceIn(1, 12),
+                filteredStudents = filteredStudents,
+                filteredGrades = filteredGrades,
+                filteredGroups = filteredGroups,
+                allPayments = input.payments
+            )
+        } else {
+            FinanceSummaryData(
+                year = input.selectedYear,
+                month = input.selectedMonth.coerceIn(1, 12)
+            )
+        }
 
         val now = LocalDate.now()
-        val currentMonthFinanceSummary = if (input.selectedYear == now.year && input.selectedMonth.coerceIn(1, 12) == now.monthValue) {
+        val currentMonthFinanceSummary = if (!input.includeFinanceSummaries) {
+            FinanceSummaryData(
+                year = now.year,
+                month = now.monthValue
+            )
+        } else if (input.selectedYear == now.year && input.selectedMonth.coerceIn(1, 12) == now.monthValue) {
             financeSummary
         } else {
             buildFinanceSummary(

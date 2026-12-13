@@ -35,14 +35,26 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.auth.AccountSessionManager
+import com.example.data.security.FinancialAuthorizationGrant
+import com.example.data.security.FinancialAuthorizationScope
 import com.example.data.security.SupabaseTeacherReauthenticator
 import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
 import com.example.ui.payments.FinancialPrivacyPinScreen
 import com.example.ui.payments.PinScreenMode
 import com.example.ui.theme.*
+import com.example.util.FinancialExportUnauthorizedException
 import java.time.Instant
 import java.time.ZoneId
+
+private data class PendingReportExport(
+    val artifact: ReportExportArtifact,
+    val kind: ReportExportKind,
+    val teacherId: String?,
+    val sessionEpoch: Long,
+    val authorization: FinancialAuthorizationGrant?
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,12 +64,14 @@ fun ReportsScreen(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val observedSessionEpoch by AccountSessionManager.sessionEpochFlow.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val exportScope = rememberCoroutineScope()
     var showReportExportDialog by remember { mutableStateOf(false) }
     var isExportingReport by remember { mutableStateOf(false) }
-    var pendingSaveArtifact by remember { mutableStateOf<ReportExportArtifact?>(null) }
+    var pendingSaveExport by remember { mutableStateOf<PendingReportExport?>(null) }
+    var pendingProtectedExportRequest by remember { mutableStateOf<Pair<ReportExportKind, Boolean>?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
     var showDateRangePicker by remember { mutableStateOf(false) }
     var absenceConfirmTargets by remember { mutableStateOf<List<StudentDailyAttendance>?>(null) }
@@ -65,20 +79,53 @@ fun ReportsScreen(
     var singleExamConfirmTarget by remember { mutableStateOf<StudentDailyExam?>(null) }
     var noPhoneStudentName by remember { mutableStateOf<String?>(null) }
 
+    fun clearAndDeletePendingSave() {
+        val pending = pendingSaveExport
+        pendingSaveExport = null
+        if (pending != null) {
+            runCatching { pending.artifact.file.delete() }
+        }
+    }
+
+    fun isPendingExportStillAuthorized(pending: PendingReportExport): Boolean {
+        if (!ReportsExportService.isFinancialExport(pending.kind)) return true
+        val currentTeacher = AccountSessionManager.getActiveTeacherId()
+        val currentEpoch = AccountSessionManager.currentSessionEpoch()
+        if (pending.teacherId.isNullOrBlank() || pending.teacherId != currentTeacher) return false
+        if (pending.sessionEpoch != currentEpoch) return false
+        val grant = pending.authorization ?: return false
+        val manager = viewModel.pinManagerForExport() ?: return false
+        return uiState.financialPrivacy.isUnlocked &&
+            manager.validateAuthorization(grant, FinancialAuthorizationScope.FINANCIAL_EXPORT)
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> viewModel.refreshFinancialPrivacyState()
-                Lifecycle.Event.ON_STOP -> viewModel.lockFinanceTotals()
+                Lifecycle.Event.ON_STOP -> {
+                    pendingProtectedExportRequest = null
+                    clearAndDeletePendingSave()
+                    viewModel.lockFinanceTotals()
+                }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            pendingProtectedExportRequest = null
+            clearAndDeletePendingSave()
             viewModel.lockFinanceTotals()
         }
+    }
+
+    LaunchedEffect(observedSessionEpoch) {
+        pendingProtectedExportRequest = null
+        clearAndDeletePendingSave()
+        viewModel.lockFinanceTotals()
+        viewModel.refreshFinancialPrivacyState()
     }
 
     LaunchedEffect(Unit) {
@@ -94,9 +141,17 @@ fun ReportsScreen(
     }
 
     fun copyExportToUri(uri: Uri?) {
-        val artifact = pendingSaveArtifact
-        if (uri == null || artifact == null) {
-            pendingSaveArtifact = null
+        val pending = pendingSaveExport
+        if (pending == null) return
+        if (uri == null) {
+            clearAndDeletePendingSave()
+            return
+        }
+        if (!isPendingExportStillAuthorized(pending)) {
+            clearAndDeletePendingSave()
+            exportScope.launch {
+                snackbarHostState.showSnackbar("انتهت صلاحية التصريح المالي قبل إتمام الحفظ. أعد إدخال رمز الخصوصية.")
+            }
             return
         }
         exportScope.launch {
@@ -105,16 +160,16 @@ fun ReportsScreen(
                     val output = context.contentResolver.openOutputStream(uri)
                         ?: throw IllegalStateException("تعذر فتح ملف الحفظ.")
                     output.use { stream ->
-                        artifact.file.inputStream().use { input -> input.copyTo(stream) }
+                        pending.artifact.file.inputStream().use { input -> input.copyTo(stream) }
                     }
                 }
-                snackbarHostState.showSnackbar("تم حفظ ${artifact.title} بنجاح.")
+                snackbarHostState.showSnackbar("تم حفظ ${pending.artifact.title} بنجاح.")
             } catch (error: Exception) {
                 snackbarHostState.showSnackbar(
                     "تعذر حفظ التقرير: ${error.localizedMessage ?: "خطأ غير معروف"}"
                 )
             } finally {
-                pendingSaveArtifact = null
+                pendingSaveExport = null
             }
         }
     }
@@ -134,25 +189,55 @@ fun ReportsScreen(
 
     fun exportReport(kind: ReportExportKind, save: Boolean) {
         if (isExportingReport) return
-        val requiresFinancialUnlock = kind == ReportExportKind.FEE_COLLECTION ||
-            kind == ReportExportKind.TEACHER_SUMMARY
-        if (requiresFinancialUnlock && !uiState.financialPrivacy.isUnlocked) {
+        val requiresFinancialAuth = ReportsExportService.isFinancialExport(kind)
+        val grant = if (requiresFinancialAuth) viewModel.activeExportAuthorizationOrNull() else null
+        if (requiresFinancialAuth && (!uiState.financialPrivacy.isUnlocked || grant == null)) {
             showReportExportDialog = false
+            pendingProtectedExportRequest = kind to save
             viewModel.requestFinanceUnlock()
             exportScope.launch {
-                snackbarHostState.showSnackbar("أدخل رمز الخصوصية أولًا لتصدير تقارير التحصيل والمالية.")
+                snackbarHostState.showSnackbar("أدخل رمز الخصوصية أولًا لتصدير هذا التقرير.")
             }
             return
         }
+        val exportTeacherId = AccountSessionManager.getActiveTeacherId()
+        val exportEpoch = AccountSessionManager.currentSessionEpoch()
         exportScope.launch {
             isExportingReport = true
             try {
                 val artifact = withContext(Dispatchers.IO) {
-                    ReportsExportService.generate(context, kind, uiState)
+                    ReportsExportService.generate(
+                        context = context,
+                        kind = kind,
+                        state = uiState,
+                        authorization = grant,
+                        pinManager = viewModel.pinManagerForExport()
+                    )
+                }
+                val stillAuthorized = !requiresFinancialAuth || (
+                    !exportTeacherId.isNullOrBlank() &&
+                        exportTeacherId == AccountSessionManager.getActiveTeacherId() &&
+                        exportEpoch == AccountSessionManager.currentSessionEpoch() &&
+                        viewModel.pinManagerForExport()?.validateAuthorization(
+                            grant,
+                            FinancialAuthorizationScope.FINANCIAL_EXPORT
+                        ) == true
+                    )
+                if (!stillAuthorized) {
+                    runCatching { artifact.file.delete() }
+                    snackbarHostState.showSnackbar("تم إلغاء التصدير لتغير الجلسة أو انتهاء صلاحية التصريح المالي.")
+                    return@launch
                 }
                 showReportExportDialog = false
                 if (save) {
-                    pendingSaveArtifact = artifact
+                    clearAndDeletePendingSave()
+                    pendingSaveExport = PendingReportExport(
+                        artifact = artifact,
+                        kind = kind,
+                        teacherId = exportTeacherId,
+                        sessionEpoch = exportEpoch,
+                        authorization = grant
+                    )
                     when (artifact.mimeType) {
                         ReportsExportService.PDF_MIME -> pdfSaveLauncher.launch(artifact.file.name)
                         ReportsExportService.XLSX_MIME -> xlsxSaveLauncher.launch(artifact.file.name)
@@ -173,6 +258,11 @@ fun ReportsScreen(
                     context.startActivity(Intent.createChooser(shareIntent, artifact.title))
                     snackbarHostState.showSnackbar("تم تجهيز التقرير للمشاركة.")
                 }
+            } catch (unauthorized: FinancialExportUnauthorizedException) {
+                showReportExportDialog = false
+                viewModel.lockFinanceTotals()
+                viewModel.requestFinanceUnlock()
+                snackbarHostState.showSnackbar(unauthorized.message ?: "يتطلب التصدير التحقق من رمز الخصوصية أولًا.")
             } catch (error: Exception) {
                 snackbarHostState.showSnackbar(
                     "تعذر تجهيز التقرير: ${error.localizedMessage ?: "خطأ غير معروف"}"
@@ -180,6 +270,14 @@ fun ReportsScreen(
             } finally {
                 isExportingReport = false
             }
+        }
+    }
+
+    LaunchedEffect(uiState.financialPrivacy.isUnlocked) {
+        val pending = pendingProtectedExportRequest
+        if (uiState.financialPrivacy.isUnlocked && pending != null && viewModel.activeExportAuthorizationOrNull() != null) {
+            pendingProtectedExportRequest = null
+            exportReport(pending.first, pending.second)
         }
     }
 
@@ -443,7 +541,10 @@ fun ReportsScreen(
             lockoutRemainingSeconds = uiState.financialPrivacy.lockoutRemainingSeconds,
             onRefreshLockout = viewModel::refreshPinLockout,
             onClearError = viewModel::clearFinancePinError,
-            onDismiss = viewModel::dismissPinScreen,
+            onDismiss = {
+                pendingProtectedExportRequest = null
+                viewModel.dismissPinScreen()
+            },
             onCreatePin = viewModel::createFinancePin,
             onUnlock = viewModel::unlockFinancePin,
             onVerifyCurrentPin = viewModel::verifyFinancePin,

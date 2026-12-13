@@ -100,10 +100,12 @@ import com.example.data.repository.PaymentRepository
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.SmartPaymentsRepositoryAdapter
 import com.example.data.repository.StudentRepository
+import com.example.data.security.FinancialAuthorizationGrant
+import com.example.data.security.FinancialAuthorizationScope
 import com.example.data.security.FinancialPrivacyPinManager
-import com.example.data.security.PinChangeResult
-import com.example.data.security.PinSetupResult
-import com.example.data.security.PinVerifyResult
+import com.example.data.security.PinAuthorizeChangeResult
+import com.example.data.security.PinAuthorizeSetupResult
+import com.example.data.security.PinAuthorizeVerifyResult
 import com.example.data.security.SupabaseTeacherReauthenticator
 import com.example.data.security.TeacherReauthenticator
 import com.example.util.PaymentReceiptPdfGenerator
@@ -414,11 +416,14 @@ fun SmartPaymentsScreen(
         reauthenticator ?: SupabaseTeacherReauthenticator()
     }
 
+    val observedSessionEpoch by AccountSessionManager.sessionEpochFlow.collectAsState()
     var trackedTeacherId by remember { mutableStateOf(AccountSessionManager.getActiveTeacherId()) }
-    var trackedSessionEpoch by remember { mutableLongStateOf(AccountSessionManager.currentSessionEpoch()) }
+    var trackedSessionEpoch by remember { mutableLongStateOf(observedSessionEpoch) }
     var pinConfigured by remember(resolvedPinManager, trackedTeacherId) {
         mutableStateOf(runCatching { resolvedPinManager.isPinConfigured() }.getOrDefault(false))
     }
+    var collectionsGrant by remember { mutableStateOf<FinancialAuthorizationGrant?>(null) }
+    var totalsGrant by remember { mutableStateOf<FinancialAuthorizationGrant?>(null) }
     var collectionsUnlocked by remember { mutableStateOf(false) }
     var totalsUnlocked by remember { mutableStateOf(false) }
     var activePinTarget by remember { mutableStateOf<SmartPinRequestTarget?>(null) }
@@ -428,16 +433,38 @@ fun SmartPaymentsScreen(
     }
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    fun revokeGrantsAndRelockUi() {
+        resolvedPinManager.revokeAuthorization(collectionsGrant)
+        resolvedPinManager.revokeAuthorization(totalsGrant)
+        collectionsGrant = null
+        totalsGrant = null
+        collectionsUnlocked = false
+        totalsUnlocked = false
+        activePinTarget = null
+        pinError = null
+        paymentTarget = null
+        duesDialog = false
+        batchConfirm = false
+        saveReceipt = null
+        viewModel.closeReceipts()
+    }
+
     fun refreshPinLockout() {
         val currentTeacherId = AccountSessionManager.getActiveTeacherId()
         val currentEpoch = AccountSessionManager.currentSessionEpoch()
         if (currentTeacherId != trackedTeacherId || currentEpoch != trackedSessionEpoch) {
             trackedTeacherId = currentTeacherId
             trackedSessionEpoch = currentEpoch
-            collectionsUnlocked = false
-            totalsUnlocked = false
-            activePinTarget = null
-            pinError = null
+            revokeGrantsAndRelockUi()
+        } else {
+            if (collectionsUnlocked && !resolvedPinManager.validateAuthorization(collectionsGrant, FinancialAuthorizationScope.COLLECTIONS_LIST)) {
+                collectionsGrant = null
+                collectionsUnlocked = false
+            }
+            if (totalsUnlocked && !resolvedPinManager.validateAuthorization(totalsGrant, FinancialAuthorizationScope.FINANCIAL_TOTALS)) {
+                totalsGrant = null
+                totalsUnlocked = false
+            }
         }
         pinConfigured = runCatching { resolvedPinManager.isPinConfigured() }.getOrDefault(false)
         lockoutRemainingSeconds = runCatching {
@@ -446,14 +473,7 @@ fun SmartPaymentsScreen(
     }
 
     fun lockAllFinancialAreas() {
-        collectionsUnlocked = false
-        totalsUnlocked = false
-        activePinTarget = null
-        pinError = null
-        paymentTarget = null
-        duesDialog = false
-        batchConfirm = false
-        viewModel.closeReceipts()
+        revokeGrantsAndRelockUi()
         refreshPinLockout()
     }
 
@@ -462,8 +482,13 @@ fun SmartPaymentsScreen(
         target: SmartPinRequestTarget,
         applyUnlock: Boolean
     ): Boolean {
-        return when (val result = resolvedPinManager.verifyPin(candidate)) {
-            PinVerifyResult.Success -> {
+        val requiredScope = when (target) {
+            SmartPinRequestTarget.COLLECTIONS_ENTRY -> FinancialAuthorizationScope.COLLECTIONS_LIST
+            SmartPinRequestTarget.TOTAL_COLLECTIONS -> FinancialAuthorizationScope.FINANCIAL_TOTALS
+            SmartPinRequestTarget.CHANGE_PIN -> FinancialAuthorizationScope.COLLECTIONS_LIST
+        }
+        return when (val result = resolvedPinManager.verifyPinAndAuthorize(candidate, requiredScope)) {
+            is PinAuthorizeVerifyResult.Success -> {
                 pinConfigured = true
                 pinError = null
                 lockoutRemainingSeconds = 0L
@@ -471,42 +496,53 @@ fun SmartPaymentsScreen(
                     when (target) {
                         // Unlocking Area 1 (collections list) MUST NOT unlock Area 2 (total collections).
                         SmartPinRequestTarget.COLLECTIONS_ENTRY -> {
+                            collectionsGrant = result.grant
                             collectionsUnlocked = true
+                            resolvedPinManager.revokeAuthorization(totalsGrant)
+                            totalsGrant = null
                             totalsUnlocked = false
                         }
                         // Unlocking Area 2 reveals total collections only.
                         SmartPinRequestTarget.TOTAL_COLLECTIONS -> {
+                            totalsGrant = result.grant
                             totalsUnlocked = true
                         }
-                        SmartPinRequestTarget.CHANGE_PIN -> Unit
+                        SmartPinRequestTarget.CHANGE_PIN -> {
+                            resolvedPinManager.revokeAuthorization(result.grant)
+                        }
                     }
                     activePinTarget = null
+                } else {
+                    resolvedPinManager.revokeAuthorization(result.grant)
                 }
                 true
             }
-            PinVerifyResult.NotConfigured -> {
+            PinAuthorizeVerifyResult.NotConfigured -> {
                 pinConfigured = false
-                collectionsUnlocked = false
-                totalsUnlocked = false
+                revokeGrantsAndRelockUi()
                 pinError = "لم يتم تعيين رمز الخصوصية. أنشئ رمزًا جديدًا من 6 أرقام."
                 lockoutRemainingSeconds = 0L
                 false
             }
-            is PinVerifyResult.WrongPin -> {
+            is PinAuthorizeVerifyResult.WrongPin -> {
                 pinError = "رمز الخصوصية غير صحيح. المحاولات المتبقية: ${result.remainingAttemptsBeforeLockout}"
                 lockoutRemainingSeconds = 0L
                 false
             }
-            is PinVerifyResult.LockedOut -> {
+            is PinAuthorizeVerifyResult.LockedOut -> {
                 pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
                 lockoutRemainingSeconds = result.remainingSeconds
                 false
             }
-            is PinVerifyResult.SecurityStorageError -> {
+            is PinAuthorizeVerifyResult.SecurityStorageError -> {
                 pinError = result.messageAr
                 if (target == SmartPinRequestTarget.COLLECTIONS_ENTRY) {
+                    resolvedPinManager.revokeAuthorization(collectionsGrant)
+                    collectionsGrant = null
                     collectionsUnlocked = false
                 }
+                resolvedPinManager.revokeAuthorization(totalsGrant)
+                totalsGrant = null
                 totalsUnlocked = false
                 false
             }
@@ -518,21 +554,32 @@ fun SmartPaymentsScreen(
         confirmPin: String,
         target: SmartPinRequestTarget
     ): Boolean {
-        return when (val result = resolvedPinManager.createPin(pin, confirmPin)) {
-            PinSetupResult.Success -> {
+        val requiredScope = when (target) {
+            SmartPinRequestTarget.COLLECTIONS_ENTRY -> FinancialAuthorizationScope.COLLECTIONS_LIST
+            SmartPinRequestTarget.TOTAL_COLLECTIONS -> FinancialAuthorizationScope.FINANCIAL_TOTALS
+            SmartPinRequestTarget.CHANGE_PIN -> FinancialAuthorizationScope.COLLECTIONS_LIST
+        }
+        return when (val result = resolvedPinManager.createPinAndAuthorize(pin, confirmPin, requiredScope)) {
+            is PinAuthorizeSetupResult.Success -> {
                 pinConfigured = true
                 pinError = null
                 lockoutRemainingSeconds = 0L
                 when (target) {
                     // Creating PIN on screen entry opens Area 1 only; Area 2 remains locked until explicitly unlocked.
                     SmartPinRequestTarget.COLLECTIONS_ENTRY -> {
+                        collectionsGrant = result.grant
                         collectionsUnlocked = true
+                        resolvedPinManager.revokeAuthorization(totalsGrant)
+                        totalsGrant = null
                         totalsUnlocked = false
                     }
                     SmartPinRequestTarget.TOTAL_COLLECTIONS -> {
+                        totalsGrant = result.grant
                         totalsUnlocked = true
                     }
-                    SmartPinRequestTarget.CHANGE_PIN -> Unit
+                    SmartPinRequestTarget.CHANGE_PIN -> {
+                        resolvedPinManager.revokeAuthorization(result.grant)
+                    }
                 }
                 activePinTarget = null
                 scope.launch {
@@ -540,52 +587,62 @@ fun SmartPaymentsScreen(
                 }
                 true
             }
-            is PinSetupResult.ValidationError -> {
+            is PinAuthorizeSetupResult.ValidationError -> {
                 pinError = result.messageAr
                 false
             }
-            is PinSetupResult.SecurityStorageError -> {
+            is PinAuthorizeSetupResult.SecurityStorageError -> {
                 pinError = result.messageAr
-                collectionsUnlocked = false
-                totalsUnlocked = false
+                revokeGrantsAndRelockUi()
                 false
             }
         }
     }
 
     fun changeFinancialPin(current: String, next: String, confirm: String): Boolean {
-        return when (val result = resolvedPinManager.changePin(current, next, confirm)) {
-            PinChangeResult.Success -> {
+        val targetScope = if (collectionsUnlocked) {
+            FinancialAuthorizationScope.COLLECTIONS_LIST
+        } else {
+            FinancialAuthorizationScope.FINANCIAL_TOTALS
+        }
+        return when (val result = resolvedPinManager.changePinAndAuthorize(current, next, confirm, targetScope)) {
+            is PinAuthorizeChangeResult.Success -> {
                 pinConfigured = true
                 pinError = null
                 lockoutRemainingSeconds = 0L
+                if (collectionsUnlocked) {
+                    collectionsGrant = result.grant
+                } else {
+                    resolvedPinManager.revokeAuthorization(result.grant)
+                }
+                totalsGrant = null
+                totalsUnlocked = false
                 activePinTarget = null
                 scope.launch {
                     snackbar.showSnackbar("تم تغيير رمز الخصوصية بنجاح وتحديثه لجميع الأقسام المحمية.")
                 }
                 true
             }
-            PinChangeResult.NotConfigured -> {
+            PinAuthorizeChangeResult.NotConfigured -> {
                 pinConfigured = false
-                collectionsUnlocked = false
-                totalsUnlocked = false
+                revokeGrantsAndRelockUi()
                 pinError = "لم يتم تعيين رمز الخصوصية بعد."
                 false
             }
-            is PinChangeResult.CurrentPinWrong -> {
+            is PinAuthorizeChangeResult.CurrentPinWrong -> {
                 pinError = "الرمز الحالي غير صحيح. المحاولات المتبقية: ${result.remainingAttemptsBeforeLockout}"
                 false
             }
-            is PinChangeResult.LockedOut -> {
+            is PinAuthorizeChangeResult.LockedOut -> {
                 lockoutRemainingSeconds = result.remainingSeconds
                 pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية."
                 false
             }
-            is PinChangeResult.NewPinInvalid -> {
+            is PinAuthorizeChangeResult.NewPinInvalid -> {
                 pinError = result.messageAr
                 false
             }
-            is PinChangeResult.SecurityStorageError -> {
+            is PinAuthorizeChangeResult.SecurityStorageError -> {
                 pinError = result.messageAr
                 false
             }
@@ -595,9 +652,7 @@ fun SmartPaymentsScreen(
     fun resetPinAfterVerifiedReauth() {
         resolvedPinManager.resetPinAfterVerifiedReauth()
         pinConfigured = false
-        collectionsUnlocked = false
-        totalsUnlocked = false
-        pinError = null
+        revokeGrantsAndRelockUi()
         lockoutRemainingSeconds = 0L
         activePinTarget = SmartPinRequestTarget.COLLECTIONS_ENTRY
         scope.launch {
@@ -619,10 +674,7 @@ fun SmartPaymentsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            collectionsUnlocked = false
-            totalsUnlocked = false
-            activePinTarget = null
-            viewModel.closeReceipts()
+            revokeGrantsAndRelockUi()
         }
     }
 
@@ -631,7 +683,9 @@ fun SmartPaymentsScreen(
     ) { uri ->
         val receipt = saveReceipt
         saveReceipt = null
-        if (uri != null && receipt != null) {
+        val authorized = collectionsUnlocked &&
+            resolvedPinManager.validateAuthorization(collectionsGrant, FinancialAuthorizationScope.COLLECTIONS_LIST)
+        if (uri != null && receipt != null && authorized) {
             runCatching {
                 context.contentResolver.openOutputStream(uri, "w")?.use {
                     PaymentReceiptPdfGenerator.writeTo(it, receipt)
@@ -648,6 +702,9 @@ fun SmartPaymentsScreen(
         refreshPinLockout()
         viewModel.load()
     }
+    LaunchedEffect(observedSessionEpoch) {
+        refreshPinLockout()
+    }
     LaunchedEffect(state.groups, state.students) {
         refreshPinLockout()
     }
@@ -658,7 +715,10 @@ fun SmartPaymentsScreen(
         }
     }
 
-    val effectivePinTarget = activePinTarget ?: if (!collectionsUnlocked) {
+    val effectiveCollectionsAuthorized = collectionsUnlocked &&
+        resolvedPinManager.validateAuthorization(collectionsGrant, FinancialAuthorizationScope.COLLECTIONS_LIST)
+
+    val effectivePinTarget = activePinTarget ?: if (!effectiveCollectionsAuthorized) {
         SmartPinRequestTarget.COLLECTIONS_ENTRY
     } else {
         null
@@ -743,10 +803,14 @@ fun SmartPaymentsScreen(
         .sortedBy { it.fullName }
         .toList()
 
-    // Compute total collection figures ONLY after Area 2 PIN verification succeeds.
-    val totalDue = if (totalsUnlocked) visibleRows.sumOf { it.dueAmount } else null
-    val totalPaid = if (totalsUnlocked) visibleRows.sumOf { it.paidAmount } else null
-    val totalRemaining = if (totalsUnlocked) visibleRows.sumOf { it.remainingAmount } else null
+    val effectiveTotalsAuthorized = effectiveCollectionsAuthorized &&
+        totalsUnlocked &&
+        resolvedPinManager.validateAuthorization(totalsGrant, FinancialAuthorizationScope.FINANCIAL_TOTALS)
+
+    // Compute total collection figures ONLY after Area 2 PIN verification succeeds with valid grant.
+    val totalDue = if (effectiveTotalsAuthorized) visibleRows.sumOf { it.dueAmount } else null
+    val totalPaid = if (effectiveTotalsAuthorized) visibleRows.sumOf { it.paidAmount } else null
+    val totalRemaining = if (effectiveTotalsAuthorized) visibleRows.sumOf { it.remainingAmount } else null
     val selectedCount = visibleRows.count { it.studentId in state.selectedStudentIds && it.remainingAmount > 0.0 }
 
     Scaffold(
@@ -821,7 +885,7 @@ fun SmartPaymentsScreen(
 
             // Area 2: Independent PIN-protected Total Collections summary
             TotalCollectionsPrivacySection(
-                isUnlocked = totalsUnlocked,
+                isUnlocked = effectiveTotalsAuthorized,
                 totalDue = totalDue,
                 totalPaid = totalPaid,
                 totalRemaining = totalRemaining,
@@ -830,7 +894,11 @@ fun SmartPaymentsScreen(
                     pinError = null
                     activePinTarget = SmartPinRequestTarget.TOTAL_COLLECTIONS
                 },
-                onHideClick = { totalsUnlocked = false }
+                onHideClick = {
+                    resolvedPinManager.revokeAuthorization(totalsGrant)
+                    totalsGrant = null
+                    totalsUnlocked = false
+                }
             )
 
             if (!state.selectedGroupId.isNullOrBlank()) {
@@ -955,22 +1023,30 @@ fun SmartPaymentsScreen(
             loading = state.isLoading,
             onDismiss = viewModel::closeReceipts,
             onSave = { receipt ->
-                saveReceipt = receipt
-                createDocument.launch("${receipt.receiptNumber}.pdf")
+                if (!effectiveCollectionsAuthorized) {
+                    lockAllFinancialAreas()
+                } else {
+                    saveReceipt = receipt
+                    createDocument.launch("${receipt.receiptNumber}.pdf")
+                }
             },
             onShare = { receipt ->
-                runCatching {
-                    val file = PaymentReceiptPdfGenerator.createCacheFile(context, receipt)
-                    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/pdf"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        clipData = android.content.ClipData.newUri(context.contentResolver, receipt.receiptNumber, uri)
+                if (!effectiveCollectionsAuthorized) {
+                    lockAllFinancialAreas()
+                } else {
+                    runCatching {
+                        val file = PaymentReceiptPdfGenerator.createCacheFile(context, receipt)
+                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/pdf"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            clipData = android.content.ClipData.newUri(context.contentResolver, receipt.receiptNumber, uri)
+                        }
+                        context.startActivity(Intent.createChooser(sendIntent, "مشاركة إيصال التحصيل"))
+                    }.onFailure {
+                        scope.launch { snackbar.showSnackbar(it.localizedMessage ?: "تعذرت مشاركة الإيصال.") }
                     }
-                    context.startActivity(Intent.createChooser(sendIntent, "مشاركة إيصال التحصيل"))
-                }.onFailure {
-                    scope.launch { snackbar.showSnackbar(it.localizedMessage ?: "تعذرت مشاركة الإيصال.") }
                 }
             }
         )

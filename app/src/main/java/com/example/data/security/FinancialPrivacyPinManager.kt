@@ -42,6 +42,44 @@ sealed interface PinChangeResult {
     data class SecurityStorageError(val messageAr: String) : PinChangeResult
 }
 
+enum class FinancialAuthorizationScope {
+    COLLECTIONS_LIST,
+    FINANCIAL_TOTALS,
+    FINANCIAL_EXPORT
+}
+
+class FinancialAuthorizationGrant internal constructor(
+    internal val tokenId: String,
+    val teacherId: String,
+    internal val sessionEpoch: Long,
+    internal val pinVersion: Long,
+    val scope: FinancialAuthorizationScope,
+    val expiresAtMs: Long
+)
+
+sealed interface PinAuthorizeSetupResult {
+    data class Success(val grant: FinancialAuthorizationGrant) : PinAuthorizeSetupResult
+    data class ValidationError(val messageAr: String) : PinAuthorizeSetupResult
+    data class SecurityStorageError(val messageAr: String) : PinAuthorizeSetupResult
+}
+
+sealed interface PinAuthorizeVerifyResult {
+    data class Success(val grant: FinancialAuthorizationGrant) : PinAuthorizeVerifyResult
+    data object NotConfigured : PinAuthorizeVerifyResult
+    data class WrongPin(val remainingAttemptsBeforeLockout: Int) : PinAuthorizeVerifyResult
+    data class LockedOut(val remainingSeconds: Long) : PinAuthorizeVerifyResult
+    data class SecurityStorageError(val messageAr: String) : PinAuthorizeVerifyResult
+}
+
+sealed interface PinAuthorizeChangeResult {
+    data class Success(val grant: FinancialAuthorizationGrant) : PinAuthorizeChangeResult
+    data object NotConfigured : PinAuthorizeChangeResult
+    data class CurrentPinWrong(val remainingAttemptsBeforeLockout: Int) : PinAuthorizeChangeResult
+    data class LockedOut(val remainingSeconds: Long) : PinAuthorizeChangeResult
+    data class NewPinInvalid(val messageAr: String) : PinAuthorizeChangeResult
+    data class SecurityStorageError(val messageAr: String) : PinAuthorizeChangeResult
+}
+
 data class PinLockoutStatus(
     val isLockedOut: Boolean,
     val remainingSeconds: Long,
@@ -56,9 +94,11 @@ data class PinLockoutStatus(
  * - Never stores plaintext PIN or sends it to Room, Outbox, Supabase, DataStore, or Logcat.
  * - Uses a non-exportable Android Keystore HMAC-SHA256 key combined with a random 32-byte salt.
  * - Isolates PIN verifiers, lockout counters, and Keystore key aliases per authenticated teacher ID.
- * - Performs read-back + HMAC verification before reporting setup or change success.
+ * - Fails closed when active teacher ID is null or blank (no unscoped fallback or implicit claim).
+ * - Requires explicit old-PIN proof (or verified Supabase re-auth reset) to migrate legacy unscoped PINs.
+ * - Issues unforgeable short-lived scoped authorization grants bound to teacherId, sessionEpoch, and pinVersion.
+ * - Performs read-back + HMAC verification before reporting setup, change, or migration success.
  * - Compares digests in constant time via [MessageDigest.isEqual].
- * - Fails closed if Keystore or stored cryptographic metadata is unavailable or corrupted.
  * - Persists failed attempt counts and progressive lockout deadlines across process restarts.
  */
 class FinancialPrivacyPinManager(
@@ -67,7 +107,9 @@ class FinancialPrivacyPinManager(
     private val keyProvider: HmacKeyProvider = DEFAULT_KEY_PROVIDER,
     private val clock: () -> Long = System::currentTimeMillis,
     private val random: SecureRandom = SecureRandom(),
-    private val teacherIdProvider: () -> String? = { AccountSessionManager.getActiveTeacherId() }
+    private val teacherIdProvider: () -> String? = { AccountSessionManager.getActiveTeacherId() },
+    private val sessionEpochProvider: () -> Long = { AccountSessionManager.currentSessionEpoch() },
+    private val grantTtlMs: Long = DEFAULT_GRANT_TTL_MS
 ) {
 
     fun interface HmacKeyProvider {
@@ -75,6 +117,8 @@ class FinancialPrivacyPinManager(
     }
 
     private data class PinStorageScope(
+        val teacherId: String,
+        val scopeHash: String,
         val prefPrefix: String,
         val keystoreAlias: String,
         val isLegacyAlias: Boolean = false
@@ -82,12 +126,26 @@ class FinancialPrivacyPinManager(
         fun key(baseKey: String): String = "$prefPrefix$baseKey"
     }
 
+    private data class GrantRecord(
+        val tokenId: String,
+        val teacherId: String,
+        val sessionEpoch: Long,
+        val pinVersion: Long,
+        val scope: FinancialAuthorizationScope,
+        val expiresAtMs: Long
+    )
+
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    private val activeGrants = mutableMapOf<String, GrantRecord>()
 
     @Synchronized
     fun isPinConfigured(): Boolean {
-        val scope = resolveReadScope()
+        val scope = resolveReadScope() ?: return false
+        return isScopeConfigured(scope)
+    }
+
+    private fun isScopeConfigured(scope: PinStorageScope): Boolean {
         val hasSalt = !prefs.getString(scope.key(KEY_SALT_B64), null).isNullOrBlank()
         val hasDigest = !prefs.getString(scope.key(KEY_DIGEST_B64), null).isNullOrBlank()
         val flagged = prefs.getBoolean(scope.key(KEY_CONFIGURED), false)
@@ -96,16 +154,25 @@ class FinancialPrivacyPinManager(
 
     @Synchronized
     fun getLockoutStatus(): PinLockoutStatus {
-        val scope = resolveReadScope()
+        val scope = resolveReadScope() ?: return PinLockoutStatus(
+            isLockedOut = false,
+            remainingSeconds = 0L,
+            failedAttempts = 0,
+            lockoutTier = 0
+        )
+        return lockoutStatusForPrefix(scope.prefPrefix)
+    }
+
+    private fun lockoutStatusForPrefix(prefix: String): PinLockoutStatus {
         val now = clock()
-        val lockoutUntil = prefs.getLong(scope.key(KEY_LOCKOUT_UNTIL_MS), 0L)
+        val lockoutUntil = prefs.getLong("${prefix}$KEY_LOCKOUT_UNTIL_MS", 0L)
         val remainingMs = (lockoutUntil - now).coerceAtLeast(0L)
         val remainingSeconds = if (remainingMs > 0L) ceil(remainingMs / 1000.0).toLong().coerceAtLeast(1L) else 0L
         return PinLockoutStatus(
             isLockedOut = remainingSeconds > 0L,
             remainingSeconds = remainingSeconds,
-            failedAttempts = prefs.getInt(scope.key(KEY_FAILED_ATTEMPTS), 0),
-            lockoutTier = prefs.getInt(scope.key(KEY_LOCKOUT_TIER), 0)
+            failedAttempts = prefs.getInt("${prefix}$KEY_FAILED_ATTEMPTS", 0),
+            lockoutTier = prefs.getInt("${prefix}$KEY_LOCKOUT_TIER", 0)
         )
     }
 
@@ -127,26 +194,46 @@ class FinancialPrivacyPinManager(
 
     @Synchronized
     fun createPin(pin: String, confirmPin: String): PinSetupResult {
-        if (isPinConfigured()) {
+        val writeScope = resolveWriteScope()
+            ?: return PinSetupResult.SecurityStorageError(MISSING_TEACHER_ERROR_AR)
+        if (isScopeConfigured(writeScope)) {
             return PinSetupResult.ValidationError("يوجد رمز خصوصية مسجّل بالفعل. استخدم خيار تغيير الرمز.")
         }
-        return storeValidatedPin(pin, confirmPin)
+        return storeValidatedPin(writeScope, pin, confirmPin)
+    }
+
+    @Synchronized
+    fun createPinAndAuthorize(
+        pin: String,
+        confirmPin: String,
+        authorizationScope: FinancialAuthorizationScope
+    ): PinAuthorizeSetupResult {
+        return when (val res = createPin(pin, confirmPin)) {
+            PinSetupResult.Success -> {
+                val scope = resolveReadScope()
+                    ?: return PinAuthorizeSetupResult.SecurityStorageError(MISSING_TEACHER_ERROR_AR)
+                PinAuthorizeSetupResult.Success(issueGrantLocked(scope, authorizationScope))
+            }
+            is PinSetupResult.ValidationError -> PinAuthorizeSetupResult.ValidationError(res.messageAr)
+            is PinSetupResult.SecurityStorageError -> PinAuthorizeSetupResult.SecurityStorageError(res.messageAr)
+        }
     }
 
     @Synchronized
     fun verifyPin(candidatePin: String): PinVerifyResult {
         val scope = resolveReadScope()
-        if (!isPinConfigured()) {
+            ?: return PinVerifyResult.SecurityStorageError(MISSING_TEACHER_ERROR_AR)
+        if (!isScopeConfigured(scope)) {
             return PinVerifyResult.NotConfigured
         }
 
-        val lockout = getLockoutStatus()
+        val lockout = lockoutStatusForPrefix(scope.prefPrefix)
         if (lockout.isLockedOut) {
             return PinVerifyResult.LockedOut(lockout.remainingSeconds)
         }
 
         if (candidatePin.length != PIN_LENGTH || !candidatePin.all { it in '0'..'9' }) {
-            return recordFailureResult(scope)
+            return recordFailureResult(scope.prefPrefix)
         }
 
         val saltB64 = prefs.getString(scope.key(KEY_SALT_B64), null)
@@ -182,16 +269,36 @@ class FinancialPrivacyPinManager(
         }
 
         return if (MessageDigest.isEqual(computedDigest, storedDigest)) {
-            clearLockoutState(scope)
+            clearLockoutState(scope.prefPrefix)
             PinVerifyResult.Success
         } else {
-            recordFailureResult(scope)
+            recordFailureResult(scope.prefPrefix)
+        }
+    }
+
+    @Synchronized
+    fun verifyPinAndAuthorize(
+        candidatePin: String,
+        authorizationScope: FinancialAuthorizationScope
+    ): PinAuthorizeVerifyResult {
+        return when (val res = verifyPin(candidatePin)) {
+            PinVerifyResult.Success -> {
+                val scope = resolveReadScope()
+                    ?: return PinAuthorizeVerifyResult.SecurityStorageError(MISSING_TEACHER_ERROR_AR)
+                PinAuthorizeVerifyResult.Success(issueGrantLocked(scope, authorizationScope))
+            }
+            PinVerifyResult.NotConfigured -> PinAuthorizeVerifyResult.NotConfigured
+            is PinVerifyResult.WrongPin -> PinAuthorizeVerifyResult.WrongPin(res.remainingAttemptsBeforeLockout)
+            is PinVerifyResult.LockedOut -> PinAuthorizeVerifyResult.LockedOut(res.remainingSeconds)
+            is PinVerifyResult.SecurityStorageError -> PinAuthorizeVerifyResult.SecurityStorageError(res.messageAr)
         }
     }
 
     @Synchronized
     fun changePin(currentPin: String, newPin: String, confirmNewPin: String): PinChangeResult {
-        if (!isPinConfigured()) {
+        val readScope = resolveReadScope()
+            ?: return PinChangeResult.SecurityStorageError(MISSING_TEACHER_ERROR_AR)
+        if (!isScopeConfigured(readScope)) {
             return PinChangeResult.NotConfigured
         }
         return when (val verify = verifyPin(currentPin)) {
@@ -203,13 +310,221 @@ class FinancialPrivacyPinManager(
                 if (newPin == currentPin) {
                     return PinChangeResult.NewPinInvalid("يجب أن يختلف الرمز الجديد عن الرمز الحالي.")
                 }
-                when (val setup = storeValidatedPin(newPin, confirmNewPin)) {
+                val writeScope = resolveWriteScope()
+                    ?: return PinChangeResult.SecurityStorageError(MISSING_TEACHER_ERROR_AR)
+                when (val setup = storeValidatedPin(writeScope, newPin, confirmNewPin)) {
                     is PinSetupResult.Success -> PinChangeResult.Success
                     is PinSetupResult.ValidationError -> PinChangeResult.NewPinInvalid(setup.messageAr)
                     is PinSetupResult.SecurityStorageError -> PinChangeResult.SecurityStorageError(setup.messageAr)
                 }
             }
         }
+    }
+
+    @Synchronized
+    fun changePinAndAuthorize(
+        currentPin: String,
+        newPin: String,
+        confirmNewPin: String,
+        authorizationScope: FinancialAuthorizationScope
+    ): PinAuthorizeChangeResult {
+        return when (val res = changePin(currentPin, newPin, confirmNewPin)) {
+            PinChangeResult.Success -> {
+                val scope = resolveReadScope()
+                    ?: return PinAuthorizeChangeResult.SecurityStorageError(MISSING_TEACHER_ERROR_AR)
+                PinAuthorizeChangeResult.Success(issueGrantLocked(scope, authorizationScope))
+            }
+            PinChangeResult.NotConfigured -> PinAuthorizeChangeResult.NotConfigured
+            is PinChangeResult.CurrentPinWrong -> PinAuthorizeChangeResult.CurrentPinWrong(res.remainingAttemptsBeforeLockout)
+            is PinChangeResult.LockedOut -> PinAuthorizeChangeResult.LockedOut(res.remainingSeconds)
+            is PinChangeResult.NewPinInvalid -> PinAuthorizeChangeResult.NewPinInvalid(res.messageAr)
+            is PinChangeResult.SecurityStorageError -> PinAuthorizeChangeResult.SecurityStorageError(res.messageAr)
+        }
+    }
+
+    /**
+     * Checks whether a legacy unscoped PIN record exists on device and has not yet been claimed
+     * or cleared by another teacher. Never migrates automatically without explicit verification.
+     */
+    @Synchronized
+    fun hasPendingLegacyUnscopedPin(): Boolean {
+        val scope = resolveReadScope() ?: return false
+        if (hasAnyMaterial(scope.prefPrefix)) return false
+        if (!hasValidLegacyUnscopedRecord()) return false
+        val legacyOwner = prefs.getString(KEY_LEGACY_OWNER_SCOPE, null)
+        return legacyOwner == null || legacyOwner == scope.scopeHash
+    }
+
+    /**
+     * Explicit proof-based migration from legacy unscoped PIN to the active teacher's isolated scope.
+     * Verifies [oldPin] against the legacy HMAC record first, persists & verifies a newly keyed
+     * verifier under the teacher's isolated scope + Keystore alias, and removes legacy keys ONLY
+     * after integrity read-back succeeds.
+     */
+    @Synchronized
+    fun migrateLegacyUnscopedPinWithProof(
+        oldPin: String,
+        sessionActive: Boolean = true
+    ): PinVerifyResult {
+        val writeScope = resolveWriteScope()
+            ?: return PinVerifyResult.SecurityStorageError(MISSING_TEACHER_ERROR_AR)
+        if (!sessionActive) {
+            return PinVerifyResult.SecurityStorageError("تتطلب ترقية رمز الخصوصية جلسة حساب نشطة وموثقة.")
+        }
+        if (hasAnyMaterial(writeScope.prefPrefix)) {
+            return PinVerifyResult.SecurityStorageError("يوجد رمز خصوصية معيّن بالفعل لهذا الحساب.")
+        }
+        if (!hasValidLegacyUnscopedRecord()) {
+            return PinVerifyResult.NotConfigured
+        }
+        val legacyOwner = prefs.getString(KEY_LEGACY_OWNER_SCOPE, null)
+        if (legacyOwner != null && legacyOwner != writeScope.scopeHash) {
+            return PinVerifyResult.NotConfigured
+        }
+
+        val legacyLockout = lockoutStatusForPrefix("")
+        if (legacyLockout.isLockedOut) {
+            return PinVerifyResult.LockedOut(legacyLockout.remainingSeconds)
+        }
+
+        if (oldPin.length != PIN_LENGTH || !oldPin.all { it in '0'..'9' }) {
+            return recordFailureResult("")
+        }
+
+        val legacySaltB64 = prefs.getString(KEY_SALT_B64, null)
+        val legacyDigestB64 = prefs.getString(KEY_DIGEST_B64, null)
+        if (legacySaltB64.isNullOrBlank() || legacyDigestB64.isNullOrBlank()) {
+            return PinVerifyResult.SecurityStorageError(STORAGE_ERROR_AR)
+        }
+
+        val saltBytes = try {
+            Base64.decode(legacySaltB64, Base64.NO_WRAP)
+        } catch (_: IllegalArgumentException) {
+            return PinVerifyResult.SecurityStorageError(STORAGE_ERROR_AR)
+        }
+        val storedDigest = try {
+            Base64.decode(legacyDigestB64, Base64.NO_WRAP)
+        } catch (_: IllegalArgumentException) {
+            return PinVerifyResult.SecurityStorageError(STORAGE_ERROR_AR)
+        }
+
+        if (saltBytes.size < MIN_SALT_BYTES || storedDigest.size != HMAC_SHA256_BYTES) {
+            return PinVerifyResult.SecurityStorageError(STORAGE_ERROR_AR)
+        }
+
+        val computedLegacyDigest = try {
+            computeHmac(
+                salt = saltBytes,
+                pin = oldPin,
+                keystoreAlias = KEY_ALIAS,
+                allowKeyCreation = false
+            )
+        } catch (_: Throwable) {
+            return PinVerifyResult.SecurityStorageError(STORAGE_ERROR_AR)
+        }
+
+        if (!MessageDigest.isEqual(computedLegacyDigest, storedDigest)) {
+            return recordFailureResult("")
+        }
+
+        val nextVersion = prefs.getLong(writeScope.key(KEY_PIN_VERSION), 0L) + 1L
+        val migrated = try {
+            val newSalt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
+            val newDigest = computeHmac(
+                salt = newSalt,
+                pin = oldPin,
+                keystoreAlias = writeScope.keystoreAlias,
+                allowKeyCreation = true
+            )
+            val newSaltB64 = Base64.encodeToString(newSalt, Base64.NO_WRAP)
+            val newDigestB64 = Base64.encodeToString(newDigest, Base64.NO_WRAP)
+
+            val savedScoped = prefs.edit()
+                .putString(writeScope.key(KEY_SALT_B64), newSaltB64)
+                .putString(writeScope.key(KEY_DIGEST_B64), newDigestB64)
+                .putBoolean(writeScope.key(KEY_CONFIGURED), true)
+                .putBoolean(writeScope.key(KEY_USES_LEGACY_ALIAS), false)
+                .putLong(writeScope.key(KEY_PIN_VERSION), nextVersion)
+                .putInt(writeScope.key(KEY_FAILED_ATTEMPTS), 0)
+                .putLong(writeScope.key(KEY_LOCKOUT_UNTIL_MS), 0L)
+                .putInt(writeScope.key(KEY_LOCKOUT_TIER), 0)
+                .commit()
+
+            if (!savedScoped || !verifyStoredPinIntegrity(writeScope, newSaltB64, newDigestB64, oldPin)) {
+                rollbackStoredPin(writeScope, null, null, prevConfigured = false, prevLegacyAlias = false, prevPinVersion = 0L)
+                false
+            } else {
+                true
+            }
+        } catch (_: Throwable) {
+            rollbackStoredPin(writeScope, null, null, prevConfigured = false, prevLegacyAlias = false, prevPinVersion = 0L)
+            false
+        }
+
+        if (!migrated) {
+            return PinVerifyResult.SecurityStorageError(STORAGE_SAVE_ERROR_AR)
+        }
+
+        prefs.edit()
+            .putString(KEY_LEGACY_OWNER_SCOPE, writeScope.scopeHash)
+            .remove(KEY_SALT_B64)
+            .remove(KEY_DIGEST_B64)
+            .remove(KEY_CONFIGURED)
+            .remove(KEY_FAILED_ATTEMPTS)
+            .remove(KEY_LOCKOUT_UNTIL_MS)
+            .remove(KEY_LOCKOUT_TIER)
+            .commit()
+        activeGrants.clear()
+        return PinVerifyResult.Success
+    }
+
+    /**
+     * Validates that [grant] was legitimately minted by this manager for the active teacher,
+     * current session epoch, current PIN version, matching scope, and has not expired or been revoked.
+     */
+    @Synchronized
+    fun validateAuthorization(
+        grant: FinancialAuthorizationGrant?,
+        requiredScope: FinancialAuthorizationScope
+    ): Boolean {
+        pruneExpiredGrantsLocked()
+        if (grant == null) return false
+        val scope = resolveReadScope() ?: return false
+        if (!isScopeConfigured(scope)) return false
+        if (lockoutStatusForPrefix(scope.prefPrefix).isLockedOut) return false
+
+        val record = activeGrants[grant.tokenId] ?: return false
+        val currentEpoch = sessionEpochProvider()
+        val currentVersion = currentPinVersionLocked(scope)
+        val now = clock()
+
+        val valid = record.teacherId == scope.teacherId &&
+            grant.teacherId == scope.teacherId &&
+            record.scope == requiredScope &&
+            grant.scope == requiredScope &&
+            record.sessionEpoch == currentEpoch &&
+            grant.sessionEpoch == currentEpoch &&
+            record.pinVersion == currentVersion &&
+            grant.pinVersion == currentVersion &&
+            grant.expiresAtMs == record.expiresAtMs &&
+            now <= record.expiresAtMs
+
+        if (!valid) {
+            activeGrants.remove(grant.tokenId)
+        }
+        return valid
+    }
+
+    @Synchronized
+    fun revokeAuthorization(grant: FinancialAuthorizationGrant?) {
+        if (grant != null) {
+            activeGrants.remove(grant.tokenId)
+        }
+    }
+
+    @Synchronized
+    fun revokeAllAuthorizations() {
+        activeGrants.clear()
     }
 
     /**
@@ -219,29 +534,53 @@ class FinancialPrivacyPinManager(
      */
     @Synchronized
     fun resetPinAfterVerifiedReauth() {
-        val scope = resolveReadScope()
-        prefs.edit()
+        activeGrants.clear()
+        val scope = resolveReadScope() ?: return
+        val nextVersion = prefs.getLong(scope.key(KEY_PIN_VERSION), 0L) + 1L
+        val editor = prefs.edit()
             .remove(scope.key(KEY_SALT_B64))
             .remove(scope.key(KEY_DIGEST_B64))
             .remove(scope.key(KEY_USES_LEGACY_ALIAS))
             .putBoolean(scope.key(KEY_CONFIGURED), false)
+            .putLong(scope.key(KEY_PIN_VERSION), nextVersion)
             .putInt(scope.key(KEY_FAILED_ATTEMPTS), 0)
             .putLong(scope.key(KEY_LOCKOUT_UNTIL_MS), 0L)
             .putInt(scope.key(KEY_LOCKOUT_TIER), 0)
-            .commit()
+
+        val legacyOwner = prefs.getString(KEY_LEGACY_OWNER_SCOPE, null)
+        if (!hasAnyMaterial(scope.prefPrefix) &&
+            hasValidLegacyUnscopedRecord() &&
+            (legacyOwner == null || legacyOwner == scope.scopeHash)
+        ) {
+            editor
+                .putString(KEY_LEGACY_OWNER_SCOPE, scope.scopeHash)
+                .remove(KEY_SALT_B64)
+                .remove(KEY_DIGEST_B64)
+                .remove(KEY_CONFIGURED)
+                .remove(KEY_FAILED_ATTEMPTS)
+                .remove(KEY_LOCKOUT_UNTIL_MS)
+                .remove(KEY_LOCKOUT_TIER)
+        }
+
+        editor.commit()
     }
 
-    private fun storeValidatedPin(pin: String, confirmPin: String): PinSetupResult {
+    private fun storeValidatedPin(
+        scope: PinStorageScope,
+        pin: String,
+        confirmPin: String
+    ): PinSetupResult {
         when (val validation = validateNewPin(pin, confirmPin)) {
             is PinValidationResult.Invalid -> return PinSetupResult.ValidationError(validation.messageAr)
             is PinValidationResult.Valid -> Unit
         }
 
-        val scope = resolveWriteScope()
         val prevSalt = prefs.getString(scope.key(KEY_SALT_B64), null)
         val prevDigest = prefs.getString(scope.key(KEY_DIGEST_B64), null)
         val prevConfigured = prefs.getBoolean(scope.key(KEY_CONFIGURED), false)
         val prevLegacyAlias = prefs.getBoolean(scope.key(KEY_USES_LEGACY_ALIAS), false)
+        val prevPinVersion = prefs.getLong(scope.key(KEY_PIN_VERSION), 0L)
+        val nextPinVersion = prevPinVersion + 1L
 
         return try {
             val salt = ByteArray(SALT_BYTES).also { random.nextBytes(it) }
@@ -259,18 +598,20 @@ class FinancialPrivacyPinManager(
                 .putString(scope.key(KEY_DIGEST_B64), digestB64)
                 .putBoolean(scope.key(KEY_CONFIGURED), true)
                 .putBoolean(scope.key(KEY_USES_LEGACY_ALIAS), false)
+                .putLong(scope.key(KEY_PIN_VERSION), nextPinVersion)
                 .putInt(scope.key(KEY_FAILED_ATTEMPTS), 0)
                 .putLong(scope.key(KEY_LOCKOUT_UNTIL_MS), 0L)
                 .putInt(scope.key(KEY_LOCKOUT_TIER), 0)
                 .commit()
 
             if (!saved || !verifyStoredPinIntegrity(scope, saltB64, digestB64, pin)) {
-                rollbackStoredPin(scope, prevSalt, prevDigest, prevConfigured, prevLegacyAlias)
+                rollbackStoredPin(scope, prevSalt, prevDigest, prevConfigured, prevLegacyAlias, prevPinVersion)
                 return PinSetupResult.SecurityStorageError(STORAGE_SAVE_ERROR_AR)
             }
+            activeGrants.clear()
             PinSetupResult.Success
         } catch (_: Throwable) {
-            rollbackStoredPin(scope, prevSalt, prevDigest, prevConfigured, prevLegacyAlias)
+            rollbackStoredPin(scope, prevSalt, prevDigest, prevConfigured, prevLegacyAlias, prevPinVersion)
             PinSetupResult.SecurityStorageError(STORAGE_SAVE_ERROR_AR)
         }
     }
@@ -306,46 +647,84 @@ class FinancialPrivacyPinManager(
         prevSalt: String?,
         prevDigest: String?,
         prevConfigured: Boolean,
-        prevLegacyAlias: Boolean
+        prevLegacyAlias: Boolean,
+        prevPinVersion: Long
     ) {
         prefs.edit().apply {
             if (prevSalt != null) putString(scope.key(KEY_SALT_B64), prevSalt) else remove(scope.key(KEY_SALT_B64))
             if (prevDigest != null) putString(scope.key(KEY_DIGEST_B64), prevDigest) else remove(scope.key(KEY_DIGEST_B64))
             putBoolean(scope.key(KEY_CONFIGURED), prevConfigured)
             if (prevLegacyAlias) putBoolean(scope.key(KEY_USES_LEGACY_ALIAS), true) else remove(scope.key(KEY_USES_LEGACY_ALIAS))
+            if (prevPinVersion > 0L) putLong(scope.key(KEY_PIN_VERSION), prevPinVersion) else remove(scope.key(KEY_PIN_VERSION))
         }.commit()
     }
 
-    private fun resolveReadScope(): PinStorageScope {
-        val teacherId = teacherIdProvider()?.trim()?.takeIf { it.isNotBlank() }
-            ?: return PinStorageScope(prefPrefix = "", keystoreAlias = KEY_ALIAS, isLegacyAlias = false)
+    private fun currentPinVersionLocked(scope: PinStorageScope): Long =
+        prefs.getLong(scope.key(KEY_PIN_VERSION), 0L).coerceAtLeast(1L)
 
+    private fun issueGrantLocked(
+        scope: PinStorageScope,
+        authorizationScope: FinancialAuthorizationScope
+    ): FinancialAuthorizationGrant {
+        pruneExpiredGrantsLocked()
+        val tokenBytes = ByteArray(16).also { random.nextBytes(it) }
+        val tokenId = Base64.encodeToString(tokenBytes, Base64.NO_WRAP or Base64.URL_SAFE)
+        val epoch = sessionEpochProvider()
+        val pinVersion = currentPinVersionLocked(scope)
+        val expiresAtMs = clock() + grantTtlMs.coerceAtLeast(1L)
+        val record = GrantRecord(
+            tokenId = tokenId,
+            teacherId = scope.teacherId,
+            sessionEpoch = epoch,
+            pinVersion = pinVersion,
+            scope = authorizationScope,
+            expiresAtMs = expiresAtMs
+        )
+        activeGrants[tokenId] = record
+        return FinancialAuthorizationGrant(
+            tokenId = tokenId,
+            teacherId = record.teacherId,
+            sessionEpoch = record.sessionEpoch,
+            pinVersion = record.pinVersion,
+            scope = record.scope,
+            expiresAtMs = record.expiresAtMs
+        )
+    }
+
+    private fun pruneExpiredGrantsLocked() {
+        val now = clock()
+        val iterator = activeGrants.entries.iterator()
+        while (iterator.hasNext()) {
+            if (now > iterator.next().value.expiresAtMs) {
+                iterator.remove()
+            }
+        }
+    }
+
+    private fun normalizedTeacherId(): String? =
+        teacherIdProvider()?.trim()?.takeIf { it.isNotBlank() }
+
+    private fun resolveReadScope(): PinStorageScope? {
+        val teacherId = normalizedTeacherId() ?: return null
         val scopeHash = sha256Hex16(teacherId)
         val scopedPrefix = "t_${scopeHash}_"
         val scopedAlias = "${KEY_ALIAS}_$scopeHash"
-
-        val hasScopedMaterial = hasAnyMaterial(scopedPrefix)
-        if (!hasScopedMaterial && hasValidLegacyUnscopedRecord()) {
-            val legacyOwner = prefs.getString(KEY_LEGACY_OWNER_SCOPE, null)
-            if (legacyOwner == null || legacyOwner == scopeHash) {
-                migrateLegacyUnscopedToTeacherScope(scopedPrefix, scopeHash)
-            }
-        }
-
         val usesLegacyAlias = prefs.getBoolean("$scopedPrefix$KEY_USES_LEGACY_ALIAS", false)
         return PinStorageScope(
+            teacherId = teacherId,
+            scopeHash = scopeHash,
             prefPrefix = scopedPrefix,
             keystoreAlias = if (usesLegacyAlias) KEY_ALIAS else scopedAlias,
             isLegacyAlias = usesLegacyAlias
         )
     }
 
-    private fun resolveWriteScope(): PinStorageScope {
-        val teacherId = teacherIdProvider()?.trim()?.takeIf { it.isNotBlank() }
-            ?: return PinStorageScope(prefPrefix = "", keystoreAlias = KEY_ALIAS, isLegacyAlias = false)
-
+    private fun resolveWriteScope(): PinStorageScope? {
+        val teacherId = normalizedTeacherId() ?: return null
         val scopeHash = sha256Hex16(teacherId)
         return PinStorageScope(
+            teacherId = teacherId,
+            scopeHash = scopeHash,
             prefPrefix = "t_${scopeHash}_",
             keystoreAlias = "${KEY_ALIAS}_$scopeHash",
             isLegacyAlias = false
@@ -363,32 +742,6 @@ class FinancialPrivacyPinManager(
         val salt = prefs.getString(KEY_SALT_B64, null)
         val digest = prefs.getString(KEY_DIGEST_B64, null)
         return flagged && !salt.isNullOrBlank() && !digest.isNullOrBlank()
-    }
-
-    private fun migrateLegacyUnscopedToTeacherScope(scopedPrefix: String, scopeHash: String) {
-        val salt = prefs.getString(KEY_SALT_B64, null)
-        val digest = prefs.getString(KEY_DIGEST_B64, null)
-        val configured = prefs.getBoolean(KEY_CONFIGURED, false)
-        val attempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0)
-        val lockoutUntil = prefs.getLong(KEY_LOCKOUT_UNTIL_MS, 0L)
-        val lockoutTier = prefs.getInt(KEY_LOCKOUT_TIER, 0)
-
-        prefs.edit()
-            .putString(KEY_LEGACY_OWNER_SCOPE, scopeHash)
-            .putString("$scopedPrefix$KEY_SALT_B64", salt)
-            .putString("$scopedPrefix$KEY_DIGEST_B64", digest)
-            .putBoolean("$scopedPrefix$KEY_CONFIGURED", configured)
-            .putBoolean("$scopedPrefix$KEY_USES_LEGACY_ALIAS", true)
-            .putInt("$scopedPrefix$KEY_FAILED_ATTEMPTS", attempts)
-            .putLong("$scopedPrefix$KEY_LOCKOUT_UNTIL_MS", lockoutUntil)
-            .putInt("$scopedPrefix$KEY_LOCKOUT_TIER", lockoutTier)
-            .remove(KEY_SALT_B64)
-            .remove(KEY_DIGEST_B64)
-            .remove(KEY_CONFIGURED)
-            .remove(KEY_FAILED_ATTEMPTS)
-            .remove(KEY_LOCKOUT_UNTIL_MS)
-            .remove(KEY_LOCKOUT_TIER)
-            .commit()
     }
 
     private fun computeHmac(
@@ -415,32 +768,32 @@ class FinancialPrivacyPinManager(
         return mac.doFinal()
     }
 
-    private fun recordFailureResult(scope: PinStorageScope): PinVerifyResult {
-        val nextAttempts = prefs.getInt(scope.key(KEY_FAILED_ATTEMPTS), 0) + 1
+    private fun recordFailureResult(prefix: String): PinVerifyResult {
+        val nextAttempts = prefs.getInt("${prefix}$KEY_FAILED_ATTEMPTS", 0) + 1
         return if (nextAttempts >= MAX_ATTEMPTS_BEFORE_LOCKOUT) {
-            val nextTier = (prefs.getInt(scope.key(KEY_LOCKOUT_TIER), 0) + 1).coerceAtLeast(1)
+            val nextTier = (prefs.getInt("${prefix}$KEY_LOCKOUT_TIER", 0) + 1).coerceAtLeast(1)
             val durationMs = lockoutDurationMsForTier(nextTier)
             val lockoutUntil = clock() + durationMs
             prefs.edit()
-                .putInt(scope.key(KEY_FAILED_ATTEMPTS), nextAttempts)
-                .putInt(scope.key(KEY_LOCKOUT_TIER), nextTier)
-                .putLong(scope.key(KEY_LOCKOUT_UNTIL_MS), lockoutUntil)
+                .putInt("${prefix}$KEY_FAILED_ATTEMPTS", nextAttempts)
+                .putInt("${prefix}$KEY_LOCKOUT_TIER", nextTier)
+                .putLong("${prefix}$KEY_LOCKOUT_UNTIL_MS", lockoutUntil)
                 .commit()
             val seconds = ceil(durationMs / 1000.0).toLong().coerceAtLeast(1L)
             PinVerifyResult.LockedOut(seconds)
         } else {
             prefs.edit()
-                .putInt(scope.key(KEY_FAILED_ATTEMPTS), nextAttempts)
+                .putInt("${prefix}$KEY_FAILED_ATTEMPTS", nextAttempts)
                 .commit()
             PinVerifyResult.WrongPin(MAX_ATTEMPTS_BEFORE_LOCKOUT - nextAttempts)
         }
     }
 
-    private fun clearLockoutState(scope: PinStorageScope) {
+    private fun clearLockoutState(prefix: String) {
         prefs.edit()
-            .putInt(scope.key(KEY_FAILED_ATTEMPTS), 0)
-            .putLong(scope.key(KEY_LOCKOUT_UNTIL_MS), 0L)
-            .putInt(scope.key(KEY_LOCKOUT_TIER), 0)
+            .putInt("${prefix}$KEY_FAILED_ATTEMPTS", 0)
+            .putLong("${prefix}$KEY_LOCKOUT_UNTIL_MS", 0L)
+            .putInt("${prefix}$KEY_LOCKOUT_TIER", 0)
             .commit()
     }
 
@@ -488,6 +841,7 @@ class FinancialPrivacyPinManager(
         const val PIN_LENGTH = 6
         const val MAX_ATTEMPTS_BEFORE_LOCKOUT = 5
         const val DEFAULT_PREFS_NAME = "madar_financial_privacy_prefs"
+        const val DEFAULT_GRANT_TTL_MS = 5 * 60 * 1000L
 
         private val DEFAULT_KEY_PROVIDER = HmacKeyProvider {
             AndroidKeystoreHmacKeyProvider.getKey(KEY_ALIAS, allowCreation = true)
@@ -509,11 +863,14 @@ class FinancialPrivacyPinManager(
         private const val KEY_LOCKOUT_TIER = "lockout_tier"
         private const val KEY_USES_LEGACY_ALIAS = "uses_legacy_alias"
         private const val KEY_LEGACY_OWNER_SCOPE = "legacy_owner_scope"
+        private const val KEY_PIN_VERSION = "pin_version"
 
         private const val STORAGE_ERROR_AR =
             "تعذر التحقق من وحدة الأمان المحلية. تظل المبالغ مخفية لحمايتك."
         private const val STORAGE_SAVE_ERROR_AR =
             "تعذر تأكيد حفظ رمز الخصوصية في وحدة الأمان المحلية. أعد المحاولة."
+        private const val MISSING_TEACHER_ERROR_AR =
+            "لا توجد جلسة معلم نشطة. تظل البيانات المالية مقفلة لحمايتك."
 
         private val WEAK_EXPLICIT_PINS = setOf(
             "000000", "111111", "222222", "333333", "444444",

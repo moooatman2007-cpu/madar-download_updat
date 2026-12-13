@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CompareArrows
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TableView
@@ -133,11 +134,14 @@ internal fun LazyListScope.monthlyAndExportSectionContent(
                     }
                 }
 
+                val isExportLocked = !uiState.financialPrivacy.isUnlocked
                 ExportQuickRow(
                     icon = Icons.Default.PictureAsPdf,
                     title = "ملخص المدرس الشهري",
                     accentColor = DangerRed,
                     enabled = !isExporting,
+                    requiresPin = isExportLocked,
+                    exportKind = ReportExportKind.TEACHER_SUMMARY,
                     onSave = { onExport(ReportExportKind.TEACHER_SUMMARY, true) },
                     onShare = { onExport(ReportExportKind.TEACHER_SUMMARY, false) }
                 )
@@ -146,6 +150,8 @@ internal fun LazyListScope.monthlyAndExportSectionContent(
                     title = "دفتر المجموعة (Excel)",
                     accentColor = EmeraldGreen,
                     enabled = !isExporting,
+                    requiresPin = isExportLocked,
+                    exportKind = ReportExportKind.GROUP_WORKBOOK,
                     onSave = { onExport(ReportExportKind.GROUP_WORKBOOK, true) },
                     onShare = { onExport(ReportExportKind.GROUP_WORKBOOK, false) }
                 )
@@ -154,6 +160,8 @@ internal fun LazyListScope.monthlyAndExportSectionContent(
                     title = "حزمة تقارير الطلاب الشهرية (PDF/ZIP)",
                     accentColor = PrimaryIndigo,
                     enabled = !isExporting,
+                    requiresPin = isExportLocked,
+                    exportKind = ReportExportKind.ALL_STUDENTS_MONTHLY_PDF,
                     onSave = { onExport(ReportExportKind.ALL_STUDENTS_MONTHLY_PDF, true) },
                     onShare = { onExport(ReportExportKind.ALL_STUDENTS_MONTHLY_PDF, false) }
                 )
@@ -162,6 +170,8 @@ internal fun LazyListScope.monthlyAndExportSectionContent(
                     title = "تقرير مقارنة الأشهر",
                     accentColor = ElectricBlue,
                     enabled = !isExporting,
+                    requiresPin = isExportLocked,
+                    exportKind = ReportExportKind.MONTH_COMPARISON,
                     onSave = { onExport(ReportExportKind.MONTH_COMPARISON, true) },
                     onShare = { onExport(ReportExportKind.MONTH_COMPARISON, false) }
                 )
@@ -247,6 +257,8 @@ private fun ExportQuickRow(
     title: String,
     accentColor: Color,
     enabled: Boolean,
+    requiresPin: Boolean,
+    exportKind: ReportExportKind,
     onSave: () -> Unit,
     onShare: () -> Unit
 ) {
@@ -263,17 +275,38 @@ private fun ExportQuickRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(22.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+                if (requiresPin) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = "يتطلب PIN",
+                            tint = PrimaryIndigo,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "يتطلب رمز PIN",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = PrimaryIndigo
+                        )
+                    }
+                }
+            }
             OutlinedButton(
                 onClick = onSave,
                 enabled = enabled,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 36.dp)
+                    .testTag("quick_export_save_${exportKind.name}")
             ) {
                 Text("حفظ", style = MaterialTheme.typography.labelSmall)
             }
@@ -281,7 +314,9 @@ private fun ExportQuickRow(
                 onClick = onShare,
                 enabled = enabled,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                modifier = Modifier
+                    .defaultMinSize(minHeight = 36.dp)
+                    .testTag("quick_export_share_${exportKind.name}")
             ) {
                 Icon(Icons.Default.Share, contentDescription = "مشاركة", modifier = Modifier.size(14.dp))
             }

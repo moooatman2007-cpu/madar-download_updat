@@ -2,7 +2,17 @@ package com.example.util
 
 import android.content.Context
 import com.example.core.model.*
+import com.example.data.repository.AttendanceRepository
+import com.example.data.repository.ExamRepository
+import com.example.data.repository.HomeworkRepository
+import com.example.data.repository.MonthlyReportRepository
+import com.example.data.repository.PaymentRepository
+import com.example.data.repository.RecitationRepository
 import com.example.data.repository.RepositoryProvider
+import com.example.data.repository.TeacherRepository
+import com.example.data.security.FinancialAuthorizationGrant
+import com.example.data.security.FinancialAuthorizationScope
+import com.example.data.security.FinancialPrivacyPinManager
 import com.example.ui.reports.ReportsAnalyticsCalculator
 import com.example.ui.reports.ReportsUiState
 import com.example.ui.reports.TopStudentsMode
@@ -35,10 +45,17 @@ data class ReportExportArtifact(
     val title: String
 )
 
+class FinancialExportUnauthorizedException(
+    message: String = "يتطلب تصدير التقارير المالية التحقق من رمز الخصوصية أولًا."
+) : SecurityException(message)
+
 object ReportsExportService {
     const val PDF_MIME = "application/pdf"
     const val XLSX_MIME = ExcelWorkbookExporter.MIME_TYPE
     const val ZIP_MIME = "application/zip"
+
+    fun isFinancialExport(kind: ReportExportKind): Boolean =
+        kind != ReportExportKind.PERFORMANCE_AND_ABSENCE
 
     private data class Snapshot(
         val students: List<Student>,
@@ -76,11 +93,59 @@ object ReportsExportService {
                 .takeIf { it.isNotEmpty() }?.average()
     }
 
+    internal data class ExportDataSource(
+        val attendanceRepository: AttendanceRepository? = null,
+        val recitationRepository: RecitationRepository? = null,
+        val examRepository: ExamRepository? = null,
+        val homeworkRepository: HomeworkRepository? = null,
+        val teacherRepository: TeacherRepository? = null,
+        val paymentRepository: PaymentRepository? = null,
+        val monthlyReportRepository: MonthlyReportRepository? = null
+    ) {
+        fun attendance(): AttendanceRepository = attendanceRepository ?: RepositoryProvider.attendanceRepository
+        fun recitations(): RecitationRepository = recitationRepository ?: RepositoryProvider.recitationRepository
+        fun exams(): ExamRepository = examRepository ?: RepositoryProvider.examRepository
+        fun homework(): HomeworkRepository = homeworkRepository ?: RepositoryProvider.homeworkRepository
+        fun teacher(): TeacherRepository = teacherRepository ?: RepositoryProvider.teacherRepository
+        fun payments(): PaymentRepository = paymentRepository ?: RepositoryProvider.paymentRepository
+        fun monthlyReports(): MonthlyReportRepository = monthlyReportRepository ?: RepositoryProvider.monthlyReportRepository
+    }
+
     suspend fun generate(
         context: Context,
         kind: ReportExportKind,
-        state: ReportsUiState
+        state: ReportsUiState,
+        authorization: FinancialAuthorizationGrant? = null,
+        pinManager: FinancialPrivacyPinManager? = RepositoryProvider.financialPrivacyPinManager
+    ): ReportExportArtifact = generateWithDataSource(
+        context = context,
+        kind = kind,
+        state = state,
+        authorization = authorization,
+        pinManager = pinManager,
+        dataSource = ExportDataSource()
+    )
+
+    internal suspend fun generateWithDataSource(
+        context: Context,
+        kind: ReportExportKind,
+        state: ReportsUiState,
+        authorization: FinancialAuthorizationGrant? = null,
+        pinManager: FinancialPrivacyPinManager? = RepositoryProvider.financialPrivacyPinManager,
+        dataSource: ExportDataSource = ExportDataSource()
     ): ReportExportArtifact {
+        val requiresFinancialAuth = isFinancialExport(kind)
+        if (requiresFinancialAuth) {
+            val authorized = pinManager != null &&
+                pinManager.validateAuthorization(
+                    grant = authorization,
+                    requiredScope = FinancialAuthorizationScope.FINANCIAL_EXPORT
+                )
+            if (!authorized) {
+                throw FinancialExportUnauthorizedException()
+            }
+        }
+
         val usesMonthlySelection = state.isMonthlyReportMode ||
             state.activeQuickAction == com.example.ui.reports.QuickActionType.MONTHLY_REPORTS
         val month = if (usesMonthlySelection) {
@@ -88,14 +153,14 @@ object ReportsExportService {
         } else {
             YearMonth.of(state.selectedDate.year, state.selectedDate.monthValue)
         }
-        val snapshot = loadSnapshot(state, month)
+        val snapshot = loadSnapshot(state, month, includePayments = requiresFinancialAuth, dataSource = dataSource)
         return when (kind) {
-            ReportExportKind.ALL_STUDENTS_MONTHLY_PDF -> createAllStudentsPdfZip(context, snapshot, month)
+            ReportExportKind.ALL_STUDENTS_MONTHLY_PDF -> createAllStudentsPdfZip(context, snapshot, month, dataSource)
             ReportExportKind.SELECTED_STUDENT_MONTHLY_PDF -> {
                 val student = snapshot.students.firstOrNull { it.studentId == state.selectedStudentId }
                     ?: throw IllegalStateException("اختر طالبًا من تبويب الطلاب أولًا.")
                 ReportExportArtifact(
-                    createStudentPdf(context, snapshot, student, month),
+                    createStudentPdf(context, snapshot, student, month, dataSource),
                     PDF_MIME,
                     "التقرير الشهري - ${student.fullName}"
                 )
@@ -108,7 +173,7 @@ object ReportsExportService {
                 val sheets = studentWorkbookSheets(snapshot, scoped, month, includeGroupColumn = false) +
                     attendanceDetailSheet(snapshot, scoped, month) +
                     assessmentDetailsSheet(snapshot, scoped, month) +
-                    paymentTransactionsSheet(snapshot, scoped.map { it.studentId }.toSet(), month)
+                    paymentTransactionsSheet(snapshot, scoped.map { it.studentId }.toSet(), month, dataSource)
                 workbook(
                     context,
                     "group_report_${month}_${safeName(group.name)}",
@@ -124,7 +189,7 @@ object ReportsExportService {
                 val sheets = studentWorkbookSheets(snapshot, scoped, month, includeGroupColumn = true) +
                     attendanceDetailSheet(snapshot, scoped, month) +
                     assessmentDetailsSheet(snapshot, scoped, month) +
-                    paymentTransactionsSheet(snapshot, scoped.map { it.studentId }.toSet(), month)
+                    paymentTransactionsSheet(snapshot, scoped.map { it.studentId }.toSet(), month, dataSource)
                 workbook(
                     context,
                     "grade_report_${month}_${safeName(grade.name)}",
@@ -132,31 +197,39 @@ object ReportsExportService {
                     sheets
                 )
             }
-            ReportExportKind.MONTH_COMPARISON -> createMonthComparison(context, snapshot, month)
+            ReportExportKind.MONTH_COMPARISON -> createMonthComparison(context, snapshot, month, dataSource)
             ReportExportKind.PERFORMANCE_AND_ABSENCE -> createPerformanceWorkbook(context, snapshot, state)
             ReportExportKind.FEE_COLLECTION -> createFeesWorkbook(context, snapshot, month)
             ReportExportKind.TEACHER_SUMMARY -> createTeacherWorkbook(context, snapshot, month)
         }
     }
 
-    private suspend fun loadSnapshot(state: ReportsUiState, month: YearMonth): Snapshot {
-        val repo = RepositoryProvider
+    private suspend fun loadSnapshot(
+        state: ReportsUiState,
+        month: YearMonth,
+        includePayments: Boolean,
+        dataSource: ExportDataSource
+    ): Snapshot {
         val students = state.students.filter { it.deletedAt == null }
         val grades = state.grades
         val groups = state.groups
-        val attendance = repo.attendanceRepository.getAllAttendanceForTeacher().first()
-        val recitations = repo.recitationRepository.getAllRecitationsForTeacher().first()
-        val exams = repo.examRepository.getAllExamsForTeacher().first()
-        val homework = repo.homeworkRepository.getHomeworkForTeacher().first()
-        val teacher = runCatching { repo.teacherRepository.fetchCurrentTeacher() }.getOrNull()
+        val attendance = dataSource.attendance().getAllAttendanceForTeacher().first()
+        val recitations = dataSource.recitations().getAllRecitationsForTeacher().first()
+        val exams = dataSource.exams().getAllExamsForTeacher().first()
+        val homework = dataSource.homework().getHomeworkForTeacher().first()
+        val teacher = runCatching { dataSource.teacher().fetchCurrentTeacher() }.getOrNull()
         val activeStudentIds = students.map { it.studentId }.toSet()
-        val payments = repo.paymentRepository.getMonthlyPaymentsList(month.year, month.monthValue)
-            .filter { it.studentId in activeStudentIds }
+        val payments = if (includePayments) {
+            dataSource.payments().getMonthlyPaymentsList(month.year, month.monthValue)
+                .filter { it.studentId in activeStudentIds }
+        } else {
+            emptyList()
+        }
         return Snapshot(students, grades, groups, attendance, recitations, exams, homework, teacher, payments)
     }
 
-    private suspend fun loadPaymentsForMonth(month: YearMonth): List<LessonPayment> =
-        RepositoryProvider.paymentRepository.getMonthlyPaymentsList(month.year, month.monthValue)
+    private suspend fun loadPaymentsForMonth(month: YearMonth, dataSource: ExportDataSource): List<LessonPayment> =
+        dataSource.payments().getMonthlyPaymentsList(month.year, month.monthValue)
 
     private fun inMonth(date: String, month: YearMonth): Boolean =
         runCatching { YearMonth.parse(date.take(7)) == month }.getOrDefault(false)
@@ -203,7 +276,8 @@ object ReportsExportService {
         context: Context,
         snapshot: Snapshot,
         student: Student,
-        month: YearMonth
+        month: YearMonth,
+        dataSource: ExportDataSource
     ): File {
         val metrics = calculateMetrics(snapshot, student, month)
         val attendance = snapshot.attendance.filter { it.studentId == student.studentId && inMonth(it.date, month) }
@@ -215,7 +289,7 @@ object ReportsExportService {
         val homework = snapshot.homework.filter { it.studentId == student.studentId && inMonth(it.date, month) }
             .sortedByDescending { it.date }
         val note = runCatching {
-            RepositoryProvider.monthlyReportRepository.getMonthlyReport(student.studentId, month.year, month.monthValue)?.teacherNote
+            dataSource.monthlyReports().getMonthlyReport(student.studentId, month.year, month.monthValue)?.teacherNote
         }.getOrNull()
         val monthName = month.atDay(1).format(DateTimeFormatter.ofPattern("MMMM", Locale("ar")))
         val data = MonthlyReportPdfData(
@@ -249,14 +323,15 @@ object ReportsExportService {
     private suspend fun createAllStudentsPdfZip(
         context: Context,
         snapshot: Snapshot,
-        month: YearMonth
+        month: YearMonth,
+        dataSource: ExportDataSource
     ): ReportExportArtifact {
         if (snapshot.students.isEmpty()) throw IllegalStateException("لا يوجد طلاب نشطون لإنشاء التقارير.")
         val target = File(exportDirectory(context), "monthly_student_reports_${month}_${System.currentTimeMillis()}.zip")
         withContext(Dispatchers.IO) {
             ZipOutputStream(FileOutputStream(target)).use { zip ->
                 snapshot.students.sortedBy { it.fullName }.forEach { student ->
-                    val pdf = createStudentPdf(context, snapshot, student, month)
+                    val pdf = createStudentPdf(context, snapshot, student, month, dataSource)
                     val entryName = "${safeName(student.studentCode.ifBlank { student.studentId })}_${safeName(student.fullName)}.pdf"
                     zip.putNextEntry(ZipEntry(entryName))
                     FileInputStream(pdf).use { input -> input.copyTo(zip) }
@@ -372,9 +447,10 @@ object ReportsExportService {
     private suspend fun paymentTransactionsSheet(
         snapshot: Snapshot,
         studentIds: Set<String>,
-        month: YearMonth
+        month: YearMonth,
+        dataSource: ExportDataSource
     ): SpreadsheetSheet {
-        val transactions = RepositoryProvider.paymentRepository
+        val transactions = dataSource.payments()
             .fetchTransactionsByMonth(month.year, month.monthValue)
             .getOrElse { emptyList() }
             .filter { it.studentId in studentIds }
@@ -392,10 +468,11 @@ object ReportsExportService {
     private suspend fun createMonthComparison(
         context: Context,
         snapshot: Snapshot,
-        month: YearMonth
+        month: YearMonth,
+        dataSource: ExportDataSource
     ): ReportExportArtifact {
         val previousMonth = month.minusMonths(1)
-        val previousPayments = loadPaymentsForMonth(previousMonth)
+        val previousPayments = loadPaymentsForMonth(previousMonth, dataSource)
         val rows = snapshot.students.sortedBy { it.fullName }.map { student ->
             val previous = calculateMetrics(snapshot, student, previousMonth, previousPayments)
             val current = calculateMetrics(snapshot, student, month, snapshot.payments)

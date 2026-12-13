@@ -35,7 +35,8 @@ class FinancialPrivacyPinManagerTest {
     }
 
     private fun createManager(
-        failingKeystore: Boolean = false
+        failingKeystore: Boolean = false,
+        teacherId: String? = "teacher_pin_unit"
     ): FinancialPrivacyPinManager {
         val provider = FinancialPrivacyPinManager.HmacKeyProvider {
             if (failingKeystore) throw SecurityException("Keystore unavailable")
@@ -45,7 +46,8 @@ class FinancialPrivacyPinManagerTest {
             context = context,
             prefsName = prefsName,
             keyProvider = provider,
-            clock = { nowMs }
+            clock = { nowMs },
+            teacherIdProvider = { teacherId }
         )
     }
 
@@ -85,8 +87,12 @@ class FinancialPrivacyPinManagerTest {
         val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
         val serializedValues = prefs.all.values.joinToString("|") { it?.toString().orEmpty() }
         assertFalse("Plaintext PIN must never be stored in SharedPreferences", serializedValues.contains(secretPin))
-        assertNotNull(prefs.getString("pin_salt_b64", null))
-        assertNotNull(prefs.getString("pin_hmac_b64", null))
+        val saltKey = prefs.all.keys.firstOrNull { it.endsWith("pin_salt_b64") }
+        val digestKey = prefs.all.keys.firstOrNull { it.endsWith("pin_hmac_b64") }
+        assertNotNull(saltKey)
+        assertNotNull(digestKey)
+        assertNotNull(prefs.getString(saltKey!!, null))
+        assertNotNull(prefs.getString(digestKey!!, null))
 
         // Verify correct and wrong PINs
         assertTrue(manager.verifyPin("482918") is PinVerifyResult.WrongPin)
@@ -144,9 +150,10 @@ class FinancialPrivacyPinManagerTest {
         assertTrue(manager.createPin("592741", "592741") is PinSetupResult.Success)
 
         // Corrupt digest in SharedPreferences
-        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-            .edit()
-            .putString("pin_hmac_b64", "corrupted-invalid-digest")
+        val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        val digestKey = prefs.all.keys.first { it.endsWith("pin_hmac_b64") }
+        prefs.edit()
+            .putString(digestKey, "corrupted-invalid-digest")
             .commit()
 
         val corruptedResult = manager.verifyPin("592741")

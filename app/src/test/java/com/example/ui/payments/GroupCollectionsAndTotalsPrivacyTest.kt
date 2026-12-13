@@ -65,7 +65,8 @@ class GroupCollectionsAndTotalsPrivacyTest {
         return FinancialPrivacyPinManager(
             context = context,
             prefsName = prefsName,
-            keyProvider = FinancialPrivacyPinManager.HmacKeyProvider { key }
+            keyProvider = FinancialPrivacyPinManager.HmacKeyProvider { key },
+            teacherIdProvider = { "t_grp" }
         ).apply { createPin(pin, pin) }
     }
 

@@ -446,7 +446,8 @@ class HomeDailyCommandCenterTest {
             prefsName = "test_home_pin_prefs_${System.nanoTime()}",
             keyProvider = FinancialPrivacyPinManager.HmacKeyProvider {
                 SecretKeySpec(ByteArray(32) { 7 }, "HmacSHA256")
-            }
+            },
+            teacherIdProvider = { teacher.id }
         )
 
         val homeVm = HomeViewModel(

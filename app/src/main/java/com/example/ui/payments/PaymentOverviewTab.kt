@@ -71,15 +71,19 @@ internal fun PaymentOverviewTab(
     modifier: Modifier = Modifier
 ) {
     val rows = state.rows
-    val totalDue = rows.sumOf { it.dueAmount }
-    val totalCollected = rows.sumOf { it.paidAmount }
-    val totalRemaining = rows.sumOf { it.remainingAmount }
+    val totalDue = if (state.isTotalsUnlocked) state.totalDue else 0.0
+    val totalCollected = if (state.isTotalsUnlocked) state.totalCollected else 0.0
+    val totalRemaining = if (state.isTotalsUnlocked) state.totalRemaining else 0.0
     val totalStudents = rows.size
     val fullyPaidCount = rows.count { it.dueAmount > 0.0 && it.remainingAmount <= 0.0001 }
     val partialCount = rows.count { it.dueAmount > 0.0 && it.paidAmount > 0.0001 && it.remainingAmount > 0.0001 }
     val overdueCount = rows.count { it.dueAmount > 0.0 && it.remainingAmount > 0.0001 }
-    val collectionRatio = if (totalDue <= 0.0) 0f else (totalCollected / totalDue).toFloat().coerceIn(0f, 1f)
-    val collectionPct = (collectionRatio * 100f).toInt().coerceIn(0, 100)
+    val collectionPct = if (state.isTotalsUnlocked) state.collectionPercentage else 0
+    val collectionRatio = if (state.isTotalsUnlocked && totalDue > 0.0) {
+        (totalCollected / totalDue).toFloat().coerceIn(0f, 1f)
+    } else {
+        0f
+    }
 
     val groupSummaries = rows
         .groupBy { it.groupId ?: "__no_group__" }
@@ -637,7 +641,7 @@ private fun GroupCollectionCard(
 
             Button(
                 onClick = onCollectClick,
-                enabled = summary.totalRemaining > 0.0001 && !anyGroupProcessing,
+                enabled = if (isTotalsUnlocked) summary.totalRemaining > 0.0001 && !anyGroupProcessing else !anyGroupProcessing,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()

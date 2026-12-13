@@ -3,10 +3,14 @@ package com.example.ui.reports
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.*
+import com.example.data.auth.AccountSessionManager
 import com.example.data.repository.*
+import com.example.data.security.FinancialAuthorizationGrant
+import com.example.data.security.FinancialAuthorizationScope
 import com.example.data.security.FinancialPrivacyPinManager
-import com.example.data.security.PinChangeResult
-import com.example.data.security.PinSetupResult
+import com.example.data.security.PinAuthorizeChangeResult
+import com.example.data.security.PinAuthorizeSetupResult
+import com.example.data.security.PinAuthorizeVerifyResult
 import com.example.data.security.PinVerifyResult
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
@@ -121,13 +125,54 @@ class ReportsViewModel(
     private val _financeLoadError = MutableStateFlow<String?>(null)
     private val _financialPrivacy = MutableStateFlow(initialFinancialPrivacyState())
     private val _teacherId = MutableStateFlow("")
+    @Volatile
+    private var currentExportAuthorization: FinancialAuthorizationGrant? = null
+    @Volatile
+    private var lastKnownSessionEpoch: Long = AccountSessionManager.currentSessionEpoch()
 
     private val _uiState = MutableStateFlow(ReportsUiState())
     val uiState: StateFlow<ReportsUiState> = _uiState.asStateFlow()
 
     init {
+        observeSessionChanges()
         loadData()
         performRefresh(force = true)
+    }
+
+    private fun observeSessionChanges() {
+        viewModelScope.launch {
+            AccountSessionManager.sessionEpochFlow.collect { epoch ->
+                if (epoch != lastKnownSessionEpoch) {
+                    lastKnownSessionEpoch = epoch
+                    lockFinanceTotals()
+                    refreshFinancialPrivacyState()
+                }
+            }
+        }
+    }
+
+    fun activeExportAuthorizationOrNull(): FinancialAuthorizationGrant? {
+        val manager = pinManager ?: return null
+        val grant = currentExportAuthorization ?: return null
+        val valid = runCatching {
+            manager.validateAuthorization(grant, FinancialAuthorizationScope.FINANCIAL_EXPORT)
+        }.getOrDefault(false)
+        if (!valid) {
+            currentExportAuthorization = null
+            if (_financialPrivacy.value.isUnlocked) {
+                _financialPrivacy.value = _financialPrivacy.value.copy(isUnlocked = false)
+            }
+            return null
+        }
+        return grant
+    }
+
+    fun pinManagerForExport(): FinancialPrivacyPinManager? = pinManager
+
+    private fun revokeAndClearFinanceAuthorization() {
+        val grant = currentExportAuthorization
+        currentExportAuthorization = null
+        runCatching { pinManager?.revokeAuthorization(grant) }
     }
 
     private fun initialFinancialPrivacyState(): FinancialPrivacyUiState {
@@ -156,7 +201,11 @@ class ReportsViewModel(
             try {
                 val teacher = teacherRepository.fetchCurrentTeacher()
                 val teacherId = teacher?.id ?: ""
+                val previousTeacherId = _teacherId.value
                 _teacherId.value = teacherId
+                if (previousTeacherId.isNotEmpty() && previousTeacherId != teacherId) {
+                    lockFinanceTotals()
+                }
                 refreshFinancialPrivacyState()
 
                 coroutineScope {
@@ -308,6 +357,17 @@ class ReportsViewModel(
             }
 
             combine(paramsFlow, repoDataFlow, _teacherId, overlayFlow) { params, repo, teacherId, overlay ->
+                val grantValid = overlay.financialPrivacy.isUnlocked &&
+                    currentExportAuthorization != null &&
+                    (pinManager?.validateAuthorization(
+                        currentExportAuthorization,
+                        FinancialAuthorizationScope.FINANCIAL_EXPORT
+                    ) == true)
+                val effectivePrivacy = if (grantValid == overlay.financialPrivacy.isUnlocked) {
+                    overlay.financialPrivacy
+                } else {
+                    overlay.financialPrivacy.copy(isUnlocked = false)
+                }
                 val computed = ReportsAnalyticsCalculator.buildUiState(
                     ReportsSnapshotInput(
                         tab = params.tab,
@@ -333,7 +393,8 @@ class ReportsViewModel(
                         recitations = repo.recitations,
                         exams = repo.exams,
                         homework = repo.homework,
-                        payments = repo.payments,
+                        payments = if (grantValid) repo.payments else emptyList(),
+                        includeFinanceSummaries = grantValid,
                         selectedSection = params.selectedSection,
                         selectedAttendanceSubTab = params.selectedAttendanceSubTab,
                         selectedTopRiskSubTab = params.selectedTopRiskSubTab
@@ -353,7 +414,7 @@ class ReportsViewModel(
                     isSnapshotExpanded = overlay.isSnapshotExpanded,
                     showQuickActionsHub = overlay.showQuickActionsHub,
                     financeLoadError = overlay.financeLoadError,
-                    financialPrivacy = overlay.financialPrivacy
+                    financialPrivacy = effectivePrivacy
                 )
             }.catch { e ->
                 _loadError.value = e.toArabicErrorMessage() to e.isOfflineOrNetworkError()
@@ -479,10 +540,29 @@ class ReportsViewModel(
         val manager = pinManager ?: return
         val configured = runCatching { manager.isPinConfigured() }.getOrDefault(false)
         val lockout = runCatching { manager.getLockoutStatus().remainingSeconds }.getOrDefault(0L)
-        _financialPrivacy.value = _financialPrivacy.value.copy(
+        val stillUnlocked = _financialPrivacy.value.isUnlocked &&
+            currentExportAuthorization != null &&
+            runCatching {
+                manager.validateAuthorization(currentExportAuthorization, FinancialAuthorizationScope.FINANCIAL_EXPORT)
+            }.getOrDefault(false)
+        if (!stillUnlocked) {
+            currentExportAuthorization = null
+        }
+        val nextPrivacy = _financialPrivacy.value.copy(
             isPinConfigured = configured,
+            isUnlocked = stillUnlocked,
             lockoutRemainingSeconds = lockout
         )
+        _financialPrivacy.value = nextPrivacy
+        if (!stillUnlocked) {
+            _uiState.update { state ->
+                state.copy(
+                    financeSummary = FinanceSummaryData(year = state.selectedYear, month = state.selectedMonth),
+                    currentMonthFinanceSummary = FinanceSummaryData(),
+                    financialPrivacy = nextPrivacy
+                )
+            }
+        }
     }
 
     fun refreshPinLockout() {
@@ -491,8 +571,9 @@ class ReportsViewModel(
 
     fun createFinancePin(pin: String, confirmPin: String): Boolean {
         val manager = pinManager ?: return false
-        return when (val result = manager.createPin(pin, confirmPin)) {
-            is PinSetupResult.Success -> {
+        return when (val result = manager.createPinAndAuthorize(pin, confirmPin, FinancialAuthorizationScope.FINANCIAL_EXPORT)) {
+            is PinAuthorizeSetupResult.Success -> {
+                currentExportAuthorization = result.grant
                 _financialPrivacy.value = FinancialPrivacyUiState(
                     isPinConfigured = true,
                     isUnlocked = true,
@@ -504,15 +585,17 @@ class ReportsViewModel(
                 _notificationMessage.value = "تم حفظ رمز الخصوصية بنجاح."
                 true
             }
-            is PinSetupResult.ValidationError -> {
+            is PinAuthorizeSetupResult.ValidationError -> {
                 _financialPrivacy.value = _financialPrivacy.value.copy(
                     pinError = result.messageAr,
                     lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
                 )
                 false
             }
-            is PinSetupResult.SecurityStorageError -> {
+            is PinAuthorizeSetupResult.SecurityStorageError -> {
+                revokeAndClearFinanceAuthorization()
                 _financialPrivacy.value = _financialPrivacy.value.copy(
+                    isUnlocked = false,
                     pinError = result.messageAr,
                     lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
                 )
@@ -523,8 +606,9 @@ class ReportsViewModel(
 
     fun unlockFinancePin(pin: String): Boolean {
         val manager = pinManager ?: return false
-        return when (val result = manager.verifyPin(pin)) {
-            is PinVerifyResult.Success -> {
+        return when (val result = manager.verifyPinAndAuthorize(pin, FinancialAuthorizationScope.FINANCIAL_EXPORT)) {
+            is PinAuthorizeVerifyResult.Success -> {
+                currentExportAuthorization = result.grant
                 _financialPrivacy.value = _financialPrivacy.value.copy(
                     isPinConfigured = true,
                     isUnlocked = true,
@@ -534,30 +618,34 @@ class ReportsViewModel(
                 )
                 true
             }
-            is PinVerifyResult.NotConfigured -> {
+            is PinAuthorizeVerifyResult.NotConfigured -> {
+                revokeAndClearFinanceAuthorization()
                 _financialPrivacy.value = _financialPrivacy.value.copy(
                     isPinConfigured = false,
+                    isUnlocked = false,
                     pinMode = FinancePinMode.CREATE,
                     pinError = "يرجى إنشاء رمز خصوصية أولًا."
                 )
                 false
             }
-            is PinVerifyResult.WrongPin -> {
+            is PinAuthorizeVerifyResult.WrongPin -> {
                 _financialPrivacy.value = _financialPrivacy.value.copy(
                     pinError = "رمز الخصوصية غير صحيح. المتبقي قبل القفل المؤقت: ${result.remainingAttemptsBeforeLockout}.",
                     lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
                 )
                 false
             }
-            is PinVerifyResult.LockedOut -> {
+            is PinAuthorizeVerifyResult.LockedOut -> {
                 _financialPrivacy.value = _financialPrivacy.value.copy(
                     pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية.",
                     lockoutRemainingSeconds = result.remainingSeconds
                 )
                 false
             }
-            is PinVerifyResult.SecurityStorageError -> {
+            is PinAuthorizeVerifyResult.SecurityStorageError -> {
+                revokeAndClearFinanceAuthorization()
                 _financialPrivacy.value = _financialPrivacy.value.copy(
+                    isUnlocked = false,
                     pinError = result.messageAr,
                     lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
                 )
@@ -609,8 +697,9 @@ class ReportsViewModel(
 
     fun changeFinancePin(currentPin: String, newPin: String, confirmNewPin: String): Boolean {
         val manager = pinManager ?: return false
-        return when (val result = manager.changePin(currentPin, newPin, confirmNewPin)) {
-            is PinChangeResult.Success -> {
+        return when (val result = manager.changePinAndAuthorize(currentPin, newPin, confirmNewPin, FinancialAuthorizationScope.FINANCIAL_EXPORT)) {
+            is PinAuthorizeChangeResult.Success -> {
+                currentExportAuthorization = result.grant
                 _financialPrivacy.value = FinancialPrivacyUiState(
                     isPinConfigured = true,
                     isUnlocked = true,
@@ -622,37 +711,41 @@ class ReportsViewModel(
                 _notificationMessage.value = "تم تغيير رمز الخصوصية بنجاح."
                 true
             }
-            is PinChangeResult.NotConfigured -> {
+            is PinAuthorizeChangeResult.NotConfigured -> {
+                revokeAndClearFinanceAuthorization()
                 _financialPrivacy.value = _financialPrivacy.value.copy(
                     isPinConfigured = false,
+                    isUnlocked = false,
                     pinMode = FinancePinMode.CREATE,
                     pinError = "لا يوجد رمز مسجّل. أنشئ رمزًا جديدًا."
                 )
                 false
             }
-            is PinChangeResult.CurrentPinWrong -> {
+            is PinAuthorizeChangeResult.CurrentPinWrong -> {
                 _financialPrivacy.value = _financialPrivacy.value.copy(
                     pinError = "الرمز الحالي غير صحيح. المتبقي قبل القفل المؤقت: ${result.remainingAttemptsBeforeLockout}.",
                     lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
                 )
                 false
             }
-            is PinChangeResult.LockedOut -> {
+            is PinAuthorizeChangeResult.LockedOut -> {
                 _financialPrivacy.value = _financialPrivacy.value.copy(
                     pinError = "تم قفل المحاولات مؤقتًا. أعد المحاولة بعد ${result.remainingSeconds} ثانية.",
                     lockoutRemainingSeconds = result.remainingSeconds
                 )
                 false
             }
-            is PinChangeResult.NewPinInvalid -> {
+            is PinAuthorizeChangeResult.NewPinInvalid -> {
                 _financialPrivacy.value = _financialPrivacy.value.copy(
                     pinError = result.messageAr,
                     lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
                 )
                 false
             }
-            is PinChangeResult.SecurityStorageError -> {
+            is PinAuthorizeChangeResult.SecurityStorageError -> {
+                revokeAndClearFinanceAuthorization()
                 _financialPrivacy.value = _financialPrivacy.value.copy(
+                    isUnlocked = false,
                     pinError = result.messageAr,
                     lockoutRemainingSeconds = manager.getLockoutStatus().remainingSeconds
                 )
@@ -662,17 +755,27 @@ class ReportsViewModel(
     }
 
     fun lockFinanceTotals() {
-        _financialPrivacy.value = _financialPrivacy.value.copy(
+        revokeAndClearFinanceAuthorization()
+        val lockedPrivacy = _financialPrivacy.value.copy(
             isUnlocked = false,
             showPinScreen = false,
             pinError = null
         )
+        _financialPrivacy.value = lockedPrivacy
+        _uiState.update { state ->
+            state.copy(
+                financeSummary = FinanceSummaryData(year = state.selectedYear, month = state.selectedMonth),
+                currentMonthFinanceSummary = FinanceSummaryData(),
+                financialPrivacy = lockedPrivacy
+            )
+        }
     }
 
     fun resetFinancePinAfterReauth() {
         val manager = pinManager ?: return
+        revokeAndClearFinanceAuthorization()
         manager.resetPinAfterVerifiedReauth()
-        _financialPrivacy.value = FinancialPrivacyUiState(
+        val resetPrivacy = FinancialPrivacyUiState(
             isPinConfigured = false,
             isUnlocked = false,
             showPinScreen = true,
@@ -680,6 +783,14 @@ class ReportsViewModel(
             pinError = null,
             lockoutRemainingSeconds = 0L
         )
+        _financialPrivacy.value = resetPrivacy
+        _uiState.update { state ->
+            state.copy(
+                financeSummary = FinanceSummaryData(year = state.selectedYear, month = state.selectedMonth),
+                currentMonthFinanceSummary = FinanceSummaryData(),
+                financialPrivacy = resetPrivacy
+            )
+        }
         _notificationMessage.value = "تم التحقق من الحساب. أنشئ رمز خصوصية جديدًا الآن."
     }
 
@@ -1614,4 +1725,9 @@ class ReportsViewModel(
         allStudents, allRecitations, allExams, allHomework, allAttendance,
         gradeId, groupId, mode, allGrades, allGroups, startDateStr, endDateStr
     )
+
+    override fun onCleared() {
+        revokeAndClearFinanceAuthorization()
+        super.onCleared()
+    }
 }

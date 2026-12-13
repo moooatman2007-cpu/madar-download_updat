@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.model.PaymentTransaction
+import com.example.data.auth.AccountSessionManager
 import com.example.data.security.SupabaseTeacherReauthenticator
 import com.example.util.PaymentReceiptGenerator
 import com.example.util.WhatsAppReceiptSharer
@@ -48,12 +49,18 @@ internal enum class PaymentsInnerTab(
     HISTORY("سجل حركة التحصيل", "payments_tab_history")
 }
 
+private sealed interface PendingUnlockedPaymentAction {
+    data class CollectGroup(val summary: GroupCollectionSummary) : PendingUnlockedPaymentAction
+    data class ShareReceipt(val transaction: PaymentTransaction) : PendingUnlockedPaymentAction
+}
+
 @Composable
 fun PaymentManagementScreen(
     onNavigateBack: () -> Unit,
     viewModel: PaymentManagementViewModel = viewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val observedSessionEpoch by AccountSessionManager.sessionEpochFlow.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     var selectedTab by remember { mutableStateOf(PaymentsInnerTab.OVERVIEW) }
@@ -61,18 +68,64 @@ fun PaymentManagementScreen(
     var groupForConfirm by remember { mutableStateOf<GroupCollectionSummary?>(null) }
     var showGradeFeesPage by remember { mutableStateOf(false) }
     var activePinFlow by remember { mutableStateOf<PinScreenMode?>(null) }
+    var pendingUnlockedAction by remember { mutableStateOf<PendingUnlockedPaymentAction?>(null) }
+
+    fun clearProtectedPaymentOverlays() {
+        pendingUnlockedAction = null
+        groupForConfirm = null
+        activePinFlow = null
+    }
+
+    fun openPinUnlockOrCreate() {
+        viewModel.refreshPinState()
+        viewModel.clearPinError()
+        activePinFlow = if (viewModel.uiState.value.isPinConfigured) {
+            PinScreenMode.UNLOCK
+        } else {
+            PinScreenMode.CREATE
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(Unit) {
         viewModel.refreshPinState()
+    }
+    LaunchedEffect(observedSessionEpoch) {
+        clearProtectedPaymentOverlays()
+        viewModel.lockTotals()
+        viewModel.refreshPinState()
+    }
+    LaunchedEffect(state.isTotalsUnlocked, activePinFlow, pendingUnlockedAction) {
+        val pending = pendingUnlockedAction ?: return@LaunchedEffect
+        if (activePinFlow != null || !state.isTotalsUnlocked || !viewModel.hasValidTotalsAuthorization()) {
+            return@LaunchedEffect
+        }
+        pendingUnlockedAction = null
+        when (pending) {
+            is PendingUnlockedPaymentAction.CollectGroup -> {
+                val targetRows = state.rows.filter { it.groupId == pending.summary.groupId }
+                if (targetRows.isNotEmpty()) {
+                    groupForConfirm = GroupCollectionSummary(
+                        key = pending.summary.groupId ?: "__no_group__",
+                        groupId = pending.summary.groupId,
+                        groupName = pending.summary.groupName,
+                        gradeName = pending.summary.gradeName,
+                        rows = targetRows
+                    )
+                }
+            }
+            is PendingUnlockedPaymentAction.ShareReceipt -> {
+                shareTransactionReceiptPdf(context, state, pending.transaction)
+            }
+        }
     }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> viewModel.refreshPinState()
                 Lifecycle.Event.ON_STOP -> {
+                    clearProtectedPaymentOverlays()
                     viewModel.lockTotals()
-                    activePinFlow = null
                 }
                 else -> Unit
             }
@@ -80,8 +133,8 @@ fun PaymentManagementScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            clearProtectedPaymentOverlays()
             viewModel.lockTotals()
-            activePinFlow = null
         }
     }
 
@@ -97,18 +150,32 @@ fun PaymentManagementScreen(
             onRefreshLockout = viewModel::refreshPinState,
             onClearError = viewModel::clearPinError,
             onDismiss = {
+                if (!viewModel.uiState.value.isTotalsUnlocked) {
+                    pendingUnlockedAction = null
+                }
                 viewModel.clearPinError()
                 activePinFlow = null
             },
-            onCreatePin = { pin, confirmPin -> viewModel.setupTotalsPin(pin, confirmPin) },
-            onUnlock = { pin -> viewModel.unlockTotalsWithPin(pin) },
+            onCreatePin = { pin, confirmPin ->
+                val ok = viewModel.setupTotalsPin(pin, confirmPin)
+                if (ok) activePinFlow = null
+                ok
+            },
+            onUnlock = { pin ->
+                val ok = viewModel.unlockTotalsWithPin(pin)
+                if (ok) activePinFlow = null
+                ok
+            },
             onVerifyCurrentPin = { currentPin -> viewModel.verifyCurrentPinForChange(currentPin) },
             onChangePin = { currentPin, newPin, confirmPin ->
-                viewModel.changeTotalsPin(currentPin, newPin, confirmPin)
+                val ok = viewModel.changeTotalsPin(currentPin, newPin, confirmPin)
+                if (ok) activePinFlow = null
+                ok
             },
             contextLabel = "إجماليات التحصيل",
             reauthenticator = reauthenticator,
             onResetPinWithVerifiedReauth = {
+                pendingUnlockedAction = null
                 viewModel.resetTotalsPinAfterReauth()
                 activePinFlow = PinScreenMode.CREATE
             }
@@ -221,31 +288,33 @@ fun PaymentManagementScreen(
                         state = state,
                         periodTitle = periodTitle,
                         onRequestCollectGroup = { summary ->
-                            val targetRows = state.rows.filter { it.groupId == summary.groupId }
-                            if (targetRows.isNotEmpty()) {
-                                groupForConfirm = GroupCollectionSummary(
-                                    key = summary.groupId ?: "__no_group__",
-                                    groupId = summary.groupId,
-                                    groupName = summary.groupName,
-                                    gradeName = summary.gradeName,
-                                    rows = targetRows
-                                )
+                            if (!state.isTotalsUnlocked || !viewModel.hasValidTotalsAuthorization()) {
+                                pendingUnlockedAction = PendingUnlockedPaymentAction.CollectGroup(summary)
+                                openPinUnlockOrCreate()
+                            } else {
+                                val targetRows = state.rows.filter { it.groupId == summary.groupId }
+                                if (targetRows.isNotEmpty()) {
+                                    groupForConfirm = GroupCollectionSummary(
+                                        key = summary.groupId ?: "__no_group__",
+                                        groupId = summary.groupId,
+                                        groupName = summary.groupName,
+                                        gradeName = summary.gradeName,
+                                        rows = targetRows
+                                    )
+                                }
                             }
                         },
                         onToggleTotalsPrivacy = {
                             if (state.isTotalsUnlocked) {
+                                clearProtectedPaymentOverlays()
                                 viewModel.lockTotals()
                             } else {
-                                viewModel.refreshPinState()
-                                viewModel.clearPinError()
-                                activePinFlow = if (viewModel.uiState.value.isPinConfigured) {
-                                    PinScreenMode.UNLOCK
-                                } else {
-                                    PinScreenMode.CREATE
-                                }
+                                pendingUnlockedAction = null
+                                openPinUnlockOrCreate()
                             }
                         },
                         onOpenChangePin = {
+                            pendingUnlockedAction = null
                             viewModel.refreshPinState()
                             viewModel.clearPinError()
                             activePinFlow = PinScreenMode.CHANGE
@@ -263,7 +332,12 @@ fun PaymentManagementScreen(
                     PaymentsInnerTab.HISTORY -> PaymentHistoryTab(
                         state = state,
                         onRequestShareReceipt = { transaction ->
-                            shareTransactionReceiptPdf(context, state, transaction)
+                            if (!state.isTotalsUnlocked || !viewModel.hasValidTotalsAuthorization()) {
+                                pendingUnlockedAction = PendingUnlockedPaymentAction.ShareReceipt(transaction)
+                                openPinUnlockOrCreate()
+                            } else {
+                                shareTransactionReceiptPdf(context, state, transaction)
+                            }
                         }
                     )
                 }
@@ -286,11 +360,18 @@ fun PaymentManagementScreen(
     groupForConfirm?.let { summary ->
         GroupCollectConfirmDialog(
             summary = summary,
+            isTotalsUnlocked = state.isTotalsUnlocked,
             busy = state.processingGroupId != null,
             onDismiss = { groupForConfirm = null },
             onConfirm = {
-                viewModel.collectGroup(summary.groupId)
-                groupForConfirm = null
+                if (state.isTotalsUnlocked && viewModel.hasValidTotalsAuthorization()) {
+                    viewModel.collectGroup(summary.groupId)
+                    groupForConfirm = null
+                } else {
+                    groupForConfirm = null
+                    pendingUnlockedAction = PendingUnlockedPaymentAction.CollectGroup(summary)
+                    openPinUnlockOrCreate()
+                }
             }
         )
     }
@@ -524,6 +605,7 @@ private fun PaymentsTabBar(
 @Composable
 private fun GroupCollectConfirmDialog(
     summary: GroupCollectionSummary,
+    isTotalsUnlocked: Boolean,
     busy: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
@@ -534,30 +616,39 @@ private fun GroupCollectConfirmDialog(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
-            .widthIn(max = 420.dp),
+            .widthIn(max = 420.dp)
+            .testTag("group_collect_confirm_dialog"),
         title = { Text("تأكيد تحصيل المجموعة", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("المجموعة: ${summary.groupName} (${summary.gradeName})")
-                Text("الطلاب المطلوب تحصيلهم: ${summary.pendingCount} طالب")
-                if (summary.skippedPaidCount > 0) {
+                if (!isTotalsUnlocked) {
                     Text(
-                        text = "سيتم استثناء ${summary.skippedPaidCount} طالب مسدد بالكامل تلقائيًا.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        text = "يرجى التحقق من رمز الخصوصية أولًا لعرض المبلغ وتأكيد التحصيل.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else {
+                    Text("الطلاب المطلوب تحصيلهم: ${summary.pendingCount} طالب")
+                    if (summary.skippedPaidCount > 0) {
+                        Text(
+                            text = "سيتم استثناء ${summary.skippedPaidCount} طالب مسدد بالكامل تلقائيًا.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    Text(
+                        text = "إجمالي المبلغ الذي سيتم تحصيله: ${formatMoneyPlain(summary.totalRemaining)} ج.م",
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
-                Text(
-                    text = "إجمالي المبلغ الذي سيتم تحصيله: ${formatMoneyPlain(summary.totalRemaining)} ج.م",
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary
-                )
             }
         },
         confirmButton = {
             Button(
                 onClick = onConfirm,
-                enabled = !busy && summary.totalRemaining > 0.0001,
+                enabled = isTotalsUnlocked && !busy && summary.totalRemaining > 0.0001,
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .testTag("confirm_group_collect_btn")

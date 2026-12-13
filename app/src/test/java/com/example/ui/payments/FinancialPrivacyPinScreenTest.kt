@@ -77,7 +77,8 @@ class FinancialPrivacyPinScreenTest {
         val manager = FinancialPrivacyPinManager(
             context = context,
             prefsName = prefsName,
-            keyProvider = FinancialPrivacyPinManager.HmacKeyProvider { key }
+            keyProvider = FinancialPrivacyPinManager.HmacKeyProvider { key },
+            teacherIdProvider = { "teacher_screen_test" }
         )
         if (preconfiguredPin != null) {
             manager.createPin(preconfiguredPin, preconfiguredPin)
@@ -193,8 +194,8 @@ class FinancialPrivacyPinScreenTest {
         // 6. Verify SharedPreferences has NO plaintext PIN stored anywhere
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefsMap = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).all
-        assertTrue(prefsMap.containsKey("pin_salt_b64"))
-        assertTrue(prefsMap.containsKey("pin_hmac_b64"))
+        assertTrue(prefsMap.keys.any { it.endsWith("pin_salt_b64") })
+        assertTrue(prefsMap.keys.any { it.endsWith("pin_hmac_b64") })
         assertFalse(prefsMap.values.any { it.toString().contains("482917") })
     }
 

@@ -6,6 +6,9 @@ import com.example.data.repository.RepositoryProvider
 import io.github.jan.supabase.auth.auth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -13,13 +16,15 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Coordinates Online-Only account session teardown, session epoch tracking, and multi-tenant isolation.
+ * Coordinates account session teardown, session epoch tracking, and multi-tenant isolation.
  */
 object AccountSessionManager {
 
     private const val TAG = "AccountSessionManager"
     private val mutex = Mutex()
     private val sessionEpoch = AtomicLong(0L)
+    private val _sessionEpochFlow = MutableStateFlow(0L)
+    val sessionEpochFlow: StateFlow<Long> = _sessionEpochFlow.asStateFlow()
 
     @Volatile
     private var activeTeacherId: String? = null
@@ -30,10 +35,15 @@ object AccountSessionManager {
     fun currentSessionEpoch(): Long = sessionEpoch.get()
 
     fun setActiveTeacherId(teacherId: String?) {
-        if (activeTeacherId != teacherId) {
-            sessionEpoch.incrementAndGet()
-        }
+        val changed = activeTeacherId != teacherId
         activeTeacherId = teacherId
+        if (changed) {
+            val nextEpoch = sessionEpoch.incrementAndGet()
+            _sessionEpochFlow.value = nextEpoch
+            runCatching {
+                RepositoryProvider.financialPrivacyPinManager?.revokeAllAuthorizations()
+            }
+        }
         if (com.example.BuildConfig.DEBUG) Log.d(TAG, "Active teacher set")
     }
 
@@ -97,9 +107,16 @@ object AccountSessionManager {
                 isTeardownInProgress = true
                 Log.d(TAG, "Starting session teardown (remoteSignOut=$remoteSignOut); tenant-scoped Room/Outbox preserved")
 
-                sessionEpoch.incrementAndGet()
+                val nextEpoch = sessionEpoch.incrementAndGet()
+                _sessionEpochFlow.value = nextEpoch
                 activeTeacherId = null
                 SupabaseClientProvider.mockTeacherId = null
+
+                try {
+                    RepositoryProvider.financialPrivacyPinManager?.revokeAllAuthorizations()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to revoke financial PIN authorizations", e)
+                }
 
                 try {
                     com.example.data.sync.OutboxSyncScheduler.cancelSync()

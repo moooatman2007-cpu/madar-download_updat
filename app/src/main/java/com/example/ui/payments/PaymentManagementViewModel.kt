@@ -11,6 +11,7 @@ import com.example.core.model.LessonPayment
 import com.example.core.model.PaymentTransaction
 import com.example.core.model.Student
 import com.example.data.SupabaseClientProvider
+import com.example.data.auth.AccountSessionManager
 import com.example.data.repository.GradeRepository
 import com.example.data.repository.GroupRepository
 import com.example.data.repository.PaymentRepository
@@ -18,9 +19,12 @@ import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.StudentRepository
 import com.example.data.repository.TeacherRepository
+import com.example.data.security.FinancialAuthorizationGrant
+import com.example.data.security.FinancialAuthorizationScope
 import com.example.data.security.FinancialPrivacyPinManager
-import com.example.data.security.PinChangeResult
-import com.example.data.security.PinSetupResult
+import com.example.data.security.PinAuthorizeChangeResult
+import com.example.data.security.PinAuthorizeSetupResult
+import com.example.data.security.PinAuthorizeVerifyResult
 import com.example.data.security.PinVerifyResult
 import com.example.ui.components.deriveTeacherStages
 import com.example.ui.components.filterGradesByStage
@@ -91,13 +95,13 @@ data class PaymentManagementUiState(
     val pinError: String? = null,
     val pinLockoutRemainingSeconds: Long = 0L
 ) {
-    val totalDue: Double get() = rows.sumOf { it.dueAmount }
-    val totalCollected: Double get() = rows.sumOf { it.paidAmount }
-    val totalRemaining: Double get() = rows.sumOf { it.remainingAmount }
+    val totalDue: Double get() = if (isTotalsUnlocked) rows.sumOf { it.dueAmount } else 0.0
+    val totalCollected: Double get() = if (isTotalsUnlocked) rows.sumOf { it.paidAmount } else 0.0
+    val totalRemaining: Double get() = if (isTotalsUnlocked) rows.sumOf { it.remainingAmount } else 0.0
     val overdueCount: Int get() = rows.count { it.remainingAmount > 0.0001 && it.dueAmount > 0.0 }
     val fullyPaidCount: Int get() = rows.count { it.dueAmount > 0.0 && it.remainingAmount <= 0.0001 }
     val partialPaidCount: Int get() = rows.count { it.dueAmount > 0.0 && it.paidAmount > 0.0001 && it.remainingAmount > 0.0001 }
-    val collectionPercentage: Int get() = if (totalDue <= 0.0) 0 else ((totalCollected / totalDue) * 100.0).toInt().coerceIn(0, 100)
+    val collectionPercentage: Int get() = if (!isTotalsUnlocked || totalDue <= 0.0) 0 else ((totalCollected / totalDue) * 100.0).toInt().coerceIn(0, 100)
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -121,13 +125,30 @@ class PaymentManagementViewModel(
     private var teacherStage: String? = null
     private val ensuredPeriodsInSession = mutableSetOf<String>()
     private var isSubscriptionFeeDirty: Boolean = false
+    @Volatile
+    private var currentTotalsAuthorization: FinancialAuthorizationGrant? = null
+    @Volatile
+    private var lastKnownSessionEpoch: Long = AccountSessionManager.currentSessionEpoch()
 
     init {
         refreshPinState()
         viewModelScope.launch {
+            AccountSessionManager.sessionEpochFlow.collect { epoch ->
+                if (epoch != lastKnownSessionEpoch) {
+                    lastKnownSessionEpoch = epoch
+                    lockTotals()
+                    refreshPinState()
+                }
+            }
+        }
+        viewModelScope.launch {
             val teacher = runCatching { teacherRepository.fetchCurrentTeacher() }.getOrNull()
-            activeTeacherId = teacher?.id?.takeIf { it.isNotBlank() }
+            val resolvedTeacherId = teacher?.id?.takeIf { it.isNotBlank() }
                 ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
+            if (resolvedTeacherId != activeTeacherId) {
+                lockTotals()
+            }
+            activeTeacherId = resolvedTeacherId
             teacherStage = teacher?.educationalStage
             refreshPinState()
 
@@ -412,18 +433,56 @@ class PaymentManagementViewModel(
         _uiState.update { it.copy(message = null, error = null, gradeFeesMessage = null, gradeFeesError = null) }
     }
 
+    fun hasValidTotalsAuthorization(): Boolean {
+        val manager = pinManager ?: return false
+        val valid = manager.validateAuthorization(
+            currentTotalsAuthorization,
+            FinancialAuthorizationScope.FINANCIAL_TOTALS
+        )
+        if (!valid && _uiState.value.isTotalsUnlocked) {
+            currentTotalsAuthorization = null
+            _uiState.update { it.copy(isTotalsUnlocked = false) }
+        }
+        return valid
+    }
+
+    private fun revokeTotalsAuthorization() {
+        val grant = currentTotalsAuthorization
+        currentTotalsAuthorization = null
+        if (grant != null) {
+            pinManager?.revokeAuthorization(grant)
+        }
+    }
+
     fun refreshPinState() {
+        val epoch = AccountSessionManager.currentSessionEpoch()
+        if (epoch != lastKnownSessionEpoch) {
+            lastKnownSessionEpoch = epoch
+            revokeTotalsAuthorization()
+        }
         val configured = pinManager?.isPinConfigured() ?: false
         val lockout = pinManager?.getLockoutStatus()
+        val grantValid = configured &&
+            lockout?.isLockedOut != true &&
+            currentTotalsAuthorization != null &&
+            pinManager?.validateAuthorization(
+                currentTotalsAuthorization,
+                FinancialAuthorizationScope.FINANCIAL_TOTALS
+            ) == true
+        if (!grantValid) {
+            currentTotalsAuthorization = null
+        }
         _uiState.update {
             it.copy(
                 isPinConfigured = configured,
+                isTotalsUnlocked = it.isTotalsUnlocked && grantValid,
                 pinLockoutRemainingSeconds = if (lockout?.isLockedOut == true) lockout.remainingSeconds else 0L
             )
         }
     }
 
     fun lockTotals() {
+        revokeTotalsAuthorization()
         _uiState.update { it.copy(isTotalsUnlocked = false, pinError = null) }
     }
 
@@ -432,6 +491,7 @@ class PaymentManagementViewModel(
     }
 
     fun resetTotalsPinAfterReauth() {
+        revokeTotalsAuthorization()
         pinManager?.resetPinAfterVerifiedReauth()
         _uiState.update {
             it.copy(
@@ -446,13 +506,23 @@ class PaymentManagementViewModel(
 
     fun setupTotalsPin(pin: String, confirmPin: String): Boolean {
         val manager = pinManager ?: run {
+            revokeTotalsAuthorization()
             _uiState.update {
                 it.copy(isTotalsUnlocked = false, pinError = "تعذر تهيئة وحدة الحماية المحلية.")
             }
             return false
         }
-        return when (val result = manager.createPin(pin, confirmPin)) {
-            is PinSetupResult.Success -> {
+        return when (
+            val result = manager.createPinAndAuthorize(
+                pin,
+                confirmPin,
+                FinancialAuthorizationScope.FINANCIAL_TOTALS
+            )
+        ) {
+            is PinAuthorizeSetupResult.Success -> {
+                revokeTotalsAuthorization()
+                currentTotalsAuthorization = result.grant
+                lastKnownSessionEpoch = AccountSessionManager.currentSessionEpoch()
                 _uiState.update {
                     it.copy(
                         isPinConfigured = true,
@@ -464,11 +534,11 @@ class PaymentManagementViewModel(
                 }
                 true
             }
-            is PinSetupResult.ValidationError -> {
+            is PinAuthorizeSetupResult.ValidationError -> {
                 _uiState.update { it.copy(isTotalsUnlocked = false, pinError = result.messageAr) }
                 false
             }
-            is PinSetupResult.SecurityStorageError -> {
+            is PinAuthorizeSetupResult.SecurityStorageError -> {
                 _uiState.update { it.copy(isTotalsUnlocked = false, pinError = result.messageAr) }
                 false
             }
@@ -477,6 +547,7 @@ class PaymentManagementViewModel(
 
     fun unlockTotalsWithPin(pin: String): Boolean {
         val manager = pinManager ?: run {
+            revokeTotalsAuthorization()
             _uiState.update {
                 it.copy(
                     isTotalsUnlocked = false,
@@ -485,8 +556,16 @@ class PaymentManagementViewModel(
             }
             return false
         }
-        return when (val result = manager.verifyPin(pin)) {
-            is PinVerifyResult.Success -> {
+        return when (
+            val result = manager.verifyPinAndAuthorize(
+                pin,
+                FinancialAuthorizationScope.FINANCIAL_TOTALS
+            )
+        ) {
+            is PinAuthorizeVerifyResult.Success -> {
+                revokeTotalsAuthorization()
+                currentTotalsAuthorization = result.grant
+                lastKnownSessionEpoch = AccountSessionManager.currentSessionEpoch()
                 _uiState.update {
                     it.copy(
                         isPinConfigured = true,
@@ -497,7 +576,8 @@ class PaymentManagementViewModel(
                 }
                 true
             }
-            is PinVerifyResult.NotConfigured -> {
+            is PinAuthorizeVerifyResult.NotConfigured -> {
+                revokeTotalsAuthorization()
                 _uiState.update {
                     it.copy(
                         isPinConfigured = false,
@@ -507,7 +587,8 @@ class PaymentManagementViewModel(
                 }
                 false
             }
-            is PinVerifyResult.WrongPin -> {
+            is PinAuthorizeVerifyResult.WrongPin -> {
+                revokeTotalsAuthorization()
                 _uiState.update {
                     it.copy(
                         isTotalsUnlocked = false,
@@ -517,7 +598,8 @@ class PaymentManagementViewModel(
                 }
                 false
             }
-            is PinVerifyResult.LockedOut -> {
+            is PinAuthorizeVerifyResult.LockedOut -> {
+                revokeTotalsAuthorization()
                 _uiState.update {
                     it.copy(
                         isTotalsUnlocked = false,
@@ -527,7 +609,8 @@ class PaymentManagementViewModel(
                 }
                 false
             }
-            is PinVerifyResult.SecurityStorageError -> {
+            is PinAuthorizeVerifyResult.SecurityStorageError -> {
+                revokeTotalsAuthorization()
                 _uiState.update { it.copy(isTotalsUnlocked = false, pinError = result.messageAr) }
                 false
             }
@@ -547,8 +630,9 @@ class PaymentManagementViewModel(
                 true
             }
             is PinVerifyResult.NotConfigured -> {
+                revokeTotalsAuthorization()
                 _uiState.update {
-                    it.copy(isPinConfigured = false, pinError = "لم يتم تعيين رمز الخصوصية بعد.")
+                    it.copy(isPinConfigured = false, isTotalsUnlocked = false, pinError = "لم يتم تعيين رمز الخصوصية بعد.")
                 }
                 false
             }
@@ -562,6 +646,7 @@ class PaymentManagementViewModel(
                 false
             }
             is PinVerifyResult.LockedOut -> {
+                revokeTotalsAuthorization()
                 _uiState.update {
                     it.copy(
                         isTotalsUnlocked = false,
@@ -583,11 +668,27 @@ class PaymentManagementViewModel(
             _uiState.update { it.copy(pinError = "تعذر الوصول لوحدة الحماية المحلية.") }
             return false
         }
-        return when (val result = manager.changePin(currentPin, newPin, confirmNewPin)) {
-            is PinChangeResult.Success -> {
+        val wasUnlocked = _uiState.value.isTotalsUnlocked
+        return when (
+            val result = manager.changePinAndAuthorize(
+                currentPin,
+                newPin,
+                confirmNewPin,
+                FinancialAuthorizationScope.FINANCIAL_TOTALS
+            )
+        ) {
+            is PinAuthorizeChangeResult.Success -> {
+                revokeTotalsAuthorization()
+                if (wasUnlocked) {
+                    currentTotalsAuthorization = result.grant
+                    lastKnownSessionEpoch = AccountSessionManager.currentSessionEpoch()
+                } else {
+                    manager.revokeAuthorization(result.grant)
+                }
                 _uiState.update {
                     it.copy(
                         isPinConfigured = true,
+                        isTotalsUnlocked = wasUnlocked,
                         pinError = null,
                         pinLockoutRemainingSeconds = 0L,
                         message = "تم تغيير رمز PIN للإجماليات بنجاح."
@@ -595,13 +696,14 @@ class PaymentManagementViewModel(
                 }
                 true
             }
-            is PinChangeResult.NotConfigured -> {
+            is PinAuthorizeChangeResult.NotConfigured -> {
+                revokeTotalsAuthorization()
                 _uiState.update {
-                    it.copy(isPinConfigured = false, pinError = "لم يتم تعيين رمز PIN بعد.")
+                    it.copy(isPinConfigured = false, isTotalsUnlocked = false, pinError = "لم يتم تعيين رمز PIN بعد.")
                 }
                 false
             }
-            is PinChangeResult.CurrentPinWrong -> {
+            is PinAuthorizeChangeResult.CurrentPinWrong -> {
                 _uiState.update {
                     it.copy(
                         pinError = "الرمز الحالي غير صحيح. المحاولات المتبقية: ${result.remainingAttemptsBeforeLockout}"
@@ -609,7 +711,8 @@ class PaymentManagementViewModel(
                 }
                 false
             }
-            is PinChangeResult.LockedOut -> {
+            is PinAuthorizeChangeResult.LockedOut -> {
+                revokeTotalsAuthorization()
                 _uiState.update {
                     it.copy(
                         isTotalsUnlocked = false,
@@ -619,11 +722,11 @@ class PaymentManagementViewModel(
                 }
                 false
             }
-            is PinChangeResult.NewPinInvalid -> {
+            is PinAuthorizeChangeResult.NewPinInvalid -> {
                 _uiState.update { it.copy(pinError = result.messageAr) }
                 false
             }
-            is PinChangeResult.SecurityStorageError -> {
+            is PinAuthorizeChangeResult.SecurityStorageError -> {
                 _uiState.update { it.copy(pinError = result.messageAr) }
                 false
             }
@@ -907,6 +1010,16 @@ class PaymentManagementViewModel(
 
     fun collectGroup(groupId: String?) {
         if (_uiState.value.processingGroupId != null) return
+        if (!_uiState.value.isTotalsUnlocked || !hasValidTotalsAuthorization()) {
+            _uiState.update {
+                it.copy(
+                    isTotalsUnlocked = false,
+                    message = null,
+                    error = "يرجى التحقق من رمز الخصوصية أولًا قبل تأكيد تحصيل المجموعة."
+                )
+            }
+            return
+        }
         val snapshot = _uiState.value
         val targets = snapshot.rows.filter { it.groupId == groupId && it.remainingAmount > 0.0001 }
         if (targets.isEmpty()) {
@@ -945,6 +1058,11 @@ class PaymentManagementViewModel(
                 )
             }
         }
+    }
+
+    override fun onCleared() {
+        revokeTotalsAuthorization()
+        super.onCleared()
     }
 
     private fun formatFeeInput(fee: Double?): String = fee?.let { formatMoneyPlain(it) } ?: ""

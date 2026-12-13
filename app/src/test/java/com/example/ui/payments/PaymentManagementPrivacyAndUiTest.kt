@@ -90,7 +90,8 @@ class PaymentManagementPrivacyAndUiTest {
         val manager = FinancialPrivacyPinManager(
             context = context,
             prefsName = prefsName,
-            keyProvider = FinancialPrivacyPinManager.HmacKeyProvider { key }
+            keyProvider = FinancialPrivacyPinManager.HmacKeyProvider { key },
+            teacherIdProvider = { "t_test" }
         )
         if (preconfiguredPin != null) {
             manager.createPin(preconfiguredPin, preconfiguredPin)
@@ -358,7 +359,7 @@ class PaymentManagementPrivacyAndUiTest {
         assertEquals(90.0, s3Partial.paidAmount, 0.001)
         assertEquals(10.0, s3Partial.remainingAmount, 0.001)
 
-        // History tab & receipts remain visible without PIN even though totals are still locked
+        // History tab remains accessible, while receipt PDF sharing is also gated behind PIN when totals are locked
         assertFalse(vm.uiState.value.isTotalsUnlocked)
         composeTestRule.onNodeWithTag("payments_tab_history").performClick()
         composeTestRule.waitForIdle()
@@ -366,7 +367,7 @@ class PaymentManagementPrivacyAndUiTest {
         composeTestRule.onNodeWithText("+60.00 ج.م").assertIsDisplayed()
         composeTestRule.onAllNodesWithText("حفظ / مشاركة الإيصال PDF").onFirst().assertIsDisplayed()
 
-        // Back to Overview tab: totals are STILL locked, yet group collection works without PIN
+        // Back to Overview tab: totals are STILL locked; tapping group collect prompts for PIN first (no totalRemaining leak)
         composeTestRule.onNodeWithTag("payments_tab_overview").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("hero_remaining_amount").assertTextEquals(MASKED_AMOUNT)
@@ -375,7 +376,12 @@ class PaymentManagementPrivacyAndUiTest {
             .performScrollToNode(hasTestTag("collect_group_grp_b"))
         composeTestRule.onNodeWithTag("collect_group_grp_b").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("إجمالي المبلغ الذي سيتم تحصيله: 10.00 ج.م").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("financial_pin_screen").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("إجمالي المبلغ الذي سيتم تحصيله: 10.00 ج.م").assertCountEquals(0)
+
+        composeTestRule.enterPinOnKeypad("739152")
+        assertTrue(vm.uiState.value.isTotalsUnlocked)
+        composeTestRule.onNodeWithTag("group_collect_confirm_dialog").assertIsDisplayed()
         composeTestRule.onNodeWithTag("confirm_group_collect_btn").performClick()
         composeTestRule.waitForIdle()
 
