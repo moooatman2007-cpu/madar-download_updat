@@ -60,34 +60,58 @@ class TeacherMessagingRepository {
     suspend fun getThread(threadId: String): Result<TeacherMessageThread> = runCatching {
         require(threadId.isNotBlank()) { "معرّف المحادثة غير صالح." }
         val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
-        val thread = getInbox().getOrThrow().firstOrNull { it.id == threadId }
+
+        // Load the authorised inbox metadata and teacher subject concurrently.
+        val (subject, threads) = coroutineScope {
+            val subjectRequest = async { teacherSubject() }
+            val inboxRequest = async {
+                client.postgrest.rpc(
+                    function = "get_teacher_message_threads",
+                    parameters = buildJsonObject {
+                        put("p_limit", 100)
+                        put("p_offset", 0)
+                    },
+                ).decodeList<TeacherMessageThreadDto>()
+            }
+            subjectRequest.await() to inboxRequest.await()
+        }
+        val threadDto = threads.firstOrNull { it.threadId == threadId }
             ?: error("هذه المحادثة غير متاحة لهذا المدرس.")
 
-        runCatching {
-            client.postgrest.rpc(
-                function = "mark_family_thread_read",
-                parameters = buildJsonObject { put("p_thread_id", threadId) },
-            )
+        // Messages, reactions and read acknowledgement are independent after thread authorization.
+        val (messages, reactionRows) = coroutineScope {
+            val messagesRequest = async {
+                client.postgrest.rpc(
+                    function = "get_family_thread_messages",
+                    parameters = buildJsonObject {
+                        put("p_thread_id", threadId)
+                        put("p_limit", 100)
+                        put("p_offset", 0)
+                    },
+                ).decodeList<TeacherFamilyMessageDto>()
+            }
+            val reactionsRequest = async {
+                client.postgrest.rpc(
+                    function = "get_family_thread_message_reactions",
+                    parameters = buildJsonObject { put("p_thread_id", threadId) },
+                ).decodeList<TeacherMessageReactionDto>()
+            }
+            val markReadRequest = async {
+                runCatching {
+                    client.postgrest.rpc(
+                        function = "mark_family_thread_read",
+                        parameters = buildJsonObject { put("p_thread_id", threadId) },
+                    )
+                }
+            }
+            messagesRequest.await() to reactionsRequest.await().also { markReadRequest.await() }
         }
 
-        val messages = client.postgrest.rpc(
-            function = "get_family_thread_messages",
-            parameters = buildJsonObject {
-                put("p_thread_id", threadId)
-                put("p_limit", 100)
-                put("p_offset", 0)
-            },
-        ).decodeList<TeacherFamilyMessageDto>()
-
-        val reactionRows = client.postgrest.rpc(
-            function = "get_family_thread_message_reactions",
-            parameters = buildJsonObject { put("p_thread_id", threadId) },
-        ).decodeList<TeacherMessageReactionDto>()
+        if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
         val reactionsByMessage = reactionRows.groupBy { it.messageId }.mapValues { (_, rows) ->
             rows.map { TeacherMessageReaction(it.reaction, it.reactionCount, it.reactedByMe) }
         }
-        if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
-        thread.copy(
+        threadDto.toDomain(subject).copy(
             messages = messages.reversed().map { message ->
                 message.toDomain().copy(reactions = reactionsByMessage[message.messageId].orEmpty())
             },
