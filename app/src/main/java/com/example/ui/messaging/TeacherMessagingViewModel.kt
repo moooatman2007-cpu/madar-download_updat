@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import java.util.UUID
 
 data class TeacherMessagingUiState(
     val threads: List<TeacherMessageThread> = emptyList(),
@@ -96,6 +98,20 @@ class TeacherMessagingViewModel(
 
     private var realtimeThreadId: String? = null
     private var realtimeJob: Job? = null
+    private var threadRefreshJob: Job? = null
+
+    private fun updateThread(threadId: String, transform: (TeacherMessageThread) -> TeacherMessageThread) {
+        _uiState.update { current ->
+            val thread = current.selectedThread?.takeIf { it.id == threadId }
+                ?: current.threads.firstOrNull { it.id == threadId }
+                ?: return@update current
+            val updated = transform(thread)
+            current.copy(
+                threads = current.threads.upsert(updated),
+                selectedThread = if (current.selectedThread?.id == threadId) updated else current.selectedThread,
+            )
+        }
+    }
 
     fun startRealtimeThread(threadId: String) {
         if (threadId.isBlank() || SupabaseClientProvider.baseUrl.contains("placeholder", ignoreCase = true)) return
@@ -118,16 +134,28 @@ class TeacherMessagingViewModel(
     }
 
     fun refreshThread(threadId: String) {
-        if (_uiState.value.isSending) return
+        val currentThread = _uiState.value.selectedThread?.takeIf { it.id == threadId }
+            ?: _uiState.value.threads.firstOrNull { it.id == threadId }
+            ?: return
+        threadRefreshJob?.cancel()
         val generation = sessionGeneration
-        viewModelScope.launch {
-            repository.getThread(threadId).onSuccess { thread ->
-                if (generation != sessionGeneration) return@launch
-                _uiState.update { current ->
-                    current.copy(
-                        threads = current.threads.upsert(thread),
-                        selectedThread = if (current.selectedThread?.id == threadId) thread else current.selectedThread,
-                    )
+        threadRefreshJob = viewModelScope.launch {
+            // A message and its related state can emit adjacent Realtime events; coalesce them.
+            delay(100)
+            repository.getThreadMessages(threadId).onSuccess { messages ->
+                if (generation != sessionGeneration) return@onSuccess
+                updateThread(threadId) { current ->
+                    val localPending = current.messages.filter { local ->
+                        local.id.startsWith("local-") &&
+                            messages.none { remote ->
+                                remote.senderRole == local.senderRole && remote.body == local.body
+                            }
+                    }
+                    current.copy(messages = messages + localPending)
+                }
+            }.onFailure { error ->
+                if (generation == sessionGeneration) {
+                    _uiState.update { it.copy(errorMessage = error.message ?: "تعذر تحديث المحادثة.") }
                 }
             }
         }
@@ -137,23 +165,12 @@ class TeacherMessagingViewModel(
         val generation = sessionGeneration
         viewModelScope.launch {
             repository.toggleReaction(messageId, emoji)
-                .onSuccess {
-                    if (generation != sessionGeneration) return@launch
-                    repository.getThread(threadId).onSuccess { refreshed ->
-                        if (generation != sessionGeneration) return@onSuccess
-                        _uiState.update { current ->
-                            current.copy(
-                                threads = current.threads.upsert(refreshed),
-                                selectedThread = if (current.selectedThread?.id == threadId) refreshed else current.selectedThread,
-                            )
-                        }
-                    }
-                }
                 .onFailure { error ->
                     if (generation == sessionGeneration) {
                         _uiState.update { it.copy(errorMessage = error.message ?: "تعذر حفظ التفاعل.") }
                     }
                 }
+            // Realtime updates the current thread after the RPC; avoid a second history read.
         }
     }
 
@@ -166,29 +183,51 @@ class TeacherMessagingViewModel(
             return
         }
 
+        val attachment = current.selectedAttachment
+        val messageBody = body.trim().ifBlank { if (attachment?.isAudio == true) "رسالة صوتية" else "مرفق" }
+        val localId = "local-${UUID.randomUUID()}"
+        updateThread(thread.id) { selected ->
+            selected.copy(
+                lastMessagePreview = messageBody,
+                lastMessageAt = "الآن",
+                messages = selected.messages + TeacherChatMessage(
+                    id = localId,
+                    senderRole = "TEACHER",
+                    body = messageBody,
+                    createdAt = "الآن",
+                    attachmentName = attachment?.fileName,
+                    attachmentMimeType = attachment?.mimeType,
+                ),
+            )
+        }
         val generation = sessionGeneration
         _uiState.update { it.copy(isSending = true, errorMessage = null) }
         viewModelScope.launch {
             try {
-                repository.sendReply(thread.id, body, current.selectedAttachment)
-                .onSuccess { messageId ->
-                    if (generation != sessionGeneration) return@launch
-                    _uiState.update { it.copy(selectedAttachment = null, lastSentMessageId = messageId) }
-                    repository.getThread(thread.id).onSuccess { refreshed ->
-                        _uiState.update { state ->
-                            state.copy(
-                                threads = state.threads.upsert(refreshed),
-                                selectedThread = refreshed,
+                repository.sendReply(thread.id, messageBody, attachment)
+                    .onSuccess { messageId ->
+                        if (generation != sessionGeneration) return@onSuccess
+                        updateThread(thread.id) { selected ->
+                            selected.copy(
+                                lastMessagePreview = messageBody,
+                                messages = selected.messages.map { message ->
+                                    if (message.id == localId) {
+                                        message.copy(id = messageId, createdAt = "الآن")
+                                    } else message
+                                },
                             )
                         }
+                        _uiState.update { it.copy(selectedAttachment = null, lastSentMessageId = messageId) }
                     }
-                }
-                .onFailure { error ->
-                    if (generation != sessionGeneration) return@launch
-                    _uiState.update {
-                        it.copy(errorMessage = error.message ?: "تعذر إرسال الرد. حاول مرة أخرى.")
+                    .onFailure { error ->
+                        if (generation != sessionGeneration) return@onFailure
+                        updateThread(thread.id) { selected ->
+                            selected.copy(messages = selected.messages.filterNot { it.id == localId })
+                        }
+                        _uiState.update {
+                            it.copy(errorMessage = error.message ?: "تعذر إرسال الرد. حاول مرة أخرى.")
+                        }
                     }
-                }
             } finally {
                 if (generation == sessionGeneration) {
                     _uiState.update { it.copy(isSending = false) }
