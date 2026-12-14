@@ -7,6 +7,9 @@ import io.github.jan.supabase.realtime.postgresChangeFlow
 import io.github.jan.supabase.realtime.realtime
 import io.github.jan.supabase.realtime.channel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -44,13 +47,24 @@ object TeacherChatRealtimeObserver {
                         table = "family_message_reactions"
                     }
 
-                    realtime.connect()
-                    channel.subscribe(blockUntilSubscribed = true)
-                    merge(messageChanges, reactionChanges).collect {
-                        if (System.currentTimeMillis() - connectedAt >= STABLE_CONNECTION_MS) {
-                            retryAttempt = 0
+                    coroutineScope {
+                        // Collect before subscribing so no early Postgres change can be missed.
+                        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
+                            merge(messageChanges, reactionChanges).collect {
+                                if (System.currentTimeMillis() - connectedAt >= STABLE_CONNECTION_MS) {
+                                    retryAttempt = 0
+                                }
+                                onChanged()
+                            }
                         }
-                        onChanged()
+                        try {
+                            realtime.connect()
+                            channel.subscribe(blockUntilSubscribed = true)
+                            collector.join()
+                            throw IllegalStateException("Teacher chat Realtime stream completed unexpectedly.")
+                        } finally {
+                            collector.cancel()
+                        }
                     }
 
                     throw IllegalStateException("Teacher chat Realtime stream completed unexpectedly.")
