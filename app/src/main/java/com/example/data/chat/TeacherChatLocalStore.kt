@@ -246,7 +246,7 @@ object TeacherChatLocalStore {
             }
         }
 
-    suspend fun getPending(teacherId: String): List<TeacherChatPendingMutation> =
+    internal suspend fun getPending(teacherId: String): List<TeacherChatPendingMutation> =
         withContext(Dispatchers.IO) {
             require(teacherId.isNotBlank())
             val db = requireDatabase().readableDatabase
