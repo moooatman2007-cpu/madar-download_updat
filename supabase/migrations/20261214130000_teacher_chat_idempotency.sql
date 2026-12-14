@@ -128,13 +128,14 @@ BEGIN
         END;
     END IF;
 
-    UPDATE public.family_message_threads
-    SET last_message_at = now(),
-        updated_at = now()
-    WHERE id = p_thread_id;
-
-    -- Fanout only on first insert; retries return the original message without duplicate alerts.
+    -- Update inbox ordering only on the first insert; idempotent retries must not
+    -- make an old conversation appear newer than the actual last message.
     IF v_created THEN
+        UPDATE public.family_message_threads
+        SET last_message_at = now(),
+            updated_at = now()
+        WHERE id = p_thread_id;
+
         PERFORM public.fanout_student_event_to_family(
             v_thread.teacher_student_id,
             v_thread.teacher_id,
