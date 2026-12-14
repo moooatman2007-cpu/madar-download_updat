@@ -8,6 +8,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.example.core.model.TeacherChatMessage
+import com.example.core.model.TeacherMessageThread
 import com.example.core.model.TeacherMessageAttachment
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,6 +38,19 @@ internal data class TeacherChatLocalPayload(
     val isRead: Boolean = false,
     val clientRequestId: String? = null,
     val state: String = "SENT",
+)
+
+@Serializable
+internal data class TeacherChatLocalThreadPayload(
+    val threadId: String,
+    val familyStudentId: String,
+    val teacherStudentId: String,
+    val studentName: String,
+    val subjectName: String,
+    val status: String,
+    val lastMessagePreview: String,
+    val lastMessageAt: String,
+    val lastMessageAtEpochMillis: Long?,
 )
 
 @Serializable
@@ -72,6 +86,75 @@ object TeacherChatLocalStore {
             if (helper == null) helper = ChatDatabase(context.applicationContext)
         }
     }
+
+    suspend fun cacheThreads(teacherId: String, threads: List<TeacherMessageThread>) =
+        withContext(Dispatchers.IO) {
+            require(teacherId.isNotBlank())
+            val db = requireDatabase().writableDatabase
+            db.beginTransaction()
+            try {
+                threads.forEach { thread ->
+                    val payload = TeacherChatLocalThreadPayload(
+                        threadId = thread.id,
+                        familyStudentId = thread.familyStudentId,
+                        teacherStudentId = thread.teacherStudentId,
+                        studentName = thread.studentName,
+                        subjectName = thread.subjectName,
+                        status = thread.status,
+                        lastMessagePreview = thread.lastMessagePreview,
+                        lastMessageAt = thread.lastMessageAt,
+                        lastMessageAtEpochMillis = thread.lastMessageAtEpochMillis,
+                    )
+                    val values = ContentValues().apply {
+                        put("teacher_id", teacherId)
+                        put("thread_id", thread.id)
+                        put("updated_at_ms", System.currentTimeMillis())
+                        put("encrypted_payload", encryptPayload(json.encodeToString(payload).toByteArray(Charsets.UTF_8)))
+                    }
+                    db.insertWithOnConflict("teacher_chat_threads", null, values, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+
+    suspend fun getCachedThreads(teacherId: String): List<TeacherMessageThread> =
+        withContext(Dispatchers.IO) {
+            if (teacherId.isBlank()) return@withContext emptyList()
+            val cursor = requireDatabase().readableDatabase.query(
+                "teacher_chat_threads",
+                arrayOf("encrypted_payload"),
+                "teacher_id = ?",
+                arrayOf(teacherId),
+                null,
+                null,
+                "updated_at_ms DESC",
+            )
+            cursor.use {
+                buildList {
+                    while (it.moveToNext()) {
+                        val payload = runCatching {
+                            val clear = decryptPayloadBytes(it.getBlob(0))
+                            json.decodeFromString<TeacherChatLocalThreadPayload>(clear.decodeToString())
+                        }.getOrNull() ?: continue
+                        add(
+                            TeacherMessageThread(
+                                id = payload.threadId,
+                                familyStudentId = payload.familyStudentId,
+                                teacherStudentId = payload.teacherStudentId,
+                                studentName = payload.studentName,
+                                subjectName = payload.subjectName,
+                                status = payload.status,
+                                lastMessagePreview = payload.lastMessagePreview,
+                                lastMessageAt = payload.lastMessageAt,
+                                lastMessageAtEpochMillis = payload.lastMessageAtEpochMillis,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
 
     suspend fun cacheRemoteMessages(
         teacherId: String,
@@ -292,7 +375,10 @@ object TeacherChatLocalStore {
             .array()
     }
 
-    private fun decryptPayload(payload: ByteArray): TeacherChatLocalPayload {
+    private fun decryptPayload(payload: ByteArray): TeacherChatLocalPayload =
+        json.decodeFromString(decryptPayloadBytes(payload).decodeToString())
+
+    private fun decryptPayloadBytes(payload: ByteArray): ByteArray {
         require(payload.size > 1)
         val ivSize = payload[0].toInt() and 0xFF
         require(ivSize in 12..16 && payload.size > 1 + ivSize)
@@ -302,8 +388,7 @@ object TeacherChatLocalStore {
             getOrCreateKey(),
             GCMParameterSpec(TAG_BITS, payload.copyOfRange(1, 1 + ivSize)),
         )
-        val plain = cipher.doFinal(payload.copyOfRange(1 + ivSize, payload.size))
-        return json.decodeFromString(plain.decodeToString())
+        return cipher.doFinal(payload.copyOfRange(1 + ivSize, payload.size))
     }
 
     private fun getOrCreateKey(): SecretKey {
@@ -347,6 +432,18 @@ object TeacherChatLocalStore {
             db.execSQL("CREATE INDEX index_teacher_chat_thread ON $TABLE(teacher_id, thread_id, created_at_ms)")
             db.execSQL("CREATE INDEX index_teacher_chat_pending ON $TABLE(teacher_id, state, created_at_ms)")
             db.execSQL("CREATE INDEX index_teacher_chat_request ON $TABLE(teacher_id, client_request_id)")
+            db.execSQL(
+                """
+                CREATE TABLE teacher_chat_threads (
+                    teacher_id TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    updated_at_ms INTEGER NOT NULL,
+                    encrypted_payload BLOB NOT NULL,
+                    PRIMARY KEY (teacher_id, thread_id)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX index_teacher_chat_threads_updated ON teacher_chat_threads(teacher_id, updated_at_ms)")
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
