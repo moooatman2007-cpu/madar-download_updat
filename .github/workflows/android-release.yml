@@ -2,6 +2,17 @@ name: Manual Android Release Bundle
 
 on:
   workflow_dispatch:
+    inputs:
+      version_code:
+        description: "Play versionCode; must exceed the last uploaded value"
+        required: true
+        type: string
+        default: "202612102"
+      version_name:
+        description: "User-visible versionName"
+        required: true
+        type: string
+        default: "1.0.1"
   push:
     branches: [main]
 
@@ -21,7 +32,8 @@ jobs:
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      VERSION_CODE: "202612101"
+      VERSION_CODE: ${{ inputs.version_code || '202612102' }}
+      VERSION_NAME: ${{ inputs.version_name || '1.0.1' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -38,7 +50,7 @@ jobs:
       - name: Validate required release secrets
         shell: bash
         run: |
-          required=(STORE_PASSWORD KEY_ALIAS ANDROID_KEYSTORE_BASE64)
+          required=(STORE_PASSWORD KEY_ALIAS ANDROID_KEYSTORE_BASE64 VERSION_CODE VERSION_NAME)
           missing=()
           for name in "${required[@]}"; do
             if [[ -z "${!name}" ]]; then missing+=("$name"); fi
