@@ -47,7 +47,7 @@ internal object TeacherRoomDatabaseEncryption {
          * This is the point at which the preserved plaintext recovery copy can be removed.
          */
         fun markRoomOpen() {
-            synchronized(lock) {
+            synchronized(TeacherRoomDatabaseEncryption.lock) {
                 TeacherRoomDatabaseEncryption.deleteSidecars(plaintextBackup)
                 if (plaintextBackup.exists() && !plaintextBackup.delete()) {
                     throw IllegalStateException(
@@ -157,7 +157,7 @@ internal object TeacherRoomDatabaseEncryption {
         }
 
         val random = ByteArray(PASSPHRASE_BYTES).also(SecureRandom()::nextBytes)
-        val passphrase = random.joinToString("") { byte -> "%02x".format(byte) }
+        val passphrase = random.joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
         random.fill(0)
         writeWrappedPassphrase(keyFile, passphrase)
         return passphrase
@@ -239,13 +239,13 @@ internal object TeacherRoomDatabaseEncryption {
     }
 
     private fun isPlaintextDatabase(file: File): Boolean {
-        if (!file.exists() || file.length() == 0L) return file.exists()
+        if (!file.exists()) return false
         return runCatching {
             val database = SQLCipherDatabase.openDatabase(
                 file.absolutePath,
                 "",
                 null,
-                SQLCipherDatabase.OPEN_READWRITE,
+                SQLCipherDatabase.OPEN_READWRITE or SQLCipherDatabase.CREATE_IF_NECESSARY,
                 null,
             )
             try {
@@ -293,7 +293,7 @@ internal object TeacherRoomDatabaseEncryption {
             sourceFile.absolutePath,
             "",
             null,
-            SQLCipherDatabase.OPEN_READWRITE,
+            SQLCipherDatabase.OPEN_READWRITE or SQLCipherDatabase.CREATE_IF_NECESSARY,
             null,
         )
         val sourceVersion: Int
