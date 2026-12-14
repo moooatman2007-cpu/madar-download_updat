@@ -7,6 +7,8 @@ pluginManagement {
         includeGroupByRegex("androidx.*")
       }
     }
+    // Use Google's Maven Central mirror first to avoid shared-runner HTTP 429 throttling.
+    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
     mavenCentral()
     gradlePluginPortal()
   }
@@ -18,6 +20,8 @@ dependencyResolutionManagement {
   repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
   repositories {
     google()
+    // Mirror Maven Central before the canonical endpoint to reduce transient HTTP 429 failures.
+    maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
     mavenCentral()
   }
 }
