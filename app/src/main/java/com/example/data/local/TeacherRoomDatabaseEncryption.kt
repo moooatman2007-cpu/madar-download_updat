@@ -3,7 +3,6 @@ package com.example.data.local
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import android.util.Base64
 import net.zetetic.database.sqlcipher.SQLiteDatabase as SQLCipherDatabase
 import java.io.File
 import java.io.FileOutputStream
@@ -49,13 +48,12 @@ internal object TeacherRoomDatabaseEncryption {
          */
         fun markRoomOpen() {
             synchronized(lock) {
-                deleteSidecars(plaintextBackup)
+                TeacherRoomDatabaseEncryption.deleteSidecars(plaintextBackup)
                 if (plaintextBackup.exists() && !plaintextBackup.delete()) {
                     throw IllegalStateException(
                         "Encrypted Room database is open, but its plaintext migration backup could not be removed."
                     )
                 }
-                deleteSidecars(databaseFile)
             }
         }
     }
