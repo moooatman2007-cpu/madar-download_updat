@@ -10,6 +10,7 @@ import android.util.Base64
 import com.example.core.model.TeacherChatMessage
 import com.example.core.model.TeacherMessageThread
 import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.TeacherMessageReaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -24,6 +25,13 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 @Serializable
+internal data class TeacherChatLocalReaction(
+    val emoji: String,
+    val count: Int,
+    val reactedByMe: Boolean,
+)
+
+@Serializable
 internal data class TeacherChatLocalPayload(
     val messageId: String,
     val threadId: String,
@@ -36,6 +44,7 @@ internal data class TeacherChatLocalPayload(
     val attachmentMimeType: String? = null,
     val attachmentBytesBase64: String? = null,
     val isRead: Boolean = false,
+    val reactions: List<TeacherChatLocalReaction> = emptyList(),
     val clientRequestId: String? = null,
     val state: String = "SENT",
 )
@@ -177,6 +186,13 @@ object TeacherChatLocalStore {
                     attachmentName = message.attachmentName,
                     attachmentMimeType = message.attachmentMimeType,
                     isRead = message.isRead,
+                    reactions = message.reactions.map { reaction ->
+                        TeacherChatLocalReaction(
+                            emoji = reaction.emoji,
+                            count = reaction.count,
+                            reactedByMe = reaction.reactedByMe,
+                        )
+                    },
                     clientRequestId = message.clientRequestId,
                     state = "SENT",
                 )
@@ -358,6 +374,13 @@ object TeacherChatLocalStore {
         attachmentName = attachmentName,
         isRead = isRead,
         attachmentMimeType = attachmentMimeType,
+        reactions = reactions.map { reaction ->
+            TeacherMessageReaction(
+                emoji = reaction.emoji,
+                count = reaction.count,
+                reactedByMe = reaction.reactedByMe,
+            )
+        },
         createdAtEpochMillis = createdAtEpochMillis,
         clientRequestId = clientRequestId,
         isPending = state == "PENDING" || state == "FAILED",
