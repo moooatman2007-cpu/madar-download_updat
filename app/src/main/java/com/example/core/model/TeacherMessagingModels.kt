@@ -28,6 +28,14 @@ data class TeacherFamilyMessageDto(
     @SerialName("created_at") val createdAt: String,
 )
 
+@Serializable
+data class TeacherMessageReactionDto(
+    @SerialName("message_id") val messageId: String,
+    val reaction: String,
+    @SerialName("reaction_count") val reactionCount: Int,
+    @SerialName("reacted_by_me") val reactedByMe: Boolean,
+)
+
 data class TeacherMessageThread(
     val id: String,
     val familyStudentId: String,
@@ -42,6 +50,12 @@ data class TeacherMessageThread(
     val isOpen: Boolean get() = status.equals("open", ignoreCase = true)
 }
 
+data class TeacherMessageReaction(
+    val emoji: String,
+    val count: Int,
+    val reactedByMe: Boolean,
+)
+
 data class TeacherChatMessage(
     val id: String,
     val senderRole: String,
@@ -50,6 +64,8 @@ data class TeacherChatMessage(
     val attachmentPath: String? = null,
     val attachmentName: String? = null,
     val isRead: Boolean = false,
+    val attachmentMimeType: String? = null,
+    val reactions: List<TeacherMessageReaction> = emptyList(),
 ) {
     val isFromTeacher: Boolean get() = senderRole.equals("TEACHER", ignoreCase = true)
 }
@@ -63,8 +79,15 @@ data class TeacherMessageAttachment(
     fun isAllowed(): Boolean =
         mimeType.lowercase() in ALLOWED_MIME_TYPES && bytes.isNotEmpty() && bytes.size <= MAX_BYTES
 
+    val isAudio: Boolean get() = mimeType.lowercase().startsWith("audio/")
+
     companion object {
-        const val MAX_BYTES = 5_242_880
-        val ALLOWED_MIME_TYPES = setOf("image/jpeg", "image/png", "image/webp", "application/pdf")
+        const val MAX_BYTES = 26_214_400
+        val ALLOWED_MIME_TYPES = setOf(
+            "image/jpeg", "image/png", "image/webp", "application/pdf",
+            "audio/mp4", "audio/aac", "audio/ogg", "audio/webm",
+            "audio/mpeg", "audio/3gpp", "audio/amr",
+            "video/mp4", "video/webm",
+        )
     }
 }

@@ -3,11 +3,13 @@ package com.example.ui.navigation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.Assessment
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Menu
@@ -87,5 +89,6 @@ enum class BottomNavTab(
     STUDENTS("students", "الطلاب", Icons.Filled.Groups, Icons.Outlined.Groups),
     REPORTS(Screen.Reports.route, "التقارير", Icons.Filled.Assessment, Icons.Outlined.Assessment),
     PAYMENTS(Screen.Payments.route, "التحصيلات", Icons.Filled.AccountBalanceWallet, Icons.Outlined.AccountBalanceWallet),
+    MESSAGES(Screen.Messages.route, "الرسائل", Icons.Filled.ChatBubbleOutline, Icons.Outlined.ChatBubbleOutline),
     MORE(Screen.More.route, "المزيد", Icons.Filled.Menu, Icons.Outlined.Menu)
 }

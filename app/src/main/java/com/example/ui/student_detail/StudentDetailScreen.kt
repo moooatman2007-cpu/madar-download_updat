@@ -1,6 +1,10 @@
 package com.example.ui.student_detail
 
 import android.widget.Toast
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
@@ -33,8 +37,10 @@ import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.Timeline
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -47,6 +53,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -65,7 +72,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -248,6 +257,22 @@ fun StudentDetailScreen(
                                     overflowExpanded = false
                                     onNavigateToEdit(studentId)
                                 }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("إصدار كود ربط ولي الأمر") },
+                                leadingIcon = {
+                                    if (uiState.isCreatingFamilyInvitation) {
+                                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                },
+                                enabled = !uiState.isCreatingFamilyInvitation && uiState.familyLinkInvitation == null,
+                                onClick = {
+                                    overflowExpanded = false
+                                    viewModel.createFamilyLinkInvitation(studentId)
+                                },
+                                modifier = Modifier.testTag("detail_create_family_invitation")
                             )
                             HorizontalDivider()
                             DropdownMenuItem(
@@ -841,6 +866,69 @@ fun StudentDetailScreen(
                 pdfPinError = null
                 pdfPinLockoutSeconds = 0L
             }
+        )
+    }
+
+    uiState.familyLinkInvitation?.let { invitation ->
+        val studentName = uiState.student?.fullName ?: "الطالب"
+        val shareText = "مرحبًا، هذا كود ربط الطالب $studentName بتطبيق مدار Family:\n\n${invitation.inviteCode}\n\nالكود صالح لمدة 72 ساعة. افتح Madar Family ثم اختر «إضافة ابن وربط المدرسين» وأدخل الكود. لا تشارك الكود إلا مع ولي الأمر المعني."
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissFamilyLinkInvitation() },
+            title = { Text("كود ربط ولي الأمر", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("أرسل هذا الكود لولي أمر $studentName لربط حسابه بسجل الطالب في مدار Family.")
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = invitation.inviteCode,
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.sp,
+                            ),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Text(
+                        "الكود صالح لمدة 72 ساعة ويُستخدم لربط هذا الطالب فقط. يظهر هنا بعد إصداره ولا يمكن استرجاع نصه من قاعدة البيانات لاحقًا.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (clipboard != null) {
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Madar Family code", invitation.inviteCode))
+                                Toast.makeText(context, "تم نسخ كود الربط", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) { Text("نسخ الكود") }
+                    TextButton(
+                        onClick = {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareText)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(sendIntent, "مشاركة كود ربط ولي الأمر"))
+                            }.onFailure {
+                                Toast.makeText(context, "تعذر فتح قائمة المشاركة.", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) { Text("مشاركة") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissFamilyLinkInvitation() }) { Text("إغلاق") }
+            },
         )
     }
 }

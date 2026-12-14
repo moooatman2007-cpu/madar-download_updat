@@ -7,6 +7,7 @@ import com.example.core.model.InsertStudentRequest
 import com.example.core.model.SoftDeleteStudentRequest
 import com.example.core.model.RestoreStudentRequest
 import com.example.core.model.Student
+import com.example.core.model.StudentLinkInvitation
 import com.example.core.model.SupabaseStudentInsertDto
 import com.example.core.model.SyncResult
 import com.example.core.model.TeacherStats
@@ -23,9 +24,12 @@ import com.example.data.local.mapper.toEntity
 import com.example.data.sync.OutboxSyncScheduler
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.postgrest.rpc
 import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -201,6 +205,44 @@ class SupabaseStudentRepository(
             mutable.add(0, student)
         }
         _sessionStudents.value = teacherId to mutable
+    }
+
+    override suspend fun createStudentLinkInvitation(
+        studentId: String,
+        ttlHours: Int,
+    ): Result<StudentLinkInvitation> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        if (SupabaseClientProvider.mockTeacherId != null) {
+            return@withContext Result.failure(IllegalStateException("أكمل تسجيل الدخول بحساب المدرس الحقيقي لإصدار كود ربط الأسرة."))
+        }
+        if (studentId.isBlank() || ttlHours !in 1..720) {
+            return@withContext Result.failure(IllegalArgumentException("بيانات كود الربط غير صالحة."))
+        }
+
+        try {
+            val response = SupabaseClientProvider.client.postgrest.rpc(
+                "create_student_link_invitation",
+                parameters = buildJsonObject {
+                    put("p_teacher_student_id", studentId)
+                    put("p_ttl_hours", ttlHours)
+                },
+            ).decodeList<StudentLinkInvitation>().singleOrNull()
+                ?: throw IllegalStateException("لم يرجع الخادم كود دعوة صالحًا.")
+
+            if (!sessionActiveChecker(teacherId) || teacherIdProvider() != teacherId) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء إصدار كود الربط."))
+            }
+            if (response.inviteCode.isBlank() || response.invitationId.isBlank()) {
+                return@withContext Result.failure(IllegalStateException("استجابة كود الربط غير مكتملة."))
+            }
+            Result.success(response)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseStudentRepo", "createStudentLinkInvitation failed: ${e.javaClass.simpleName}", e)
+            Result.failure(e)
+        }
     }
 
     override suspend fun refreshStudents(): Result<List<Student>> = withContext(ioDispatcher) {

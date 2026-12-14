@@ -70,24 +70,27 @@ class BottomNavigationPaymentsTest {
     val composeTestRule = createComposeRule()
 
     @Test
-    fun bottomNavTabs_hasFiveItemsInExpectedRightToLeftOrder() {
+    fun bottomNavTabs_hasSixItemsIncludingMessagesInExpectedRightToLeftOrder() {
         val tabs = BottomNavTab.entries
-        assertEquals(5, tabs.size)
+        assertEquals(6, tabs.size)
         assertEquals(
             listOf(
                 BottomNavTab.HOME,
                 BottomNavTab.STUDENTS,
                 BottomNavTab.REPORTS,
                 BottomNavTab.PAYMENTS,
+                BottomNavTab.MESSAGES,
                 BottomNavTab.MORE
             ),
             tabs
         )
         assertEquals(
-            listOf("الرئيسية", "الطلاب", "التقارير", "التحصيلات", "المزيد"),
+            listOf("الرئيسية", "الطلاب", "التقارير", "التحصيلات", "الرسائل", "المزيد"),
             tabs.map { it.titleAr }
         )
         assertEquals(Screen.Payments.route, BottomNavTab.PAYMENTS.route)
+        assertEquals(Screen.Messages.route, BottomNavTab.MESSAGES.route)
+        assertTrue(isBottomNavTabSelected(BottomNavTab.MESSAGES, Screen.Messages.route))
 
         assertTrue(isBottomNavTabSelected(BottomNavTab.PAYMENTS, Screen.Payments.route))
         assertFalse(isBottomNavTabSelected(BottomNavTab.HOME, Screen.Payments.route))
@@ -95,7 +98,7 @@ class BottomNavigationPaymentsTest {
     }
 
     @Test
-    fun bottomNavigationBar_rendersFiveEqualNonOverlappingTabsInRtlOnSmallScreen() {
+    fun bottomNavigationBar_rendersSixEqualNonOverlappingTabsInRtlOnSmallScreen() {
         composeTestRule.setContent {
             StudentManagerTheme {
                 CompositionLocalProvider(LocalDensity provides Density(density = 1f, fontScale = 1.3f)) {
@@ -115,30 +118,33 @@ class BottomNavigationPaymentsTest {
         val studentsNode = composeTestRule.onNodeWithTag("nav_tab_students").assertIsDisplayed()
         val reportsNode = composeTestRule.onNodeWithTag("nav_tab_reports").assertIsDisplayed()
         val paymentsNode = composeTestRule.onNodeWithTag("nav_tab_payments").assertIsDisplayed().assertIsSelected()
+        val messagesNode = composeTestRule.onNodeWithTag("nav_tab_messages").assertIsDisplayed()
         val moreNode = composeTestRule.onNodeWithTag("nav_tab_more").assertIsDisplayed()
 
-        listOf("الرئيسية", "الطلاب", "التقارير", "التحصيلات", "المزيد").forEach { label ->
+        listOf("الرئيسية", "الطلاب", "التقارير", "التحصيلات", "الرسائل", "المزيد").forEach { label ->
             composeTestRule.onNodeWithText(label).assertIsDisplayed()
         }
 
-        // In RTL, index 0 (الرئيسية) is on the far right and index 4 (المزيد) is on the far left
+        // In RTL, index 0 (الرئيسية) is on the far right and index 5 (المزيد) is on the far left
         val homeBounds = homeNode.getBoundsInRoot()
         val studentsBounds = studentsNode.getBoundsInRoot()
         val reportsBounds = reportsNode.getBoundsInRoot()
         val paymentsBounds = paymentsNode.getBoundsInRoot()
+        val messagesBounds = messagesNode.getBoundsInRoot()
         val moreBounds = moreNode.getBoundsInRoot()
 
         assertTrue("Home must be to the right of Students in RTL", homeBounds.left >= studentsBounds.right - 0.5.dp)
         assertTrue("Students must be to the right of Reports in RTL", studentsBounds.left >= reportsBounds.right - 0.5.dp)
         assertTrue("Reports must be to the right of Payments in RTL", reportsBounds.left >= paymentsBounds.right - 0.5.dp)
-        assertTrue("Payments must be to the right of More in RTL", paymentsBounds.left >= moreBounds.right - 0.5.dp)
+        assertTrue("Payments must be to the right of Messages in RTL", paymentsBounds.left >= messagesBounds.right - 0.5.dp)
+        assertTrue("Messages must be to the right of More in RTL", messagesBounds.left >= moreBounds.right - 0.5.dp)
 
-        // All five items should share width equally
-        val widths = listOf(homeBounds, studentsBounds, reportsBounds, paymentsBounds, moreBounds)
+        // All six items should share width equally
+        val widths = listOf(homeBounds, studentsBounds, reportsBounds, paymentsBounds, messagesBounds, moreBounds)
             .map { (it.right - it.left).value }
         val minWidth = widths.min()
         val maxWidth = widths.max()
-        assertTrue("All 5 tabs must be evenly distributed (widths=$widths)", maxWidth - minWidth <= 2f)
+        assertTrue("All 6 tabs must be evenly distributed (widths=$widths)", maxWidth - minWidth <= 2f)
     }
 
     @Test
@@ -188,7 +194,7 @@ class BottomNavigationPaymentsTest {
     }
 
     @Test
-    fun navigation_switchesAcrossAllFiveTabs_opensPaymentsAndHandlesBack() {
+    fun navigation_switchesAcrossAllSixTabs_includingMessagesAndPayments() {
         val homeViewModel = createTestHomeViewModel()
         val monitoringViewModel = SystemMonitoringViewModel(
             repository = object : SystemMonitoringRepository {
@@ -268,6 +274,11 @@ class BottomNavigationPaymentsTest {
                                 viewModel = paymentViewModel
                             )
                         }
+                        composable(Screen.Messages.route) {
+                            Box(Modifier.fillMaxSize().testTag("stub_messages_screen")) {
+                                Text("صندوق الرسائل")
+                            }
+                        }
                         composable(Screen.More.route) {
                             Box(Modifier.fillMaxSize().testTag("stub_more_screen")) {
                                 Text("شاشة المزيد")
@@ -308,6 +319,13 @@ class BottomNavigationPaymentsTest {
         composeTestRule.onNodeWithTag("payments_students_list")
             .performScrollToNode(hasTestTag("payments_overdue_filter"))
         composeTestRule.onNodeWithTag("payments_overdue_filter").assertIsDisplayed()
+
+        // Switch to Messages
+        composeTestRule.onNodeWithTag("nav_tab_messages").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(Screen.Messages.route, activeRoute)
+        composeTestRule.onNodeWithTag("stub_messages_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("nav_tab_messages").assertIsSelected()
 
         // Switch to More
         composeTestRule.onNodeWithTag("nav_tab_more").performClick()

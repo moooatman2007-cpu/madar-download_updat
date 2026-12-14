@@ -17,6 +17,7 @@ import com.example.core.model.PaymentTransaction
 import com.example.core.model.Recitation
 import com.example.core.model.RecitationSummary
 import com.example.core.model.Student
+import com.example.core.model.StudentLinkInvitation
 import com.example.core.model.StudentMonthlyPerformance
 import com.example.data.repository.AttendanceRepository
 import com.example.data.repository.ExamRepository
@@ -156,7 +157,9 @@ data class StudentDetailUiState(
     val showDeleteBottomSheet: Boolean = false,
     val error: String? = null,
     val isOfflineError: Boolean = false,
-    val isSaving: Boolean = false
+    val isSaving: Boolean = false,
+    val isCreatingFamilyInvitation: Boolean = false,
+    val familyLinkInvitation: StudentLinkInvitation? = null
 )
 
 sealed class StudentDetailEvent {
@@ -1805,6 +1808,45 @@ class StudentDetailViewModel(
                 _events.emit(StudentDetailEvent.ShowMessage(errorMsg))
             }
         }
+    }
+
+    fun createFamilyLinkInvitation(studentId: String) {
+        val current = _uiState.value
+        if (current.isCreatingFamilyInvitation || current.familyLinkInvitation != null) return
+        if (current.student?.studentId != studentId) {
+            viewModelScope.launch {
+                _events.emit(StudentDetailEvent.ShowMessage("تعذر التحقق من سجل الطالب الحالي."))
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingFamilyInvitation = true) }
+            try {
+                val result = studentRepository.createStudentLinkInvitation(studentId, ttlHours = 72)
+                result.onSuccess { invitation ->
+                    _uiState.update { it.copy(familyLinkInvitation = invitation) }
+                    _events.emit(StudentDetailEvent.ShowMessage("تم إصدار كود ربط ولي الأمر. شاركه مع الأسرة المعنية فقط."))
+                }.onFailure { error ->
+                    val raw = error.message.orEmpty()
+                    val message = when {
+                        raw.contains("already linked", ignoreCase = true) ||
+                            raw.contains("pending verification", ignoreCase = true) ->
+                            "هذا الطالب مرتبط بالفعل أو لديه طلب ربط قيد الانتظار."
+                        raw.contains("not authorized", ignoreCase = true) ->
+                            "ليس لديك صلاحية إصدار كود لهذا الطالب."
+                        else -> error.toArabicErrorMessage()
+                    }
+                    _events.emit(StudentDetailEvent.ShowMessage(message))
+                }
+            } finally {
+                _uiState.update { it.copy(isCreatingFamilyInvitation = false) }
+            }
+        }
+    }
+
+    fun dismissFamilyLinkInvitation() {
+        _uiState.update { it.copy(familyLinkInvitation = null) }
     }
 
     fun assignGroup(groupId: String?) {

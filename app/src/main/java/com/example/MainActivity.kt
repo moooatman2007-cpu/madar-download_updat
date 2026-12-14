@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.net.Uri
 import android.util.Log
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -20,9 +21,11 @@ import com.example.data.auth.DeepLinkAuthHandler
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.ThemeMode
 import com.example.ui.navigation.MainAppNavigation
+import kotlinx.coroutines.flow.MutableSharedFlow
 import com.example.ui.theme.StudentManagerTheme
 
 class MainActivity : ComponentActivity() {
+    private val notificationNavigationIntents = MutableSharedFlow<Intent>(replay = 1, extraBufferCapacity = 1)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -38,6 +41,7 @@ class MainActivity : ComponentActivity() {
         requestNotificationPermissionIfNeeded()
 
         handleAuthIntent(intent)
+        forwardNotificationNavigation(intent)
 
         setContent {
             val themeMode by RepositoryProvider.settingsRepository.getThemeMode()
@@ -45,7 +49,7 @@ class MainActivity : ComponentActivity() {
 
             StudentManagerTheme(themeMode = themeMode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    MainAppNavigation()
+                    MainAppNavigation(incomingNotificationIntents = notificationNavigationIntents)
                 }
             }
         }
@@ -55,6 +59,17 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleAuthIntent(intent)
+        forwardNotificationNavigation(intent)
+    }
+
+    private fun forwardNotificationNavigation(incomingIntent: Intent?) {
+        val source = incomingIntent ?: return
+        val uri = source.data
+            ?: source.getStringExtra("deep_link")?.let(Uri::parse)
+            ?: source.getStringExtra("fcm_deep_link")?.let(Uri::parse)
+            ?: return
+        if (uri.scheme != "madar" || uri.host != "teacher" || uri.pathSegments.firstOrNull() != "messages") return
+        notificationNavigationIntents.tryEmit(Intent(source).apply { data = uri })
     }
 
     private fun requestNotificationPermissionIfNeeded() {

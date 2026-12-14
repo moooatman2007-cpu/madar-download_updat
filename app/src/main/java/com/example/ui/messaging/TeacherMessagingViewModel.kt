@@ -3,13 +3,19 @@ package com.example.ui.messaging
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.TeacherChatMessage
 import com.example.core.model.TeacherMessageThread
+import com.example.data.SupabaseClientProvider
+import com.example.data.TeacherChatRealtimeObserver
 import com.example.data.repository.TeacherMessagingRepository
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import java.util.UUID
 
 data class TeacherMessagingUiState(
     val threads: List<TeacherMessageThread> = emptyList(),
@@ -91,19 +97,81 @@ class TeacherMessagingViewModel(
         }
     }
 
+    private var realtimeThreadId: String? = null
+    private var realtimeJob: Job? = null
+    private var threadRefreshJob: Job? = null
+
+    private fun updateThread(threadId: String, transform: (TeacherMessageThread) -> TeacherMessageThread) {
+        _uiState.update { current ->
+            val thread = current.selectedThread?.takeIf { it.id == threadId }
+                ?: current.threads.firstOrNull { it.id == threadId }
+                ?: return@update current
+            val updated = transform(thread)
+            current.copy(
+                threads = current.threads.upsert(updated),
+                selectedThread = if (current.selectedThread?.id == threadId) updated else current.selectedThread,
+            )
+        }
+    }
+
+    fun startRealtimeThread(threadId: String) {
+        if (threadId.isBlank() || SupabaseClientProvider.baseUrl.contains("placeholder", ignoreCase = true)) return
+        if (realtimeThreadId == threadId && realtimeJob?.isActive == true) return
+        realtimeJob?.cancel()
+        realtimeThreadId = threadId
+        realtimeJob = TeacherChatRealtimeObserver.observe(
+            client = SupabaseClientProvider.client,
+            threadId = threadId,
+            scope = viewModelScope,
+            onChanged = { refreshThread(threadId) },
+        )
+    }
+
+    fun stopRealtimeThread(threadId: String) {
+        if (realtimeThreadId != threadId) return
+        realtimeJob?.cancel()
+        realtimeJob = null
+        realtimeThreadId = null
+    }
+
     fun refreshThread(threadId: String) {
-        if (_uiState.value.isSending) return
+        val currentThread = _uiState.value.selectedThread?.takeIf { it.id == threadId }
+            ?: _uiState.value.threads.firstOrNull { it.id == threadId }
+            ?: return
+        threadRefreshJob?.cancel()
         val generation = sessionGeneration
-        viewModelScope.launch {
-            repository.getThread(threadId).onSuccess { thread ->
-                if (generation != sessionGeneration) return@launch
-                _uiState.update { current ->
-                    current.copy(
-                        threads = current.threads.upsert(thread),
-                        selectedThread = if (current.selectedThread?.id == threadId) thread else current.selectedThread,
-                    )
+        threadRefreshJob = viewModelScope.launch {
+            // A message and its related state can emit adjacent Realtime events; coalesce them.
+            delay(100)
+            repository.getThreadMessages(threadId).onSuccess { messages ->
+                if (generation != sessionGeneration) return@onSuccess
+                updateThread(threadId) { current ->
+                    val localPending = current.messages.filter { local ->
+                        local.id.startsWith("local-") &&
+                            messages.none { remote ->
+                                remote.senderRole == local.senderRole && remote.body == local.body
+                            }
+                    }
+                    current.copy(messages = messages + localPending)
+                }
+            }.onFailure { error ->
+                if (generation == sessionGeneration) {
+                    _uiState.update { it.copy(errorMessage = error.message ?: "تعذر تحديث المحادثة.") }
                 }
             }
+        }
+    }
+
+    fun toggleReaction(threadId: String, messageId: String, emoji: String) {
+        val generation = sessionGeneration
+        viewModelScope.launch {
+            repository.toggleReaction(messageId, emoji)
+                .onFailure { error ->
+                    if (generation == sessionGeneration) {
+                        _uiState.update { it.copy(errorMessage = error.message ?: "تعذر حفظ التفاعل.") }
+                    }
+                }
+            // Realtime updates the current thread after the RPC; avoid a second history read.
         }
     }
 
@@ -116,29 +184,51 @@ class TeacherMessagingViewModel(
             return
         }
 
+        val attachment = current.selectedAttachment
+        val messageBody = body.trim().ifBlank { if (attachment?.isAudio == true) "رسالة صوتية" else "مرفق" }
+        val localId = "local-${UUID.randomUUID()}"
+        updateThread(thread.id) { selected ->
+            selected.copy(
+                lastMessagePreview = messageBody,
+                lastMessageAt = "الآن",
+                messages = selected.messages + TeacherChatMessage(
+                    id = localId,
+                    senderRole = "TEACHER",
+                    body = messageBody,
+                    createdAt = "الآن",
+                    attachmentName = attachment?.fileName,
+                    attachmentMimeType = attachment?.mimeType,
+                ),
+            )
+        }
         val generation = sessionGeneration
         _uiState.update { it.copy(isSending = true, errorMessage = null) }
         viewModelScope.launch {
             try {
-                repository.sendReply(thread.id, body, current.selectedAttachment)
-                .onSuccess { messageId ->
-                    if (generation != sessionGeneration) return@launch
-                    _uiState.update { it.copy(selectedAttachment = null, lastSentMessageId = messageId) }
-                    repository.getThread(thread.id).onSuccess { refreshed ->
-                        _uiState.update { state ->
-                            state.copy(
-                                threads = state.threads.upsert(refreshed),
-                                selectedThread = refreshed,
+                repository.sendReply(thread.id, messageBody, attachment)
+                    .onSuccess { messageId ->
+                        if (generation != sessionGeneration) return@onSuccess
+                        updateThread(thread.id) { selected ->
+                            selected.copy(
+                                lastMessagePreview = messageBody,
+                                messages = selected.messages.map { message ->
+                                    if (message.id == localId) {
+                                        message.copy(id = messageId, createdAt = "الآن")
+                                    } else message
+                                },
                             )
                         }
+                        _uiState.update { it.copy(selectedAttachment = null, lastSentMessageId = messageId) }
                     }
-                }
-                .onFailure { error ->
-                    if (generation != sessionGeneration) return@launch
-                    _uiState.update {
-                        it.copy(errorMessage = error.message ?: "تعذر إرسال الرد. حاول مرة أخرى.")
+                    .onFailure { error ->
+                        if (generation != sessionGeneration) return@onFailure
+                        updateThread(thread.id) { selected ->
+                            selected.copy(messages = selected.messages.filterNot { it.id == localId })
+                        }
+                        _uiState.update {
+                            it.copy(errorMessage = error.message ?: "تعذر إرسال الرد. حاول مرة أخرى.")
+                        }
                     }
-                }
             } finally {
                 if (generation == sessionGeneration) {
                     _uiState.update { it.copy(isSending = false) }
@@ -152,10 +242,13 @@ class TeacherMessagingViewModel(
             _uiState.update { it.copy(selectedAttachment = attachment, errorMessage = null) }
         } else {
             _uiState.update {
-                it.copy(errorMessage = "الملف غير مسموح. استخدم صورة JPG أو PNG أو WEBP أو PDF بحجم لا يتجاوز 5 ميجابايت.")
+                it.copy(errorMessage = "الملف غير مسموح. أرفق صورة أو PDF أو تسجيلًا صوتيًا أو فيديو حتى 25 ميجابايت.")
             }
         }
     }
+
+    suspend fun resolveAttachmentUrl(storagePath: String): String? =
+        repository.createSignedAttachmentUrl(storagePath).getOrNull()
 
     fun openAttachment(storagePath: String) {
         viewModelScope.launch {
