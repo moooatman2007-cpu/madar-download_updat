@@ -617,6 +617,9 @@ dependencies {
   implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
+  // Encrypt the full local teacher Room database; the passphrase is wrapped by Android Keystore.
+  implementation("net.zetetic:sqlcipher-android:4.21.0@aar")
+  implementation("androidx.sqlite:sqlite:2.7.0")
   implementation(libs.coil.compose)
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.messaging)
