@@ -1,7 +1,9 @@
 package com.example.data.local
 
 import android.content.Context
+import android.os.Build
 import androidx.room.Room
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
 
 object DatabaseProvider {
@@ -21,6 +23,28 @@ object DatabaseProvider {
             instance?.let { return it }
             val ctx = appContext
                 ?: throw IllegalStateException("DatabaseProvider not initialized. Call DatabaseProvider.init(context) first.")
+
+            // Robolectric runs on the host JVM and has no Android SQLCipher native library.
+            // Keep unit tests isolated on framework SQLite; real Android devices (including emulators)
+            // never take this branch and must use SQLCipher + Android Keystore below.
+            if (Build.FINGERPRINT.contains("robolectric", ignoreCase = true)) {
+                val testDatabase = Room.databaseBuilder(
+                    ctx,
+                    AppDatabase::class.java,
+                    DATABASE_NAME,
+                )
+                    .openHelperFactory(FrameworkSQLiteOpenHelperFactory())
+                    .addMigrations(
+                        AppDatabase.MIGRATION_1_2,
+                        AppDatabase.MIGRATION_2_3,
+                        AppDatabase.MIGRATION_3_4,
+                        AppDatabase.MIGRATION_4_5,
+                    )
+                    .build()
+                testDatabase.openHelper.writableDatabase
+                instance = testDatabase
+                return testDatabase
+            }
 
             // Encrypt/migrate the existing local Room file before Room can open it.
             // If Keystore or SQLCipher is unavailable, fail closed and preserve the source file.
