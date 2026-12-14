@@ -101,7 +101,6 @@ class TeacherRoomDatabaseEncryptionTest {
 
         try {
             val prepared = TeacherRoomDatabaseEncryption.prepare(context, databaseName)
-            prepared.markRoomOpen()
             var wrongKeyRejected = false
             try {
                 val wrongKeyDb = SQLCipherDatabase.openDatabase(
