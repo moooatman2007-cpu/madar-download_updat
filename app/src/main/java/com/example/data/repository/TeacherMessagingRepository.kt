@@ -55,9 +55,15 @@ class TeacherMessagingRepository {
         // The RPC itself is teacher-scoped. Keep a second client-side guard against
         // accidental cross-teacher rows or a stale account after session switching.
         if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
-        rows.map { row ->
-            row.toDomain(subject)
-        }
+        val mappedThreads = rows.map { row -> row.toDomain(subject) }
+        TeacherChatLocalStore.cacheThreads(teacherId, mappedThreads)
+        mappedThreads
+    }.recoverCatching { error ->
+        if (!isConnectivityFailure(error)) throw error
+        val teacherId = activeTeacherId() ?: throw error
+        val cached = TeacherChatLocalStore.getCachedThreads(teacherId)
+        if (cached.isEmpty()) throw error
+        cached
     }
 
     suspend fun getThread(threadId: String): Result<TeacherMessageThread> = runCatching {
@@ -120,9 +126,17 @@ class TeacherMessagingRepository {
             message.toDomain().copy(reactions = reactionsByMessage[message.messageId].orEmpty())
         }
         TeacherChatLocalStore.cacheRemoteMessages(teacherId, threadId, mappedMessages)
-        threadDto.toDomain(subject).copy(
+        val mappedThread = threadDto.toDomain(subject)
+        TeacherChatLocalStore.cacheThreads(teacherId, listOf(mappedThread))
+        mappedThread.copy(
             messages = TeacherChatLocalStore.getThreadMessages(teacherId, threadId),
         )
+    }.recoverCatching { error ->
+        if (!isConnectivityFailure(error)) throw error
+        val teacherId = activeTeacherId() ?: throw error
+        val cached = TeacherChatLocalStore.getCachedThreads(teacherId)
+            .firstOrNull { it.id == threadId } ?: throw error
+        cached.copy(messages = TeacherChatLocalStore.getThreadMessages(teacherId, threadId))
     }
 
     /** Fetch only the active thread's messages/reactions; never reload the entire teacher inbox on Realtime. */
