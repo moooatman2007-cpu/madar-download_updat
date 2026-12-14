@@ -159,7 +159,9 @@ data class StudentDetailUiState(
     val isOfflineError: Boolean = false,
     val isSaving: Boolean = false,
     val isCreatingFamilyInvitation: Boolean = false,
-    val familyLinkInvitation: StudentLinkInvitation? = null
+    val familyLinkInvitation: StudentLinkInvitation? = null,
+    val isCreatingStudentRegistrationInvitation: Boolean = false,
+    val studentRegistrationInvitation: StudentLinkInvitation? = null
 )
 
 sealed class StudentDetailEvent {
@@ -1843,6 +1845,46 @@ class StudentDetailViewModel(
                 _uiState.update { it.copy(isCreatingFamilyInvitation = false) }
             }
         }
+    }
+
+    fun createStudentRegistrationInvitation(studentId: String) {
+        val current = _uiState.value
+        if (current.isCreatingStudentRegistrationInvitation || current.studentRegistrationInvitation != null) return
+        if (current.student?.studentId != studentId) {
+            viewModelScope.launch {
+                _events.emit(StudentDetailEvent.ShowMessage("تعذر التحقق من سجل الطالب الحالي."))
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCreatingStudentRegistrationInvitation = true) }
+            try {
+                val result = studentRepository.createStudentRegistrationInvitation(studentId, ttlHours = 72)
+                result.onSuccess { invitation ->
+                    _uiState.update { it.copy(studentRegistrationInvitation = invitation) }
+                    _events.emit(StudentDetailEvent.ShowMessage("تم إصدار كود تسجيل الطالب. شاركه مع الطالب نفسه فقط."))
+                }.onFailure { error ->
+                    val raw = error.message.orEmpty()
+                    val message = when {
+                        raw.contains("already has an independent account", ignoreCase = true) ->
+                            "هذا الطالب لديه حساب مستقل بالفعل."
+                        raw.contains("already linked to a parent account", ignoreCase = true) ->
+                            "هذا الطالب مرتبط بحساب ولي أمر، لكن يمكن إنشاء كود الطالب بعد مراجعة الربط الحالي."
+                        raw.contains("not authorized", ignoreCase = true) ->
+                            "ليس لديك صلاحية إصدار كود لهذا الطالب."
+                        else -> error.toArabicErrorMessage()
+                    }
+                    _events.emit(StudentDetailEvent.ShowMessage(message))
+                }
+            } finally {
+                _uiState.update { it.copy(isCreatingStudentRegistrationInvitation = false) }
+            }
+        }
+    }
+
+    fun dismissStudentRegistrationInvitation() {
+        _uiState.update { it.copy(studentRegistrationInvitation = null) }
     }
 
     fun dismissFamilyLinkInvitation() {

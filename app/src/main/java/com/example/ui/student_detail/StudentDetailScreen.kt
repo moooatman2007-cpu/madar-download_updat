@@ -259,6 +259,22 @@ fun StudentDetailScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("إصدار كود تسجيل الطالب") },
+                                leadingIcon = {
+                                    if (uiState.isCreatingStudentRegistrationInvitation) {
+                                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(Icons.Default.Share, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
+                                    }
+                                },
+                                enabled = !uiState.isCreatingStudentRegistrationInvitation && uiState.studentRegistrationInvitation == null,
+                                onClick = {
+                                    overflowExpanded = false
+                                    viewModel.createStudentRegistrationInvitation(studentId)
+                                },
+                                modifier = Modifier.testTag("detail_create_student_registration_invitation")
+                            )
+                            DropdownMenuItem(
                                 text = { Text("إصدار كود ربط ولي الأمر") },
                                 leadingIcon = {
                                     if (uiState.isCreatingFamilyInvitation) {
@@ -928,6 +944,68 @@ fun StudentDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.dismissFamilyLinkInvitation() }) { Text("إغلاق") }
+            },
+        )
+    }
+    uiState.studentRegistrationInvitation?.let { invitation ->
+        val studentName = uiState.student?.fullName ?: "الطالب"
+        val shareText = "مرحبًا $studentName، هذا كود تسجيلك في تطبيق مدار Family:\n\n${invitation.inviteCode}\n\nالكود صالح لمدة 72 ساعة ويُستخدم مرة واحدة. افتح مدار Family واختر «تسجيل الدخول كطالب» ثم «إنشاء حساب طالب بكود التسجيل»، وأدخل الكود مع بريدك الإلكتروني وكلمة المرور. لا تشارك الكود مع أي شخص آخر."
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissStudentRegistrationInvitation() },
+            title = { Text("كود تسجيل الطالب", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("أرسل هذا الكود إلى $studentName ليُنشئ حسابه بنفسه ويرتبط بسجله الدراسي مباشرة.")
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = invitation.inviteCode,
+                            modifier = Modifier.fillMaxWidth().padding(16.dp),
+                            style = MaterialTheme.typography.headlineSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 2.sp,
+                            ),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                    Text(
+                        "صالح لمدة 72 ساعة ولمرة واحدة فقط. هذا الكود خاص بالطالب، ولا يستبدل كود ربط ولي الأمر.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            if (clipboard != null) {
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Madar student registration code", invitation.inviteCode))
+                                Toast.makeText(context, "تم نسخ كود تسجيل الطالب", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) { Text("نسخ الكود") }
+                    TextButton(
+                        onClick = {
+                            val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareText)
+                            }
+                            runCatching {
+                                context.startActivity(Intent.createChooser(sendIntent, "مشاركة كود تسجيل الطالب"))
+                            }.onFailure {
+                                Toast.makeText(context, "تعذر فتح قائمة المشاركة.", Toast.LENGTH_SHORT).show()
+                            }
+                        },
+                    ) { Text("مشاركة") }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissStudentRegistrationInvitation() }) { Text("إغلاق") }
             },
         )
     }

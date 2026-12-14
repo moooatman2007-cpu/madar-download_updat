@@ -245,6 +245,44 @@ class SupabaseStudentRepository(
         }
     }
 
+    override suspend fun createStudentRegistrationInvitation(
+        studentId: String,
+        ttlHours: Int,
+    ): Result<StudentLinkInvitation> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+        if (SupabaseClientProvider.mockTeacherId != null) {
+            return@withContext Result.failure(IllegalStateException("أكمل تسجيل الدخول بحساب المدرس الحقيقي لإصدار كود تسجيل الطالب."))
+        }
+        if (studentId.isBlank() || ttlHours !in 1..720) {
+            return@withContext Result.failure(IllegalArgumentException("بيانات كود تسجيل الطالب غير صالحة."))
+        }
+
+        try {
+            val response = SupabaseClientProvider.client.postgrest.rpc(
+                "create_student_teacher_signup_invitation",
+                parameters = buildJsonObject {
+                    put("p_teacher_student_id", studentId)
+                    put("p_ttl_hours", ttlHours)
+                },
+            ).decodeList<StudentLinkInvitation>().singleOrNull()
+                ?: throw IllegalStateException("لم يرجع الخادم كود تسجيل صالحًا.")
+
+            if (!sessionActiveChecker(teacherId) || teacherIdProvider() != teacherId) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء إصدار كود تسجيل الطالب."))
+            }
+            if (response.inviteCode.isBlank() || response.invitationId.isBlank()) {
+                return@withContext Result.failure(IllegalStateException("استجابة كود تسجيل الطالب غير مكتملة."))
+            }
+            Result.success(response)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e("SupabaseStudentRepo", "createStudentRegistrationInvitation failed: ${e.javaClass.simpleName}", e)
+            Result.failure(e)
+        }
+    }
+
     override suspend fun refreshStudents(): Result<List<Student>> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
         if (teacherId == null) {
