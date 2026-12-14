@@ -225,17 +225,25 @@ class TeacherMessagingViewModel(
                 repository.sendReply(thread.id, messageBody, attachment)
                     .onSuccess { messageId ->
                         if (generation != sessionGeneration) return@onSuccess
+                        val isQueued = messageId.startsWith("queued:")
+                        val visibleMessageId = if (isQueued) {
+                            "local-" + messageId.removePrefix("queued:")
+                        } else {
+                            messageId
+                        }
                         updateThread(thread.id) { selected ->
-                            val alreadyPresent = selected.messages.any { it.id == messageId }
+                            val alreadyPresent = selected.messages.any { it.id == visibleMessageId }
                             val updatedMessages = if (alreadyPresent) {
-                                selected.messages.filterNot { it.clientRequestId == clientRequestId && it.id == localId }
+                                selected.messages.map { message ->
+                                    if (message.id == visibleMessageId) {
+                                        message.copy(isPending = isQueued)
+                                    } else message
+                                }.filterNot { it.clientRequestId == clientRequestId && it.id == localId && alreadyPresent }
                             } else {
                                 selected.messages.map { message ->
                                     if (message.clientRequestId == clientRequestId && message.id == localId) {
-                                        message.copy(id = messageId, isPending = false)
-                                    } else {
-                                        message
-                                    }
+                                        message.copy(id = visibleMessageId, isPending = isQueued)
+                                    } else message
                                 }
                             }
                             selected.copy(
@@ -243,7 +251,15 @@ class TeacherMessagingViewModel(
                                 messages = updatedMessages,
                             )
                         }
-                        _uiState.update { it.copy(selectedAttachment = null, lastSentMessageId = messageId) }
+                        _uiState.update {
+                            it.copy(
+                                selectedAttachment = null,
+                                lastSentMessageId = visibleMessageId,
+                                errorMessage = if (isQueued) {
+                                    "تم حفظ الرسالة ومرفقها مشفّرين على هذا الجهاز. سيتم إرسالهما تلقائيًا عند عودة الإنترنت."
+                                } else null,
+                            )
+                        }
                     }
                     .onFailure { error ->
                         if (generation != sessionGeneration) return@onFailure
