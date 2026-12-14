@@ -39,23 +39,7 @@ internal object TeacherRoomDatabaseEncryption {
 
     internal class PreparedDatabase internal constructor(
         val passphrase: String,
-        private val plaintextBackup: File,
-    ) {
-        /**
-         * Call only after Room has opened the encrypted database and completed its migrations.
-         * This is the point at which the preserved plaintext recovery copy can be removed.
-         */
-        fun markRoomOpen() {
-            synchronized(TeacherRoomDatabaseEncryption.lock) {
-                TeacherRoomDatabaseEncryption.deleteSidecars(plaintextBackup)
-                if (plaintextBackup.exists() && !plaintextBackup.delete()) {
-                    throw IllegalStateException(
-                        "Encrypted Room database is open, but its plaintext migration backup could not be removed."
-                    )
-                }
-            }
-        }
-    }
+    )
 
     fun prepare(context: Context, databaseName: String): PreparedDatabase = synchronized(lock) {
         System.loadLibrary("sqlcipher")
@@ -103,7 +87,25 @@ internal object TeacherRoomDatabaseEncryption {
             }
         }
 
-        PreparedDatabase(passphrase, plaintextBackup)
+        // The temporary plaintext rollback copy is needed only while the encrypted export
+        // is being validated and swapped. Once the encrypted file passes integrity verification,
+        // remove the plaintext copy before Room opens it. A later Room schema failure leaves a
+        // valid encrypted database that can be retried with the same Keystore key.
+        if (plaintextBackup.exists()) {
+            if (!isEncryptedDatabase(databaseFile, passphrase)) {
+                throw IllegalStateException(
+                    "An encrypted Room database was not verified; its plaintext recovery copy was preserved."
+                )
+            }
+            deleteSidecars(plaintextBackup)
+            if (!plaintextBackup.delete()) {
+                throw IllegalStateException(
+                    "The encrypted Room database is valid, but its temporary plaintext recovery copy could not be removed."
+                )
+            }
+        }
+
+        PreparedDatabase(passphrase)
     }
 
     private fun recoverInterruptedSwap(
