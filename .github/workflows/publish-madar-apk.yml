@@ -27,14 +27,14 @@ jobs:
     steps:
       - name: Validate selected release workflow run
         env:
-          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
-          RELEASE_RUN_ID: \${{ inputs.release_run_id }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_RUN_ID: ${{ inputs.release_run_id }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$RELEASE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::Release run ID must be numeric"; exit 1; }
-          [[ "\${{ inputs.tag_name }}" =~ ^v[0-9]+([.][0-9]+){1,2}$ ]] || { echo "::error::Tag must use vX.Y or vX.Y.Z format"; exit 1; }
-          response="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/\${GITHUB_REPOSITORY}/actions/runs/$RELEASE_RUN_ID")"
+          [[ "${{ inputs.tag_name }}" =~ ^v[0-9]+([.][0-9]+){1,2}$ ]] || { echo "::error::Tag must use vX.Y or vX.Y.Z format"; exit 1; }
+          response="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/$RELEASE_RUN_ID")"
           [[ "$(jq -r '.name' <<<"$response")" == "Manual Android Release Bundle" ]] || { echo "::error::Selected run is not the signed Android release workflow"; exit 1; }
           [[ "$(jq -r '.head_branch' <<<"$response")" == "main" ]] || { echo "::error::Selected release must come from main"; exit 1; }
           [[ "$(jq -r '.conclusion' <<<"$response")" == "success" ]] || { echo "::error::Selected release workflow did not succeed"; exit 1; }
@@ -45,8 +45,8 @@ jobs:
         with:
           name: madar-production-android
           path: release-input
-          run-id: \${{ inputs.release_run_id }}
-          github-token: \${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.release_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Verify release files and create checksums
         shell: bash
@@ -61,8 +61,8 @@ jobs:
       - name: Create draft GitHub release (manual publication required)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: \${{ inputs.tag_name }}
-          name: \${{ inputs.release_name }}
+          tag_name: ${{ inputs.tag_name }}
+          name: ${{ inputs.release_name }}
           target_commitish: main
           draft: true
           prerelease: false
@@ -78,4 +78,4 @@ jobs:
             release-input/SHA256SUMS.txt
           fail_on_unmatched_files: true
         env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
