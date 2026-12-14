@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import com.example.BuildConfig
 import com.russhwolf.settings.Settings
-import com.russhwolf.settings.SharedPreferencesSettings
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.createSupabaseClient
 import io.github.jan.supabase.auth.Auth
@@ -24,23 +23,24 @@ object SupabaseClientProvider {
     }
 
     private fun getSettings(): Settings? {
-        val ctx = appContext
-        return ctx?.let {
-            try {
-                val encryptedSettings = com.example.data.auth.KeystoreEncryptedSettings(it)
-                // Probe encryption/decryption path so environments without AndroidKeyStore (e.g. JVM tests) fallback cleanly.
-                encryptedSettings.hasKey("__probe__")
-                java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-                encryptedSettings
-            } catch (t: Throwable) {
-                Log.w("SupabaseClient", "AndroidKeyStore unavailable, falling back to SharedPreferencesSettings", t)
-                try {
-                    val prefs = it.getSharedPreferences("supabase_session", Context.MODE_PRIVATE)
-                    SharedPreferencesSettings(prefs)
-                } catch (inner: Throwable) {
-                    Log.e("SupabaseClient", "Failed to create SharedPreferencesSettings", inner)
-                    null
-                }
+        val ctx = appContext ?: return null
+        return try {
+            val encryptedSettings = com.example.data.auth.KeystoreEncryptedSettings(ctx)
+            // Probe both AndroidKeyStore availability and the encrypted Settings implementation.
+            encryptedSettings.hasKey("__probe__")
+            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            encryptedSettings
+        } catch (error: Throwable) {
+            Log.e("SupabaseClient", "Encrypted session storage is unavailable.", error)
+            if (BuildConfig.DEBUG) {
+                // Debug builds may use an in-memory session for emulators and local tests.
+                null
+            } else {
+                // Never persist production auth tokens in plaintext SharedPreferences.
+                throw IllegalStateException(
+                    "Android Keystore is required for secure production session storage.",
+                    error,
+                )
             }
         }
     }
@@ -167,6 +167,11 @@ object SupabaseClientProvider {
         ) {
             requestTimeout = 60.seconds
             val customSettings = getSettings()
+            if (!BuildConfig.DEBUG && customSettings == null) {
+                throw IllegalStateException(
+                    "Secure production session storage is unavailable; refusing an insecure fallback.",
+                )
+            }
             install(Auth) {
                 // Opening a system picker stops the activity. With lifecycle callbacks on,
                 // supabase-kt then resets the session to Initializing, which disrupts the
@@ -175,25 +180,12 @@ object SupabaseClientProvider {
                 scheme = "studentmanager"
                 host = "login-callback"
                 defaultRedirectUrl = "studentmanager://login-callback"
-                sessionManager = if (customSettings != null) {
-                    io.github.jan.supabase.auth.SettingsSessionManager(customSettings)
-                } else {
-                    try {
-                        io.github.jan.supabase.auth.SettingsSessionManager()
-                    } catch (t: Throwable) {
-                        Log.e("SupabaseClient", "Persistent session storage unavailable, using memory", t)
-                        io.github.jan.supabase.auth.MemorySessionManager()
-                    }
-                }
-                codeVerifierCache = if (customSettings != null) {
-                    io.github.jan.supabase.auth.SettingsCodeVerifierCache(customSettings)
-                } else {
-                    try {
-                        io.github.jan.supabase.auth.SettingsCodeVerifierCache()
-                    } catch (_: Throwable) {
-                        io.github.jan.supabase.auth.MemoryCodeVerifierCache()
-                    }
-                }
+                sessionManager = customSettings?.let {
+                    io.github.jan.supabase.auth.SettingsSessionManager(it)
+                } ?: io.github.jan.supabase.auth.MemorySessionManager()
+                codeVerifierCache = customSettings?.let {
+                    io.github.jan.supabase.auth.SettingsCodeVerifierCache(it)
+                } ?: io.github.jan.supabase.auth.MemoryCodeVerifierCache()
             }
             install(Postgrest)
             install(Realtime)
