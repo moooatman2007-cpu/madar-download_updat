@@ -57,6 +57,7 @@ class TeacherChatSyncWorker(
 ) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result {
         SupabaseClientProvider.init(applicationContext)
+        TeacherChatLocalStore.initialize(applicationContext)
         if (!SupabaseClientProvider.isConfigured) return Result.success()
 
         return try {
