@@ -54,7 +54,6 @@ class TeacherRoomDatabaseEncryptionTest {
                 encrypted.close()
             }
 
-            prepared.markRoomOpen()
             assertFalse(File(databaseFile.parentFile, "$databaseName.plaintext.bak").exists())
 
             // Reopening must reuse the same Keystore-wrapped key and preserve existing encrypted rows.
@@ -78,7 +77,6 @@ class TeacherRoomDatabaseEncryptionTest {
             } finally {
                 encryptedAgain.close()
             }
-            reopened.markRoomOpen()
         } finally {
             databaseFile.delete()
             File(databaseFile.absolutePath + "-wal").delete()
