@@ -56,6 +56,7 @@ BEGIN
            OR left(p_attachment_path, 1) = '/'
            OR split_part(p_attachment_path, '/', 1) <> p_thread_id::text
            OR split_part(p_attachment_path, '/', 2) <> v_uid::text
+           OR array_length(string_to_array(p_attachment_path, '/'), 1) <> 3
            OR char_length(split_part(p_attachment_path, '/', 3)) = 0 THEN
             RAISE EXCEPTION 'NO_PERMISSION: Invalid attachment path'
                 USING ERRCODE = 'invalid_parameter_value';
