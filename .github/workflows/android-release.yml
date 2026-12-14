@@ -71,8 +71,10 @@ jobs:
       - name: Restore upload keystore
         shell: bash
         run: |
+          set -euo pipefail
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/madar-upload.jks"
           chmod 600 "$RUNNER_TEMP/madar-upload.jks"
+          keytool -list -keystore "$RUNNER_TEMP/madar-upload.jks" -storepass "$STORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null
           echo "KEYSTORE_PATH=$RUNNER_TEMP/madar-upload.jks" >> "$GITHUB_ENV"
 
       - name: Build signed production AAB and APK
