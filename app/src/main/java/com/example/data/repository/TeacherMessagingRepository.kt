@@ -43,6 +43,9 @@ class TeacherMessagingRepository {
 
     suspend fun getInbox(): Result<List<TeacherMessageThread>> = runCatching {
         val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+        if (TeacherChatLocalStore.getPending(teacherId).isNotEmpty()) {
+            TeacherChatSyncScheduler.schedule()
+        }
         val subject = teacherSubject()
         val rows = client.postgrest.rpc(
             function = "get_teacher_message_threads",
@@ -223,6 +226,8 @@ class TeacherMessagingRepository {
                 attachment = attachment,
                 createdAtEpochMillis = System.currentTimeMillis(),
             )
+            // The durable queue exists before network access; WorkManager survives process death.
+            TeacherChatSyncScheduler.schedule()
 
             val path = attachment?.let {
                 uploadAttachment(threadId, it, requestId).getOrThrow()
