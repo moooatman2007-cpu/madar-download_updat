@@ -29,11 +29,12 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_RUN_ID: ${{ inputs.release_run_id }}
+          TAG_NAME: ${{ inputs.tag_name }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$RELEASE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::Release run ID must be numeric"; exit 1; }
-          [[ "${{ inputs.tag_name }}" =~ ^v[0-9]+([.][0-9]+){1,2}$ ]] || { echo "::error::Tag must use vX.Y or vX.Y.Z format"; exit 1; }
+          [[ "$TAG_NAME" =~ ^v[0-9]+([.][0-9]+){1,2}$ ]] || { echo "::error::Tag must use vX.Y or vX.Y.Z format"; exit 1; }
           response="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/runs/$RELEASE_RUN_ID")"
           [[ "$(jq -r '.name' <<<"$response")" == "Manual Android Release Bundle" ]] || { echo "::error::Selected run is not the signed Android release workflow"; exit 1; }
           [[ "$(jq -r '.head_branch' <<<"$response")" == "main" ]] || { echo "::error::Selected release must come from main"; exit 1; }
