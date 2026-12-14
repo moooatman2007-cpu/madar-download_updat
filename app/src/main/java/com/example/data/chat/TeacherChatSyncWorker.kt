@@ -58,7 +58,7 @@ class TeacherChatSyncWorker(
     override suspend fun doWork(): Result {
         SupabaseClientProvider.init(applicationContext)
         TeacherChatLocalStore.initialize(applicationContext)
-        if (!SupabaseClientProvider.isConfigured) return Result.success()
+        if (SupabaseClientProvider.baseUrl.contains("placeholder", ignoreCase = true)) return Result.success()
 
         return try {
             val client = SupabaseClientProvider.client
