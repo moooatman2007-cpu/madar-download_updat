@@ -40,7 +40,6 @@ internal object TeacherRoomDatabaseEncryption {
     internal class PreparedDatabase internal constructor(
         val passphrase: String,
         private val plaintextBackup: File,
-        private val databaseFile: File,
     ) {
         /**
          * Call only after Room has opened the encrypted database and completed its migrations.
@@ -104,7 +103,7 @@ internal object TeacherRoomDatabaseEncryption {
             }
         }
 
-        PreparedDatabase(passphrase, plaintextBackup, databaseFile)
+        PreparedDatabase(passphrase, plaintextBackup)
     }
 
     private fun recoverInterruptedSwap(
@@ -249,7 +248,7 @@ internal object TeacherRoomDatabaseEncryption {
                 null,
             )
             try {
-                database.rawQuery("SELECT count(*) FROM sqlite_master", emptyArray()).use { cursor ->
+                database.rawQuery("SELECT count(*) FROM sqlite_master", emptyArray<String>()).use { cursor ->
                     cursor.moveToFirst()
                 }
             } finally {
