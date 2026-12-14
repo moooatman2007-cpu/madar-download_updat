@@ -1,11 +1,15 @@
 package com.example
 
 import com.example.core.model.TeacherChatMessage
+import com.example.core.model.TeacherChatTimeFormatter
 import com.example.core.model.TeacherMessageAttachment
 import com.example.core.model.TeacherMessageThread
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneId
 
 class TeacherMessagingModelsTest {
 
@@ -44,6 +48,36 @@ class TeacherMessagingModelsTest {
         assertTrue(open.isOpen)
         assertFalse(closed.isOpen)
         assertFalse(archived.isOpen)
+    }
+
+    @Test
+    fun displayBodyHidesPlaceholdersOnlyWhenAttachmentIsPresent() {
+        val fileMsg = TeacherChatMessage("m1", "TEACHER", "مرفق", "10:00", attachmentName = "doc.pdf")
+        val voiceMsg = TeacherChatMessage("m2", "TEACHER", "رسالة صوتية", "10:01", attachmentPath = "t/1.m4a")
+        val captionedMsg = TeacherChatMessage("m3", "TEACHER", "ملخص الدرس", "10:02", attachmentName = "doc.pdf")
+        val textOnlyAttachmentWord = TeacherChatMessage("m4", "TEACHER", "مرفق", "10:03")
+
+        assertEquals("", fileMsg.displayBody)
+        assertEquals("", voiceMsg.displayBody)
+        assertEquals("ملخص الدرس", captionedMsg.displayBody)
+        assertEquals("مرفق", textOnlyAttachmentWord.displayBody)
+    }
+
+    @Test
+    fun timeFormatterConvertsUtcToDeviceZoneAndFormatsDateSeparators() {
+        val epoch = TeacherChatTimeFormatter.parseEpochMillis("2026-12-14T10:30:00Z")
+        val cairo = TeacherChatTimeFormatter.formatMessageTime(epoch, zoneId = ZoneId.of("Africa/Cairo"))
+        val utc = TeacherChatTimeFormatter.formatMessageTime(epoch, zoneId = ZoneId.of("UTC"))
+        assertTrue(cairo != utc)
+
+        val today = LocalDate.of(2026, 12, 14)
+        assertEquals("النهارده", TeacherChatTimeFormatter.formatDateSeparator(today, today))
+        assertEquals("أمس", TeacherChatTimeFormatter.formatDateSeparator(today.minusDays(1), today))
+    }
+
+    @Test
+    fun reactionEmojisMatchExactSixSet() {
+        assertEquals(listOf("👍", "❤️", "😂", "😮", "😢", "👏"), TeacherChatMessage.REACTION_EMOJIS)
     }
 
     private fun thread(status: String) = TeacherMessageThread(

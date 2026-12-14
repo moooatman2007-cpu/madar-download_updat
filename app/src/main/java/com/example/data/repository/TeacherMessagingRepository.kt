@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.core.model.TeacherChatMessage
+import com.example.core.model.TeacherChatTimeFormatter
 import com.example.core.model.TeacherFamilyMessageDto
 import com.example.core.model.TeacherMessageAttachment
 import com.example.core.model.TeacherMessageThread
@@ -235,41 +236,59 @@ class TeacherMessagingRepository {
         )
     }
 
-    private fun TeacherMessageThreadDto.toDomain(subject: String) = TeacherMessageThread(
-        id = threadId,
-        familyStudentId = familyStudentId,
-        teacherStudentId = teacherStudentId,
-        studentName = studentName,
-        subjectName = subject,
-        status = status,
-        lastMessagePreview = lastMessagePreview?.takeIf { it.isNotBlank() } ?: "ابدأ المحادثة مع ولي الأمر",
-        lastMessageAt = lastMessageAt?.take(16)?.replace("T", " ") ?: "",
-    )
+    private fun TeacherMessageThreadDto.toDomain(subject: String): TeacherMessageThread {
+        val epoch = TeacherChatTimeFormatter.parseEpochMillis(lastMessageAt)
+        val formattedTime = TeacherChatTimeFormatter.formatThreadTimestamp(
+            epochMillis = epoch,
+            fallbackRaw = lastMessageAt?.take(16)?.replace("T", " ").orEmpty(),
+        )
+        return TeacherMessageThread(
+            id = threadId,
+            familyStudentId = familyStudentId,
+            teacherStudentId = teacherStudentId,
+            studentName = studentName,
+            subjectName = subject,
+            status = status,
+            lastMessagePreview = lastMessagePreview?.takeIf { it.isNotBlank() } ?: "ابدأ المحادثة مع ولي الأمر",
+            lastMessageAt = formattedTime,
+            lastMessageAtEpochMillis = epoch,
+        )
+    }
 
-    private fun TeacherFamilyMessageDto.toDomain() = TeacherChatMessage(
-        id = messageId,
-        senderRole = senderRole.uppercase(),
-        body = body,
-        createdAt = createdAt.take(16).replace("T", " "),
-        attachmentPath = attachmentPath,
-        attachmentName = attachmentPath?.substringAfterLast('/'),
-        isRead = readAt != null || status.equals("read", ignoreCase = true),
-        attachmentMimeType = attachmentPath?.substringAfterLast('.')?.lowercase()?.let { extension ->
-            when (extension) {
-                "jpg", "jpeg" -> "image/jpeg"
-                "png" -> "image/png"
-                "webp" -> "image/webp"
-                "pdf" -> "application/pdf"
-                "m4a" -> "audio/mp4"
-                "mp4" -> "video/mp4"
-                "aac" -> "audio/aac"
-                "ogg" -> "audio/ogg"
-                "webm" -> "video/webm"
-                "mp3" -> "audio/mpeg"
-                "3gp" -> "audio/3gpp"
-                "amr" -> "audio/amr"
-                else -> null
-            }
-        },
-    )
+    private fun TeacherFamilyMessageDto.toDomain(): TeacherChatMessage {
+        val epoch = TeacherChatTimeFormatter.parseEpochMillis(createdAt)
+        val formattedTime = TeacherChatTimeFormatter.formatMessageTime(
+            epochMillis = epoch,
+            fallbackRaw = createdAt.take(16).replace("T", " "),
+        )
+        return TeacherChatMessage(
+            id = messageId,
+            senderRole = senderRole.uppercase(),
+            body = body,
+            createdAt = formattedTime,
+            attachmentPath = attachmentPath,
+            attachmentName = attachmentPath?.substringAfterLast('/'),
+            isRead = readAt != null || status.equals("read", ignoreCase = true),
+            attachmentMimeType = attachmentPath?.substringAfterLast('.')?.lowercase()?.let { extension ->
+                when (extension) {
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "png" -> "image/png"
+                    "webp" -> "image/webp"
+                    "pdf" -> "application/pdf"
+                    "m4a" -> "audio/mp4"
+                    "mp4" -> "video/mp4"
+                    "aac" -> "audio/aac"
+                    "ogg" -> "audio/ogg"
+                    "webm" -> "video/webm"
+                    "mp3" -> "audio/mpeg"
+                    "3gp" -> "audio/3gpp"
+                    "amr" -> "audio/amr"
+                    else -> null
+                }
+            },
+            createdAtEpochMillis = epoch,
+            clientRequestId = clientRequestId,
+            isPending = false,
+        )
+    }
 }

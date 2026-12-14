@@ -4,8 +4,9 @@ import android.media.MediaPlayer
 import android.net.Uri
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
@@ -27,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,19 +40,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.graphics.Color
 import coil.compose.AsyncImage
 import com.example.core.model.TeacherChatMessage
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TeacherChatAttachmentPreview(
     message: TeacherChatMessage,
     onOpenAttachment: (String) -> Unit,
     onResolveAttachmentUrl: suspend (String) -> String?,
+    onLongClick: () -> Unit = {},
 ) {
     val path = message.attachmentPath
     val mime = message.attachmentMimeType.orEmpty().lowercase()
@@ -58,11 +65,21 @@ internal fun TeacherChatAttachmentPreview(
     val isAudio = mime.startsWith("audio/")
 
     if (path.isNullOrBlank()) {
-        TeacherAttachmentFallback(message.attachmentName.orEmpty(), "جارٍ الإرسال", null)
+        TeacherAttachmentFallback(
+            name = message.attachmentName.orEmpty(),
+            hint = "جارٍ الإرسال",
+            onClick = null,
+            onLongClick = onLongClick,
+        )
         return
     }
     if (!isImage && !isVideo && !isAudio) {
-        TeacherAttachmentFallback(message.attachmentName.orEmpty(), "اضغط لفتح الملف") { onOpenAttachment(path) }
+        TeacherAttachmentFallback(
+            name = message.attachmentName.orEmpty(),
+            hint = "اضغط لفتح الملف",
+            onClick = { onOpenAttachment(path) },
+            onLongClick = onLongClick,
+        )
         return
     }
 
@@ -75,21 +92,38 @@ internal fun TeacherChatAttachmentPreview(
 
     when {
         signedUrl.isNullOrBlank() && !failed -> Box(
-            modifier = Modifier.fillMaxWidth().height(88.dp),
+            modifier = Modifier
+                .widthIn(min = 180.dp)
+                .fillMaxWidth()
+                .height(88.dp)
+                .combinedClickable(onClick = {}, onLongClick = onLongClick),
             contentAlignment = Alignment.Center,
         ) { CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp) }
-        failed -> TeacherAttachmentFallback(message.attachmentName.orEmpty(), "تعذر تحميل الوسائط. اضغط للفتح") {
-            onOpenAttachment(path)
-        }
+        failed -> TeacherAttachmentFallback(
+            name = message.attachmentName.orEmpty(),
+            hint = "تعذر تحميل الوسائط. اضغط للفتح",
+            onClick = { onOpenAttachment(path) },
+            onLongClick = onLongClick,
+        )
         isImage -> AsyncImage(
             model = signedUrl,
             contentDescription = "صورة مرفقة",
             contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(14.dp))
-                .clickable { onOpenAttachment(path) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 260.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .combinedClickable(
+                    onClick = { onOpenAttachment(path) },
+                    onLongClick = onLongClick,
+                ),
         )
         isVideo -> AndroidView(
-            modifier = Modifier.fillMaxWidth().height(210.dp).clip(RoundedCornerShape(14.dp)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .combinedClickable(onClick = {}, onLongClick = onLongClick),
             factory = { context ->
                 VideoView(context).apply {
                     val video = this
@@ -105,21 +139,36 @@ internal fun TeacherChatAttachmentPreview(
                 }
             },
         )
-        isAudio -> TeacherInlineAudioPlayer(url = signedUrl!!)
+        isAudio -> TeacherInlineAudioPlayer(
+            url = signedUrl!!,
+            onLongClick = onLongClick,
+        )
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TeacherAttachmentFallback(name: String, hint: String, onClick: (() -> Unit)?) {
+private fun TeacherAttachmentFallback(
+    name: String,
+    hint: String,
+    onClick: (() -> Unit)?,
+    onLongClick: () -> Unit = {},
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(11.dp),
+        modifier = Modifier
+            .widthIn(min = 180.dp)
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+            .combinedClickable(
+                onClick = { onClick?.invoke() },
+                onLongClick = onLongClick,
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Default.AttachFile, contentDescription = null)
+        Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(20.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -127,8 +176,12 @@ private fun TeacherAttachmentFallback(name: String, hint: String, onClick: (() -
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TeacherInlineAudioPlayer(url: String) {
+private fun TeacherInlineAudioPlayer(
+    url: String,
+    onLongClick: () -> Unit = {},
+) {
     var player by remember(url) { mutableStateOf<MediaPlayer?>(null) }
     var ready by remember(url) { mutableStateOf(false) }
     var failed by remember(url) { mutableStateOf(false) }
@@ -155,28 +208,63 @@ private fun TeacherInlineAudioPlayer(url: String) {
             delay(250)
         }
     }
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier
+            .widthIn(min = 190.dp)
+            .fillMaxWidth()
+            .combinedClickable(onClick = {}, onLongClick = onLongClick),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             IconButton(
                 onClick = {
                     val active = player ?: return@IconButton
                     if (playing) { active.pause(); playing = false } else if (ready) { active.start(); playing = true }
                 },
                 enabled = ready && !failed,
-            ) { Icon(if (playing) Icons.Default.Pause else Icons.Default.PlayArrow, contentDescription = "تشغيل الرسالة الصوتية") }
-            Column(Modifier.weight(1f)) {
-                Text("رسالة صوتية", style = MaterialTheme.typography.labelMedium)
-                Text(
-                    when {
-                        failed -> "تعذر تشغيل التسجيل"
-                        !ready -> "جارٍ تجهيز الصوت..."
-                        else -> "${formatTeacherAudioTime(position)} / ${formatTeacherAudioTime(duration)}"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (playing) "إيقاف مؤقت" else "تشغيل",
                 )
             }
-            if (!ready && !failed) CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp)
+            Box(modifier = Modifier.weight(1f)) {
+                when {
+                    failed -> Text(
+                        "تعذر تشغيل التسجيل",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    !ready -> Text(
+                        "جارٍ تجهيز الصوت...",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    else -> CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            "${formatTeacherAudioTime(position)} / ${formatTeacherAudioTime(duration)}",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                textDirection = TextDirection.Ltr,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+            }
+            if (!ready && !failed) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(16.dp),
+                    strokeWidth = 2.dp,
+                )
+            }
         }
     }
 }

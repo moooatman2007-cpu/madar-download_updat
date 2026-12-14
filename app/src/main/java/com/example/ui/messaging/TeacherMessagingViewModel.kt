@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.TeacherMessageAttachment
 import com.example.core.model.TeacherChatMessage
+import com.example.core.model.TeacherChatTimeFormatter
 import com.example.core.model.TeacherMessageThread
 import com.example.data.SupabaseClientProvider
 import com.example.data.TeacherChatRealtimeObserver
@@ -146,11 +147,14 @@ class TeacherMessagingViewModel(
             repository.getThreadMessages(threadId).onSuccess { messages ->
                 if (generation != sessionGeneration) return@onSuccess
                 updateThread(threadId) { current ->
+                    val remoteIds = messages.map { it.id }.toSet()
+                    val remoteClientRequestIds = messages.mapNotNull { it.clientRequestId }.toSet()
                     val localPending = current.messages.filter { local ->
-                        local.id.startsWith("local-") &&
-                            messages.none { remote ->
-                                remote.senderRole == local.senderRole && remote.body == local.body
-                            }
+                        val isUnconfirmedLocal = local.isPending || local.id.startsWith("local-")
+                        val matchedByClientRequestId = local.clientRequestId != null &&
+                            local.clientRequestId in remoteClientRequestIds
+                        val matchedByServerId = !local.id.startsWith("local-") && local.id in remoteIds
+                        isUnconfirmedLocal && !matchedByClientRequestId && !matchedByServerId
                     }
                     current.copy(messages = messages + localPending)
                 }
@@ -185,19 +189,32 @@ class TeacherMessagingViewModel(
         }
 
         val attachment = current.selectedAttachment
-        val messageBody = body.trim().ifBlank { if (attachment?.isAudio == true) "رسالة صوتية" else "مرفق" }
-        val localId = "local-${UUID.randomUUID()}"
+        val messageBody = body.trim().ifBlank {
+            if (attachment?.isAudio == true) {
+                TeacherChatMessage.PLACEHOLDER_VOICE_NOTE
+            } else {
+                TeacherChatMessage.PLACEHOLDER_ATTACHMENT
+            }
+        }
+        val nowMillis = System.currentTimeMillis()
+        val formattedNow = TeacherChatTimeFormatter.formatMessageTime(nowMillis, fallbackRaw = "الآن")
+        val clientRequestId = UUID.randomUUID().toString()
+        val localId = "local-$clientRequestId"
         updateThread(thread.id) { selected ->
             selected.copy(
                 lastMessagePreview = messageBody,
-                lastMessageAt = "الآن",
+                lastMessageAt = formattedNow,
+                lastMessageAtEpochMillis = nowMillis,
                 messages = selected.messages + TeacherChatMessage(
                     id = localId,
                     senderRole = "TEACHER",
                     body = messageBody,
-                    createdAt = "الآن",
+                    createdAt = formattedNow,
                     attachmentName = attachment?.fileName,
                     attachmentMimeType = attachment?.mimeType,
+                    createdAtEpochMillis = nowMillis,
+                    clientRequestId = clientRequestId,
+                    isPending = true,
                 ),
             )
         }
@@ -209,13 +226,21 @@ class TeacherMessagingViewModel(
                     .onSuccess { messageId ->
                         if (generation != sessionGeneration) return@onSuccess
                         updateThread(thread.id) { selected ->
+                            val alreadyPresent = selected.messages.any { it.id == messageId }
+                            val updatedMessages = if (alreadyPresent) {
+                                selected.messages.filterNot { it.clientRequestId == clientRequestId && it.id == localId }
+                            } else {
+                                selected.messages.map { message ->
+                                    if (message.clientRequestId == clientRequestId && message.id == localId) {
+                                        message.copy(id = messageId, isPending = false)
+                                    } else {
+                                        message
+                                    }
+                                }
+                            }
                             selected.copy(
                                 lastMessagePreview = messageBody,
-                                messages = selected.messages.map { message ->
-                                    if (message.id == localId) {
-                                        message.copy(id = messageId, createdAt = "الآن")
-                                    } else message
-                                },
+                                messages = updatedMessages,
                             )
                         }
                         _uiState.update { it.copy(selectedAttachment = null, lastSentMessageId = messageId) }
@@ -223,7 +248,11 @@ class TeacherMessagingViewModel(
                     .onFailure { error ->
                         if (generation != sessionGeneration) return@onFailure
                         updateThread(thread.id) { selected ->
-                            selected.copy(messages = selected.messages.filterNot { it.id == localId })
+                            selected.copy(
+                                messages = selected.messages.filterNot {
+                                    it.clientRequestId == clientRequestId && it.id == localId
+                                },
+                            )
                         }
                         _uiState.update {
                             it.copy(errorMessage = error.message ?: "تعذر إرسال الرد. حاول مرة أخرى.")
@@ -276,6 +305,6 @@ class TeacherMessagingViewModel(
         } else {
             listOf(thread) + this
         }
-        return next.sortedByDescending { it.lastMessageAt }
+        return next.sortedByDescending { it.lastMessageAtEpochMillis ?: Long.MIN_VALUE }
     }
 }

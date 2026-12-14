@@ -10,9 +10,14 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -25,19 +30,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,16 +66,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.core.model.TeacherChatMessage
+import com.example.core.model.TeacherChatTimeFormatter
 import com.example.core.model.TeacherMessageAttachment
 import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
+import java.time.LocalDate
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -104,7 +115,7 @@ fun TeacherMessagingListScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "رجوع")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
                     }
                 },
                 actions = {
@@ -253,7 +264,9 @@ fun TeacherMessageThreadScreen(
     onBack: () -> Unit,
     viewModel: TeacherMessagingViewModel = viewModel(),
 ) {
-    BackHandler(onBack = onBack)
+    var activeReactionMessageId by remember(threadId) { mutableStateOf<String?>(null) }
+    BackHandler(enabled = activeReactionMessageId != null) { activeReactionMessageId = null }
+    BackHandler(enabled = activeReactionMessageId == null, onBack = onBack)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var draft by remember(threadId) { mutableStateOf("") }
@@ -357,7 +370,7 @@ fun TeacherMessageThreadScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "رجوع")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع")
                     }
                 },
             )
@@ -483,18 +496,80 @@ fun TeacherMessageThreadScreen(
                             )
                         }
                     } else {
-                        LazyColumn(
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            items(thread.messages, key = { it.id }) { message ->
-                                TeacherMessageBubble(
-                                    message = message,
-                                    onOpenAttachment = viewModel::openAttachment,
-                                    onResolveAttachmentUrl = viewModel::resolveAttachmentUrl,
-                                    onToggleReaction = { emoji -> viewModel.toggleReaction(threadId, message.id, emoji) },
-                                )
+                        val chatItems = remember(thread.messages) { buildChatListItems(thread.messages) }
+                        val listState = rememberLazyListState()
+                        LaunchedEffect(thread.messages.size) {
+                            if (chatItems.isNotEmpty()) {
+                                listState.scrollToItem(chatItems.lastIndex)
+                            }
+                        }
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                val maxBubbleWidth = maxWidth * 0.8f
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    items(
+                                        items = chatItems,
+                                        key = { item -> item.key },
+                                    ) { item ->
+                                        when (item) {
+                                            is ChatListItem.DateSeparator -> {
+                                                DateSeparatorPill(
+                                                    label = item.label,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 8.dp),
+                                                )
+                                            }
+                                            is ChatListItem.MessageItem -> {
+                                                if (item.topSpacing > 0.dp) {
+                                                    Spacer(Modifier.height(item.topSpacing))
+                                                }
+                                                TeacherMessageBubble(
+                                                    message = item.message,
+                                                    maxBubbleWidth = maxBubbleWidth,
+                                                    isFirstInGroup = item.isFirstInGroup,
+                                                    showSenderName = item.showSenderName,
+                                                    onOpenAttachment = viewModel::openAttachment,
+                                                    onResolveAttachmentUrl = viewModel::resolveAttachmentUrl,
+                                                    onLongPress = { activeReactionMessageId = item.message.id },
+                                                    onToggleReaction = { emoji ->
+                                                        viewModel.toggleReaction(threadId, item.message.id, emoji)
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            val reactingMessage = activeReactionMessageId?.let { targetId ->
+                                thread.messages.firstOrNull { it.id == targetId }
+                            }
+                            if (reactingMessage != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.25f))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = { activeReactionMessageId = null },
+                                        )
+                                        .testTag("teacher_reaction_picker_backdrop"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    ReactionPickerBar(
+                                        message = reactingMessage,
+                                        onSelectEmoji = { emoji ->
+                                            viewModel.toggleReaction(threadId, reactingMessage.id, emoji)
+                                            activeReactionMessageId = null
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -504,88 +579,293 @@ fun TeacherMessageThreadScreen(
     }
 }
 
+private sealed class ChatListItem(val key: String) {
+    data class DateSeparator(
+        val date: LocalDate,
+        val label: String,
+    ) : ChatListItem("date_${date}")
+
+    data class MessageItem(
+        val message: TeacherChatMessage,
+        val isFirstInGroup: Boolean,
+        val showSenderName: Boolean,
+        val topSpacing: Dp,
+    ) : ChatListItem("msg_${message.id}")
+}
+
+private fun buildChatListItems(messages: List<TeacherChatMessage>): List<ChatListItem> {
+    if (messages.isEmpty()) return emptyList()
+    val distinctNonTeacherRoles = messages
+        .asSequence()
+        .filterNot { it.isFromTeacher }
+        .map { it.senderRole.uppercase() }
+        .toSet()
+    val isBinaryConversation = distinctNonTeacherRoles.size <= 1
+    val today = LocalDate.now()
+
+    val result = mutableListOf<ChatListItem>()
+    var previousMessage: TeacherChatMessage? = null
+    var previousDate: LocalDate? = null
+
+    for (message in messages) {
+        val currentDate = TeacherChatTimeFormatter.localDateOf(message.createdAtEpochMillis)
+        val dateChanged = currentDate != null && currentDate != previousDate
+        if (dateChanged && currentDate != null) {
+            result += ChatListItem.DateSeparator(
+                date = currentDate,
+                label = TeacherChatTimeFormatter.formatDateSeparator(currentDate, today),
+            )
+        }
+
+        val prev = previousMessage
+        val withinTwoMinutes = prev != null &&
+            prev.createdAtEpochMillis != null &&
+            message.createdAtEpochMillis != null &&
+            abs(message.createdAtEpochMillis - prev.createdAtEpochMillis) <= TeacherChatMessage.GROUP_WINDOW_MILLIS
+        val sameSender = prev != null && prev.senderRole.equals(message.senderRole, ignoreCase = true)
+        val isFirstInGroup = prev == null || dateChanged || !sameSender || !withinTwoMinutes
+        val topSpacing = when {
+            prev == null || dateChanged -> 0.dp
+            isFirstInGroup -> 8.dp
+            else -> 2.dp
+        }
+        val showSenderName = !isBinaryConversation && !message.isFromTeacher && isFirstInGroup
+
+        result += ChatListItem.MessageItem(
+            message = message,
+            isFirstInGroup = isFirstInGroup,
+            showSenderName = showSenderName,
+            topSpacing = topSpacing,
+        )
+        previousMessage = message
+        if (currentDate != null) previousDate = currentDate
+    }
+    return result
+}
+
+@Composable
+private fun DateSeparatorPill(
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f),
+            shape = RoundedCornerShape(50),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReactionPickerBar(
+    message: TeacherChatMessage,
+    onSelectEmoji: (String) -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(50),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 6.dp,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            )
+            .testTag("teacher_reaction_picker_bar"),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TeacherChatMessage.REACTION_EMOJIS.forEach { emoji ->
+                val active = message.reactions.any { it.emoji == emoji && it.reactedByMe }
+                Surface(
+                    onClick = { onSelectEmoji(emoji) },
+                    shape = RoundedCornerShape(50),
+                    color = if (active) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    modifier = Modifier.testTag("teacher_reaction_option_$emoji"),
+                ) {
+                    Text(
+                        text = emoji,
+                        fontSize = 22.sp,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun TeacherMessageBubble(
-    message: com.example.core.model.TeacherChatMessage,
+    message: TeacherChatMessage,
+    maxBubbleWidth: Dp,
+    isFirstInGroup: Boolean,
+    showSenderName: Boolean,
     onOpenAttachment: (String) -> Unit,
     onResolveAttachmentUrl: suspend (String) -> String?,
+    onLongPress: () -> Unit,
     onToggleReaction: (String) -> Unit,
 ) {
+    val bubbleShape = if (isFirstInGroup) {
+        RoundedCornerShape(
+            topStart = if (message.isFromTeacher) 16.dp else 4.dp,
+            topEnd = if (message.isFromTeacher) 4.dp else 16.dp,
+            bottomStart = 16.dp,
+            bottomEnd = 16.dp,
+        )
+    } else {
+        RoundedCornerShape(16.dp)
+    }
+    val displayBody = message.displayBody
+    val showAttachment = message.hasAttachment
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (message.isFromTeacher) Alignment.End else Alignment.Start,
     ) {
         Surface(
-            color = if (message.isFromTeacher) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = if (message.isFromTeacher) 4.dp else 18.dp,
-                bottomStart = 18.dp,
-                bottomEnd = 18.dp,
-            ),
-            border = if (message.isFromTeacher) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.widthIn(max = 320.dp),
-        ) {
-            Column(Modifier.padding(14.dp)) {
-                Text(
-                    when (message.senderRole) {
-                        "TEACHER" -> "أنت • المدرس"
-                        "STUDENT" -> "الطالب"
-                        else -> "ولي الأمر"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary,
+            color = if (message.isFromTeacher) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
+            shape = bubbleShape,
+            border = if (message.isFromTeacher) {
+                null
+            } else {
+                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            },
+            modifier = Modifier
+                .widthIn(max = maxBubbleWidth)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = onLongPress,
                 )
-                Spacer(Modifier.height(4.dp))
-                Text(message.body, style = MaterialTheme.typography.bodyMedium)
-                message.attachmentName?.let {
-                    Spacer(Modifier.height(8.dp))
+                .testTag("teacher_message_bubble_${message.id}"),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            ) {
+                if (showSenderName) {
+                    Text(
+                        text = when (message.senderRole) {
+                            "STUDENT" -> "الطالب"
+                            else -> "ولي الأمر"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Spacer(Modifier.height(2.dp))
+                }
+                if (showAttachment) {
                     TeacherChatAttachmentPreview(
                         message = message,
                         onOpenAttachment = onOpenAttachment,
                         onResolveAttachmentUrl = onResolveAttachmentUrl,
+                        onLongClick = onLongPress,
+                    )
+                    if (displayBody.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                    }
+                }
+                if (displayBody.isNotEmpty()) {
+                    Text(
+                        text = displayBody,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (message.isFromTeacher) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                     )
                 }
-                if (message.reactions.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        message.reactions.forEach { reaction ->
-                            Surface(
-                                shape = RoundedCornerShape(50),
-                                color = if (reaction.reactedByMe) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            ) {
-                                Text(
-                                    "${reaction.emoji} ${reaction.count}",
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
+                Spacer(Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.align(Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = message.createdAt,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = if (message.isFromTeacher) {
+                            MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                    )
+                    if (message.isFromTeacher) {
+                        val (statusIcon, statusDesc, statusTint) = when {
+                            message.isPending -> Triple(
+                                Icons.Default.Schedule,
+                                "جارٍ الإرسال",
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                            )
+                            message.isRead -> Triple(
+                                Icons.Default.DoneAll,
+                                "مقروءة",
+                                MaterialTheme.colorScheme.primary,
+                            )
+                            else -> Triple(
+                                Icons.Default.Done,
+                                "تم الإرسال",
+                                MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f),
+                            )
                         }
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = statusDesc,
+                            tint = statusTint,
+                            modifier = Modifier.size(13.dp),
+                        )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf("👍", "❤️", "😂", "😮", "😢", "👏").forEach { emoji ->
-                        val active = message.reactions.firstOrNull { it.emoji == emoji }?.reactedByMe == true
-                        Surface(
-                            onClick = { onToggleReaction(emoji) },
-                            shape = RoundedCornerShape(50),
-                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Text(emoji, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
-                        }
+            }
+        }
+        if (message.reactions.isNotEmpty()) {
+            Row(
+                modifier = Modifier.padding(top = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                message.reactions.forEach { reaction ->
+                    Surface(
+                        onClick = { onToggleReaction(reaction.emoji) },
+                        shape = RoundedCornerShape(50),
+                        color = if (reaction.reactedByMe) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant
+                        },
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.testTag("teacher_reaction_capsule_${message.id}_${reaction.emoji}"),
+                    ) {
+                        Text(
+                            text = if (reaction.count > 1) "${reaction.emoji} ${reaction.count}" else reaction.emoji,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
                     }
                 }
-                Spacer(Modifier.height(5.dp))
-                Text(
-                    buildString {
-                        append(message.createdAt)
-                        if (message.isRead) append(" • مقروءة")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }

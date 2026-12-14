@@ -2,6 +2,14 @@ package com.example.core.model
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @Serializable
 data class TeacherMessageThreadDto(
@@ -26,6 +34,7 @@ data class TeacherFamilyMessageDto(
     val status: String = "sent",
     @SerialName("read_at") val readAt: String? = null,
     @SerialName("created_at") val createdAt: String,
+    @SerialName("client_request_id") val clientRequestId: String? = null,
 )
 
 @Serializable
@@ -46,6 +55,7 @@ data class TeacherMessageThread(
     val lastMessagePreview: String,
     val lastMessageAt: String,
     val messages: List<TeacherChatMessage> = emptyList(),
+    val lastMessageAtEpochMillis: Long? = null,
 ) {
     val isOpen: Boolean get() = status.equals("open", ignoreCase = true)
 }
@@ -66,8 +76,32 @@ data class TeacherChatMessage(
     val isRead: Boolean = false,
     val attachmentMimeType: String? = null,
     val reactions: List<TeacherMessageReaction> = emptyList(),
+    val createdAtEpochMillis: Long? = null,
+    val clientRequestId: String? = null,
+    val isPending: Boolean = false,
 ) {
     val isFromTeacher: Boolean get() = senderRole.equals("TEACHER", ignoreCase = true)
+    val hasAttachment: Boolean get() = !attachmentPath.isNullOrBlank() || !attachmentName.isNullOrBlank()
+
+    /**
+     * Hides RPC placeholder text ("مرفق" / "رسالة صوتية") when an attachment is present,
+     * while preserving the server RPC contract on send.
+     */
+    val displayBody: String
+        get() {
+            val trimmed = body.trim()
+            if (hasAttachment && (trimmed == PLACEHOLDER_ATTACHMENT || trimmed == PLACEHOLDER_VOICE_NOTE)) {
+                return ""
+            }
+            return trimmed
+        }
+
+    companion object {
+        const val PLACEHOLDER_ATTACHMENT = "مرفق"
+        const val PLACEHOLDER_VOICE_NOTE = "رسالة صوتية"
+        val REACTION_EMOJIS: List<String> = listOf("👍", "❤️", "😂", "😮", "😢", "👏")
+        const val GROUP_WINDOW_MILLIS: Long = 2L * 60L * 1000L
+    }
 }
 
 data class TeacherMessageAttachment(
@@ -89,5 +123,74 @@ data class TeacherMessageAttachment(
             "audio/mpeg", "audio/3gpp", "audio/amr",
             "video/mp4", "video/webm",
         )
+    }
+}
+
+object TeacherChatTimeFormatter {
+    private val timeFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("hh:mm a", Locale("ar"))
+    private val dateTimeFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy/MM/dd hh:mm a", Locale("ar"))
+    private val sameYearDateFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("d MMMM", Locale("ar"))
+    private val otherYearDateFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ar"))
+
+    fun parseEpochMillis(raw: String?): Long? {
+        val text = raw?.trim().orEmpty()
+        if (text.isBlank()) return null
+        return runCatching { Instant.parse(text).toEpochMilli() }.getOrNull()
+            ?: runCatching { OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrNull()
+            ?: runCatching {
+                val normalized = text.replace(" ", "T")
+                LocalDateTime.parse(normalized).toInstant(ZoneOffset.UTC).toEpochMilli()
+            }.getOrNull()
+            ?: runCatching {
+                val normalized = if (text.length >= 16) text.take(16).replace(" ", "T") else text
+                LocalDateTime.parse(normalized).toInstant(ZoneOffset.UTC).toEpochMilli()
+            }.getOrNull()
+    }
+
+    fun formatMessageTime(
+        epochMillis: Long?,
+        fallbackRaw: String = "",
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        if (epochMillis == null) return fallbackRaw
+        val zoned = Instant.ofEpochMilli(epochMillis).atZone(zoneId)
+        return zoned.format(timeFormatter)
+    }
+
+    fun formatThreadTimestamp(
+        epochMillis: Long?,
+        fallbackRaw: String = "",
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): String {
+        if (epochMillis == null) return fallbackRaw
+        val zoned = Instant.ofEpochMilli(epochMillis).atZone(zoneId)
+        val today = LocalDate.now(zoneId)
+        return when (zoned.toLocalDate()) {
+            today -> zoned.format(timeFormatter)
+            today.minusDays(1) -> "أمس"
+            else -> zoned.format(dateTimeFormatter)
+        }
+    }
+
+    fun localDateOf(
+        epochMillis: Long?,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): LocalDate? = epochMillis?.let { Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate() }
+
+    fun formatDateSeparator(
+        date: LocalDate,
+        today: LocalDate = LocalDate.now(),
+    ): String = when (date) {
+        today -> "النهارده"
+        today.minusDays(1) -> "أمس"
+        else -> if (date.year == today.year) {
+            date.format(sameYearDateFormatter)
+        } else {
+            date.format(otherYearDateFormatter)
+        }
     }
 }
