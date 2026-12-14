@@ -15,6 +15,8 @@ interface StudentRepository {
     suspend fun getStudentById(studentId: String): Student?
     suspend fun createStudentLinkInvitation(studentId: String, ttlHours: Int = 72): Result<StudentLinkInvitation> =
         Result.failure(UnsupportedOperationException("إصدار كود ربط الأسرة غير مدعوم في هذا المستودع."))
+    suspend fun createStudentRegistrationInvitation(studentId: String, ttlHours: Int = 72): Result<StudentLinkInvitation> =
+        Result.failure(UnsupportedOperationException("إصدار كود تسجيل الطالب غير مدعوم في هذا المستودع."))
     suspend fun fetchStudentById(studentId: String): Result<Student?> =
         runCatching { getStudentById(studentId) }
     suspend fun getStudentByCode(studentCode: String): Student?
