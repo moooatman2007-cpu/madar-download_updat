@@ -1,51 +1,81 @@
-name: Publish Madar Teacher APK download
+name: Publish verified Madar Teacher release
+
 on:
-  push:
-    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_run_id:
+        description: "Successful Manual Android Release Bundle workflow run ID"
+        required: true
+        type: string
+      tag_name:
+        description: "New release tag (for example v1.0.8)"
+        required: true
+        type: string
+      release_name:
+        description: "Release title"
+        required: true
+        type: string
 
 permissions:
   actions: read
   contents: write
 
 jobs:
-  publish:
-    if: contains(github.event.head_commit.message, '[publish-apk]')
+  publish-draft:
+    name: Validate signed build and create a draft release
     runs-on: ubuntu-latest
     steps:
-      - name: Download the verified APK artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: madar-debug-apk
-          path: release-input
-          run-id: 48294886538
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Prepare public download asset
+      - name: Validate selected release workflow run
+        env:
+          GH_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          RELEASE_RUN_ID: \${{ inputs.release_run_id }}
         shell: bash
         run: |
           set -euo pipefail
-          APK_PATH="$(find release-input -type f -name '*.apk' -print -quit)"
-          test -n "$APK_PATH"
-          cp "$APK_PATH" Madar-Teacher.apk
-          test -s Madar-Teacher.apk
-          ls -lh Madar-Teacher.apk
+          [[ "$RELEASE_RUN_ID" =~ ^[0-9]+$ ]] || { echo "::error::Release run ID must be numeric"; exit 1; }
+          [[ "\${{ inputs.tag_name }}" =~ ^v[0-9]+([.][0-9]+){1,2}$ ]] || { echo "::error::Tag must use vX.Y or vX.Y.Z format"; exit 1; }
+          response="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/\${GITHUB_REPOSITORY}/actions/runs/$RELEASE_RUN_ID")"
+          [[ "$(jq -r '.name' <<<"$response")" == "Manual Android Release Bundle" ]] || { echo "::error::Selected run is not the signed Android release workflow"; exit 1; }
+          [[ "$(jq -r '.head_branch' <<<"$response")" == "main" ]] || { echo "::error::Selected release must come from main"; exit 1; }
+          [[ "$(jq -r '.conclusion' <<<"$response")" == "success" ]] || { echo "::error::Selected release workflow did not succeed"; exit 1; }
+          [[ "$(jq -r '.event' <<<"$response")" == "workflow_dispatch" ]] || { echo "::error::Only manually dispatched release candidates can be published"; exit 1; }
 
-      - name: Publish public GitHub release
+      - name: Download signed production artifacts from the selected run
+        uses: actions/download-artifact@v4
+        with:
+          name: madar-production-android
+          path: release-input
+          run-id: \${{ inputs.release_run_id }}
+          github-token: \${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify release files and create checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          find release-input -type f \( -name '*.aab' -o -name '*.apk' \) -print
+          test -n "$(find release-input -type f -name '*.aab' -print -quit)"
+          test -n "$(find release-input -type f -name '*.apk' -print -quit)"
+          find release-input -type f \( -name '*.aab' -o -name '*.apk' \) -print0 | sort -z | xargs -0 sha256sum > release-input/SHA256SUMS.txt
+          test -s release-input/SHA256SUMS.txt
+
+      - name: Create draft GitHub release (manual publication required)
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: madar-teacher-build-2026-12-09
-          name: Madar Teacher APK - 9 December 2026
+          tag_name: \${{ inputs.tag_name }}
+          name: \${{ inputs.release_name }}
           target_commitish: main
-          draft: false
+          draft: true
           prerelease: false
           make_latest: false
           body: |
-            Madar Teacher Android APK build from the verified main branch.
-            
-            Android unit tests, lint, Supabase Edge Function tests, production configuration validation, and Deno type-check passed in workflow run 48294886538.
-            
-            Note: This is the debug APK artifact, not a Play Store-signed production release.
-          files: Madar-Teacher.apk
+            Built by the signed Manual Android Release Bundle workflow from main.
+            This release is intentionally a draft. Review the AAB/APK, signing certificate,
+            version code, SHA-256 checksums, store listing, privacy policy and Data safety
+            disclosures before publishing it to users.
+          files: |
+            release-input/**/*.aab
+            release-input/**/*.apk
+            release-input/SHA256SUMS.txt
           fail_on_unmatched_files: true
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
