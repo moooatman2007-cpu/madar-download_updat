@@ -59,6 +59,14 @@ jobs:
             echo "::error::Missing required GitHub Actions secrets: ${missing[*]}"
             exit 1
           fi
+          if [[ ! "$VERSION_CODE" =~ ^[0-9]+$ ]] || (( VERSION_CODE <= 202612101 )); then
+            echo "::error::VERSION_CODE must be greater than the last configured teacher versionCode (202612101)."
+            exit 1
+          fi
+          if [[ ! "$VERSION_NAME" =~ ^[0-9]+([.][0-9]+){1,3}([.-][A-Za-z0-9.-]+)?$ ]]; then
+            echo "::error::VERSION_NAME format is invalid."
+            exit 1
+          fi
 
       - name: Restore upload keystore
         shell: bash
