@@ -73,7 +73,6 @@ object DatabaseProvider {
             try {
                 // Force SQLCipher open + Room schema migration before removing the plaintext recovery copy.
                 db.openHelper.writableDatabase
-                preparedEncryption.markRoomOpen()
             } catch (failure: Throwable) {
                 runCatching { db.close() }
                 throw IllegalStateException(
