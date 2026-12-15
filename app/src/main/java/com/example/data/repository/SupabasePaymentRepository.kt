@@ -95,10 +95,18 @@ class SupabasePaymentRemoteDataSource(
     }
 
     override suspend fun recordPayment(request: RecordLessonPaymentRequest): PaymentRecordResult {
-        val parameters = Json.encodeToJsonElement(RecordLessonPaymentRequest.serializer(), request).jsonObject
+        val parameters = paymentJson.encodeToJsonElement(RecordLessonPaymentRequest.serializer(), request).jsonObject
         val response = client.postgrest.rpc("record_lesson_payment", parameters)
-        val decoded = Json.decodeFromString<RecordLessonPaymentRpcResponse>(response.data)
-        return PaymentRecordResult(decoded.payment.toLessonPayment(), decoded.transaction.toDomain())
+        return parseRecordLessonPaymentResponse(response.data)
+    }
+
+    internal companion object {
+        val paymentJson: Json = Json { ignoreUnknownKeys = true }
+
+        fun parseRecordLessonPaymentResponse(rawJson: String): PaymentRecordResult {
+            val decoded = paymentJson.decodeFromString<RecordLessonPaymentRpcResponse>(rawJson)
+            return PaymentRecordResult(decoded.payment.toLessonPayment(), decoded.transaction.toDomain())
+        }
     }
 
     override suspend fun fetchMonthlyPayments(teacherId: String, year: Int, month: Int): List<LessonPayment> {
@@ -371,12 +379,12 @@ class SupabasePaymentRepository(
                 when (operation.entityType.uppercase()) {
                     "PAYMENT" -> add(operation.entityId)
                     "PAYMENT_TRANSACTION" -> runCatching {
-                        Json.decodeFromString<RecordLessonPaymentRequest>(operation.payload)
+                        SupabasePaymentRemoteDataSource.paymentJson.decodeFromString<RecordLessonPaymentRequest>(operation.payload)
                     }.getOrNull()?.let { request ->
                         add("${request.studentId}_${request.year}_${request.month}")
                     }
                     "GRADE_FEE_APPLY" -> runCatching {
-                        Json.decodeFromString<ApplyGradeMonthlyFeeToPeriodRpcRequest>(operation.payload)
+                        SupabasePaymentRemoteDataSource.paymentJson.decodeFromString<ApplyGradeMonthlyFeeToPeriodRpcRequest>(operation.payload)
                     }.getOrNull()?.let { req ->
                         students.filter { it.gradeId == req.gradeId && it.deletedAt == null }
                             .forEach { st -> add("${st.studentId}_${req.year}_${req.month}") }

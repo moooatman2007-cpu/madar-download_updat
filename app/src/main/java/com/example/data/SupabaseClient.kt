@@ -33,12 +33,12 @@ object SupabaseClientProvider {
                 java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
                 encryptedSettings
             } catch (t: Throwable) {
-                Log.w("SupabaseClient", "AndroidKeyStore unavailable, falling back to SharedPreferencesSettings", t)
+                Log.w("SupabaseClient", "AndroidKeyStore unavailable, falling back to SharedPreferencesSettings")
                 try {
                     val prefs = it.getSharedPreferences("supabase_session", Context.MODE_PRIVATE)
                     SharedPreferencesSettings(prefs)
-                } catch (inner: Throwable) {
-                    Log.e("SupabaseClient", "Failed to create SharedPreferencesSettings", inner)
+                } catch (_: Throwable) {
+                    Log.e("SupabaseClient", "Failed to create SharedPreferencesSettings")
                     null
                 }
             }
@@ -63,7 +63,8 @@ object SupabaseClientProvider {
 
     internal data class EndpointConfigOverride(
         val supabaseUrl: String?,
-        val edgeFunctionUrl: String?
+        val edgeFunctionUrl: String?,
+        val publishableKey: String? = null
     )
 
     @Volatile
@@ -75,18 +76,60 @@ object SupabaseClientProvider {
         ""
     }
 
+    private fun readBuildConfigPublishableKey(): String = try {
+        BuildConfig.SUPABASE_PUBLISHABLE_KEY
+    } catch (_: Exception) {
+        ""
+    }
+
     private fun readBuildConfigEdgeFunctionUrl(): String = try {
         BuildConfig.SUPABASE_EDGE_FUNCTION_URL
     } catch (_: Exception) {
         ""
     }
 
+    fun getPublishableKey(): String =
+        (endpointConfigOverrideForTesting?.publishableKey ?: readBuildConfigPublishableKey()).trim()
+
+    fun getRawSupabaseUrl(): String =
+        (endpointConfigOverrideForTesting?.supabaseUrl ?: readBuildConfigSupabaseUrl()).trim()
+
+    fun getRawEdgeFunctionUrl(): String =
+        (endpointConfigOverrideForTesting?.edgeFunctionUrl ?: readBuildConfigEdgeFunctionUrl()).trim()
+
+    /**
+     * Centralized configuration validation run before initializing SupabaseClient or repositories.
+     * Strictly rejects empty, placeholder, insecure HTTP, or secret/service_role values.
+     */
+    fun validateConfig(enforceExpectedRef: Boolean = true): SupabaseConfigValidationResult {
+        val rawUrl = getRawSupabaseUrl()
+        val rawKey = getPublishableKey()
+        val rawEdge = getRawEdgeFunctionUrl()
+        return SupabaseConfigValidator.validate(
+            supabaseUrl = rawUrl,
+            supabaseKey = rawKey,
+            supabaseEdgeUrl = rawEdge,
+            expectedProjectRef = SupabaseConfigValidator.EXPECTED_PROJECT_REF,
+            enforceExpectedRef = enforceExpectedRef
+        )
+    }
+
+    fun isConfigured(): Boolean = validateConfig().isValid
+
+    /**
+     * Resolves the Supabase base URL without ever silently substituting a placeholder host.
+     * Returns an empty string when unconfigured or invalid.
+     */
     internal fun resolveBaseUrl(rawUrl: String?): String {
-        val supabaseUrl = (rawUrl ?: "").trim()
-        return if (supabaseUrl.isNotBlank() && !supabaseUrl.contains("placeholder", ignoreCase = true)) {
-            supabaseUrl.trimEnd('/')
+        val supabaseUrl = (rawUrl ?: "").trim().trimEnd('/')
+        return if (
+            supabaseUrl.isNotBlank() &&
+            !supabaseUrl.contains("placeholder", ignoreCase = true) &&
+            supabaseUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            supabaseUrl
         } else {
-            "https://placeholder.supabase.co"
+            ""
         }
     }
 
@@ -99,6 +142,7 @@ object SupabaseClientProvider {
      * Resolves an Edge Function endpoint URL deterministically.
      * Extracts the base functions path (/functions/v1) even if configuredUrl
      * accidentally specifies a specific function name (such as /waha-session).
+     * Never returns a placeholder host.
      */
     fun resolveEdgeFunctionUrl(
         configuredUrl: String?,
@@ -108,7 +152,11 @@ object SupabaseClientProvider {
         val cleanName = functionName.trim().trim('/')
         val trimmed = (configuredUrl ?: "").trim().trimEnd('/')
 
-        val functionsBaseUrl = if (trimmed.isNotBlank() && !trimmed.contains("placeholder", ignoreCase = true)) {
+        val functionsBaseUrl = if (
+            trimmed.isNotBlank() &&
+            !trimmed.contains("placeholder", ignoreCase = true) &&
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
             val fv1Index = trimmed.indexOf("/functions/v1")
             if (fv1Index != -1) {
                 trimmed.substring(0, fv1Index + "/functions/v1".length)
@@ -127,11 +175,11 @@ object SupabaseClientProvider {
                 "$strippedHostOrBase/functions/v1"
             }
         } else {
-            val cleanBase = baseUrl.trim().trimEnd('/')
-            if (cleanBase.isNotBlank() && !cleanBase.contains("placeholder", ignoreCase = true)) {
+            val cleanBase = resolveBaseUrl(baseUrl)
+            if (cleanBase.isNotBlank()) {
                 "$cleanBase/functions/v1"
             } else {
-                "https://placeholder.supabase.co/functions/v1"
+                return ""
             }
         }
 
@@ -148,73 +196,92 @@ object SupabaseClientProvider {
         return resolveEdgeFunctionUrl(configuredUrl, baseUrl, functionName)
     }
 
-    val client: SupabaseClient by lazy {
-        val supabaseUrl = try {
-            BuildConfig.SUPABASE_URL
-        } catch (e: Exception) {
-            ""
-        }
+    @Volatile
+    private var cachedClient: SupabaseClient? = null
 
-        val supabaseKey = try {
-            BuildConfig.SUPABASE_PUBLISHABLE_KEY
-        } catch (e: Exception) {
-            ""
-        }
+    private val clientLock = Any()
 
-        createSupabaseClient(
-            supabaseUrl = if (supabaseUrl.isNotBlank()) supabaseUrl else "https://placeholder.supabase.co",
-            supabaseKey = if (supabaseKey.isNotBlank()) supabaseKey else "placeholder-key"
-        ) {
-            requestTimeout = 60.seconds
-            val customSettings = getSettings()
-            install(Auth) {
-                // Opening a system picker stops the activity. With lifecycle callbacks on,
-                // supabase-kt then resets the session to Initializing, which disrupts the
-                // screen that is waiting for the picker result.
-                enableLifecycleCallbacks = false
-                scheme = "studentmanager"
-                host = "login-callback"
-                defaultRedirectUrl = "studentmanager://login-callback"
-                sessionManager = if (customSettings != null) {
-                    io.github.jan.supabase.auth.SettingsSessionManager(customSettings)
-                } else {
-                    try {
-                        io.github.jan.supabase.auth.SettingsSessionManager()
-                    } catch (t: Throwable) {
-                        Log.e("SupabaseClient", "Persistent session storage unavailable, using memory", t)
-                        io.github.jan.supabase.auth.MemorySessionManager()
-                    }
+    /**
+     * Returns the singleton SupabaseClient if configuration is valid, or null without crashing.
+     */
+    fun getClientOrNull(): SupabaseClient? = try {
+        client
+    } catch (_: SupabaseConfigurationException) {
+        null
+    }
+
+    /**
+     * Singleton SupabaseClient. Strictly refuses to initialize with missing, placeholder,
+     * insecure, or secret/service_role configuration values.
+     */
+    val client: SupabaseClient
+        get() {
+            cachedClient?.let { return it }
+            synchronized(clientLock) {
+                cachedClient?.let { return it }
+                val validation = validateConfig(enforceExpectedRef = true)
+                if (!validation.isValid) {
+                    throw SupabaseConfigurationException(validation)
                 }
-                codeVerifierCache = if (customSettings != null) {
-                    io.github.jan.supabase.auth.SettingsCodeVerifierCache(customSettings)
-                } else {
-                    try {
-                        io.github.jan.supabase.auth.SettingsCodeVerifierCache()
-                    } catch (_: Throwable) {
-                        io.github.jan.supabase.auth.MemoryCodeVerifierCache()
-                    }
-                }
-            }
-            install(Postgrest)
-            install(Realtime)
-            install(Storage) {
-                resumable {
-                    cache = if (customSettings != null) {
-                        io.github.jan.supabase.storage.resumable.SettingsResumableCache(customSettings)
-                    } else {
-                        try {
-                            io.github.jan.supabase.storage.resumable.SettingsResumableCache()
-                        } catch (t: Throwable) {
-                            Log.w("SupabaseClient", "Resumable upload settings cache unavailable, using memory", t)
-                            io.github.jan.supabase.storage.resumable.MemoryResumableCache()
+                val supabaseUrl = getRawSupabaseUrl().trimEnd('/')
+                val supabaseKey = getPublishableKey()
+                val created = createSupabaseClient(
+                    supabaseUrl = supabaseUrl,
+                    supabaseKey = supabaseKey
+                ) {
+                    requestTimeout = 60.seconds
+                    val customSettings = getSettings()
+                    install(Auth) {
+                        // Opening a system picker stops the activity. With lifecycle callbacks on,
+                        // supabase-kt then resets the session to Initializing, which disrupts the
+                        // screen that is waiting for the picker result.
+                        enableLifecycleCallbacks = false
+                        scheme = "studentmanager"
+                        host = "login-callback"
+                        defaultRedirectUrl = "studentmanager://login-callback"
+                        sessionManager = if (customSettings != null) {
+                            io.github.jan.supabase.auth.SettingsSessionManager(customSettings)
+                        } else {
+                            try {
+                                io.github.jan.supabase.auth.SettingsSessionManager()
+                            } catch (_: Throwable) {
+                                Log.e("SupabaseClient", "Persistent session storage unavailable, using memory")
+                                io.github.jan.supabase.auth.MemorySessionManager()
+                            }
+                        }
+                        codeVerifierCache = if (customSettings != null) {
+                            io.github.jan.supabase.auth.SettingsCodeVerifierCache(customSettings)
+                        } else {
+                            try {
+                                io.github.jan.supabase.auth.SettingsCodeVerifierCache()
+                            } catch (_: Throwable) {
+                                io.github.jan.supabase.auth.MemoryCodeVerifierCache()
+                            }
                         }
                     }
+                    install(Postgrest)
+                    install(Realtime)
+                    install(Storage) {
+                        resumable {
+                            cache = if (customSettings != null) {
+                                io.github.jan.supabase.storage.resumable.SettingsResumableCache(customSettings)
+                            } else {
+                                try {
+                                    io.github.jan.supabase.storage.resumable.SettingsResumableCache()
+                                } catch (_: Throwable) {
+                                    Log.w("SupabaseClient", "Resumable upload settings cache unavailable, using memory")
+                                    io.github.jan.supabase.storage.resumable.MemoryResumableCache()
+                                }
+                            }
+                        }
+                    }
+                    defaultSerializer = KotlinXSerializer(Json {
+                        ignoreUnknownKeys = true
+                        isLenient = true
+                    })
                 }
+                cachedClient = created
+                return created
             }
-            defaultSerializer = KotlinXSerializer(Json {
-                ignoreUnknownKeys = true
-                isLenient = true
-            })
         }
-    }
 }

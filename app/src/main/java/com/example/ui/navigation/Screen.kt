@@ -77,6 +77,7 @@ sealed class Screen(val route: String) {
     }
     data object ResetPassword : Screen("reset_password")
     data object SubscriptionPlans : Screen("subscription_plans")
+    data object ConnectionDiagnostics : Screen("connection_diagnostics")
 }
 
 enum class BottomNavTab(

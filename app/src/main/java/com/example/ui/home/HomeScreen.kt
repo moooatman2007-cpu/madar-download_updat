@@ -24,6 +24,9 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +57,7 @@ fun HomeScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val monitoringState by monitoringViewModel.uiState.collectAsStateWithLifecycle()
     val palette = rememberHomePalette()
+    var showSyncDetails by remember { mutableStateOf(false) }
 
     LaunchedEffect(monitoringState.alerts.size) {
         viewModel.updateOpenSystemAlertsCount(monitoringState.alerts.size)
@@ -71,7 +75,12 @@ fun HomeScreen(
             is HomeTaskDestination.StudentDetail -> onNavigateToStudentDetail(dest.studentId)
             HomeTaskDestination.Students -> onNavigateToStudents(null)
             HomeTaskDestination.Payments -> onNavigateToPayments()
-            HomeTaskDestination.RetrySyncAndAlerts -> refreshAllAlertsAndData()
+            HomeTaskDestination.RetrySyncAndAlerts -> {
+                if (uiState.failedOutboxCount > 0) {
+                    showSyncDetails = true
+                }
+                refreshAllAlertsAndData()
+            }
         }
     }
 
@@ -142,7 +151,8 @@ fun HomeScreen(
                                 alerts = monitoringState.alerts,
                                 failedOutboxCount = uiState.failedOutboxCount,
                                 palette = palette,
-                                onRetry = refreshAllAlertsAndData
+                                onRetry = refreshAllAlertsAndData,
+                                onOpenDetails = { showSyncDetails = true }
                             )
                         }
                     }
@@ -220,12 +230,34 @@ fun HomeScreen(
                             pendingOutboxCount = uiState.pendingOutboxCount,
                             failedOutboxCount = uiState.failedOutboxCount,
                             palette = palette,
-                            onRetrySyncClick = { viewModel.triggerOutboxSync() }
+                            onRetrySyncClick = {
+                                if (uiState.failedOutboxCount > 0) {
+                                    showSyncDetails = true
+                                } else {
+                                    viewModel.triggerOutboxSync()
+                                }
+                            }
                         )
                     }
                 }
             }
         }
+    }
+
+    if (showSyncDetails) {
+        SyncDetailsSheet(
+            operations = uiState.outboxOperations,
+            pendingCount = uiState.pendingOutboxCount,
+            failedCount = uiState.failedOutboxCount,
+            statusMessage = uiState.syncActionMessage,
+            palette = palette,
+            onRetryOperation = { opId -> viewModel.retryOutboxOperation(opId) },
+            onDismissMessage = { viewModel.clearSyncActionMessage() },
+            onDismiss = {
+                viewModel.clearSyncActionMessage()
+                showSyncDetails = false
+            }
+        )
     }
 }
 

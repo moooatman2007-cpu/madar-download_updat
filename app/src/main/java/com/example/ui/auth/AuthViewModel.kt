@@ -15,6 +15,7 @@ import com.example.data.auth.SafeAuthLogger
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.TeacherRepository
 import com.example.notifications.MadarPushTokenManager
+import com.example.util.isAuthOrForbiddenError
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.providers.builtin.Phone
@@ -271,8 +272,17 @@ class AuthViewModel @JvmOverloads constructor(
                 } else {
                     _authState.value = AuthState.LoggedOut
                 }
-            } catch (_: Exception) {
-                _authState.value = AuthState.LoggedOut
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                SafeAuthLogger.logAuthError("AuthViewModel", "checkSession", e)
+                val hasSession = runCatching { authGateway.currentSessionExists() }.getOrDefault(false)
+                val userId = runCatching { authGateway.currentUserId() }.getOrNull()
+                if (hasSession && userId != null && !e.isAuthOrForbiddenError()) {
+                    // Preserve existing session during temporary offline/timeout/DNS errors
+                    _errorMessage.value = "تعذر التحقق من الخادم حاليًا. سيتم الاحتفاظ بجلستك والمحاولة عند عودة الإنترنت."
+                } else {
+                    _authState.value = AuthState.LoggedOut
+                }
             }
         }
     }

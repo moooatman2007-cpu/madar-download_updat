@@ -1,4 +1,5 @@
 import java.io.File
+import java.util.Base64
 
 plugins {
   alias(libs.plugins.android.application)
@@ -382,6 +383,27 @@ val verifySupabaseConfig = tasks.register("verifySupabaseConfig") {
       errors.add("'SUPABASE_PUBLISHABLE_KEY' contains a placeholder value.")
     } else if (k.startsWith("sb_secret_", ignoreCase = true) || k.contains("service_role", ignoreCase = true)) {
       errors.add("'SUPABASE_PUBLISHABLE_KEY' must not be a secret or service_role key.")
+    } else {
+      val isPublishable = k.startsWith("sb_publishable_") && k.length > "sb_publishable_".length
+      val isJwt = k.split('.').size == 3 && k.startsWith("eyJ")
+      if (!isPublishable && !isJwt) {
+        errors.add("'SUPABASE_PUBLISHABLE_KEY' must be a valid sb_publishable_ key or legacy anon JWT key.")
+      }
+      if (isJwt) {
+        val decodedPayload = runCatching {
+          val p = k.split('.')[1]
+          val padded = p + "=".repeat((4 - p.length % 4) % 4)
+          String(Base64.getUrlDecoder().decode(padded), Charsets.UTF_8)
+        }.getOrDefault("")
+        if (decodedPayload.contains("\"role\":\"service_role\"", ignoreCase = true) ||
+            decodedPayload.contains("\"role\": \"service_role\"", ignoreCase = true)) {
+          errors.add("'SUPABASE_PUBLISHABLE_KEY' JWT has role 'service_role' which is forbidden in the APK.")
+        }
+        val refMatch = Regex(""""ref"\s*:\s*"([^"]+)"""").find(decodedPayload)?.groupValues?.getOrNull(1)
+        if (!refMatch.isNullOrBlank() && targetRef.isNotBlank() && refMatch != targetRef) {
+          errors.add("'SUPABASE_PUBLISHABLE_KEY' JWT ref does not match target Supabase project ref '$targetRef'.")
+        }
+      }
     }
 
     if (e.isBlank()) {
@@ -394,6 +416,8 @@ val verifySupabaseConfig = tasks.register("verifySupabaseConfig") {
       errors.add("BLOCKED: Staging 'SUPABASE_EDGE_FUNCTION_URL' must NOT target Production project ref '$prodRef'.")
     } else if (targetRef.isNotBlank() && !e.contains(targetRef)) {
       errors.add("'SUPABASE_EDGE_FUNCTION_URL' must target Supabase project ref '$targetRef'.")
+    } else if (!e.trimEnd('/').endsWith("/functions/v1")) {
+      errors.add("'SUPABASE_EDGE_FUNCTION_URL' must end with '/functions/v1'.")
     }
 
     if (errors.isNotEmpty()) {
@@ -560,15 +584,34 @@ val requireSupabaseConfigForDebug = providers.gradleProperty("requireSupabaseCon
   .map { it.equals("true", ignoreCase = true) }
   .getOrElse(false)
 
-if (requireSupabaseConfigForDebug) {
+val hasDebugApkTaskRequested = requestedTaskNames.any { task ->
+  val lower = task.lowercase()
+  lower.endsWith("assembledebug") ||
+    lower.endsWith("packagedebug") ||
+    lower.endsWith("installdebug") ||
+    lower.endsWith("bundledebug")
+}
+
+// Always gate APK/package/install/bundle Debug tasks unconditionally so a broken APK cannot be built silently.
+tasks.matching {
+  it.name in listOf(
+    "assembleDebug",
+    "packageDebug",
+    "installDebug",
+    "bundleDebug"
+  )
+}.configureEach {
+  dependsOn(verifySupabaseConfig)
+}
+
+// Also gate preDebugBuild/generateDebugBuildConfig when building an APK or when explicitly required,
+// while preserving compileDebugKotlin / testDebugUnitTest / lintDebug without real .env credentials.
+if (requireSupabaseConfigForDebug || hasDebugApkTaskRequested) {
   tasks.matching {
     it.name in listOf(
       "preDebugBuild",
       "generateDebugBuildConfig",
-      "compileDebugKotlin",
-      "assembleDebug",
-      "packageDebug",
-      "bundleDebug"
+      "compileDebugKotlin"
     )
   }.configureEach {
     dependsOn(verifySupabaseConfig)

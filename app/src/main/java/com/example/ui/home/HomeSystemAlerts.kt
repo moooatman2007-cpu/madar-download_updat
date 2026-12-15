@@ -41,11 +41,13 @@ fun HomeSystemAlertsBanner(
     failedOutboxCount: Int,
     palette: HomePalette,
     onRetry: () -> Unit,
+    onOpenDetails: () -> Unit = onRetry,
     modifier: Modifier = Modifier
 ) {
     if (alerts.isEmpty() && failedOutboxCount <= 0) return
 
     val totalAlerts = alerts.size
+    val hasOnlyOutboxFailures = alerts.isEmpty() && failedOutboxCount > 0
     val latestAlert = alerts.firstOrNull()
     val titleText = when {
         totalAlerts > 1 -> "تنبيهات بالنظام ($totalAlerts)"
@@ -54,11 +56,12 @@ fun HomeSystemAlertsBanner(
     }
     val detailText = when {
         latestAlert != null && latestAlert.message.isNotBlank() -> latestAlert.message
-        failedOutboxCount > 0 -> "توجد $failedOutboxCount عمليات لم تكتمل مزامنتها مع الخادم."
+        failedOutboxCount > 0 -> "توجد $failedOutboxCount عمليات لم تكتمل مزامنتها مع الخادم. اضغط لعرض التفاصيل."
         else -> "يوجد تنبيه متعلق بخدمات النظام أو رسائل واتساب يتطلب متابعتك."
     }
 
     Card(
+        onClick = onOpenDetails,
         modifier = modifier
             .fillMaxWidth()
             .testTag("system_monitoring_banner"),
@@ -115,21 +118,23 @@ fun HomeSystemAlertsBanner(
             }
 
             OutlinedButton(
-                onClick = onRetry,
+                onClick = if (hasOnlyOutboxFailures) onOpenDetails else onRetry,
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, palette.criticalBorder),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.criticalText),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("home_system_alert_retry_btn")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = null,
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(modifier = Modifier.width(4.dp))
+                if (!hasOnlyOutboxFailures) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                }
                 Text(
-                    text = "تحديث",
+                    text = if (hasOnlyOutboxFailures) "التفاصيل" else "تحديث",
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
                 )
             }

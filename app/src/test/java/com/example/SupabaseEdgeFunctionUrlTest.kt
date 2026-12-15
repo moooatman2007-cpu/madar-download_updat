@@ -244,11 +244,15 @@ class SupabaseEdgeFunctionUrlTest {
     }
 
     @Test
-    fun testResolveBaseUrlExposesPlaceholderWhenUnconfiguredInsteadOfMaskingMissingEnv() {
-        assertEquals("https://placeholder.supabase.co", SupabaseClientProvider.resolveBaseUrl(""))
+    fun testResolveBaseUrlReturnsEmptyInsteadOfPlaceholderWhenUnconfigured() {
+        assertEquals("", SupabaseClientProvider.resolveBaseUrl(""))
         assertEquals(
-            "https://placeholder.supabase.co",
+            "",
             SupabaseClientProvider.resolveBaseUrl("https://placeholder.supabase.co")
+        )
+        assertEquals(
+            "",
+            SupabaseClientProvider.resolveBaseUrl("http://oknpfsvmopdsgsfbbdcs.supabase.co")
         )
         assertEquals(baseProjectUrl, SupabaseClientProvider.resolveBaseUrl(" $baseProjectUrl/ "))
     }

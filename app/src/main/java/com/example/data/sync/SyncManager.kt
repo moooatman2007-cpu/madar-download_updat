@@ -1,14 +1,20 @@
 package com.example.data.sync
 
+import com.example.data.auth.AccountSessionManager
 import com.example.data.local.dao.OutboxDao
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 
 interface SyncManager {
@@ -16,14 +22,35 @@ interface SyncManager {
     fun retrySync()
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DefaultSyncManager(
     private val networkMonitor: NetworkMonitor,
     private val outboxDao: OutboxDao?,
-    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    private val teacherIdFlow: Flow<String?> = AccountSessionManager.sessionEpochFlow.map {
+        AccountSessionManager.getActiveTeacherId()
+    }
 ) : SyncManager {
 
-    private val pendingCountFlow: Flow<Int> = outboxDao?.observePendingCount() ?: flowOf(0)
-    private val failedCountFlow: Flow<Int> = outboxDao?.observeFailedCount() ?: flowOf(0)
+    private val pendingCountFlow: Flow<Int> = teacherIdFlow.flatMapLatest { teacherId ->
+        if (outboxDao != null && !teacherId.isNullOrBlank()) {
+            outboxDao.observePendingCount(teacherId)
+                .onStart { emit(0) }
+                .catch { emit(0) }
+        } else {
+            flowOf(0)
+        }
+    }
+
+    private val failedCountFlow: Flow<Int> = teacherIdFlow.flatMapLatest { teacherId ->
+        if (outboxDao != null && !teacherId.isNullOrBlank()) {
+            outboxDao.observeFailedCount(teacherId)
+                .onStart { emit(0) }
+                .catch { emit(0) }
+        } else {
+            flowOf(0)
+        }
+    }
 
     override val syncStatus: StateFlow<SyncStatus> = combine(
         networkMonitor.isOnline,

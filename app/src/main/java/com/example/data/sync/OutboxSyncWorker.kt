@@ -106,7 +106,7 @@ class OutboxSyncWorker(
 
     companion object {
         private const val TAG = "OutboxSyncWorker"
-        private const val MAX_RETRIES = 10
+        const val MAX_RETRIES = OutboxSyncErrorClassifier.DEFAULT_MAX_RETRIES
         private val json = Json { ignoreUnknownKeys = true }
 
         fun dependencyPriority(op: OutboxEntity): Int {
@@ -220,7 +220,7 @@ class OutboxSyncWorker(
                     val nextRetry = latest.retryCount + 1
                     val isPermanent = isNonRetryableError(e) || nextRetry >= MAX_RETRIES
                     val nextStatus = if (isPermanent) "FAILED" else "PENDING"
-                    val errorMessage = e.message?.take(500) ?: e.javaClass.simpleName
+                    val errorMessage = sanitizeErrorMessage(e)
                     val updated = outboxDao.markOperationFailed(
                         id = latest.id,
                         teacherId = teacherId,
@@ -241,7 +241,7 @@ class OutboxSyncWorker(
                     if (updated == 1) {
                         if (isPermanent) permanent++ else retryable++
                     }
-                    Log.w(TAG, "Failed syncing outbox op ${latest.id} (${latest.entityType}/${latest.operationType}): ${e.message}")
+                    Log.w(TAG, "Failed syncing outbox op ${latest.id} (${latest.entityType}/${latest.operationType}): $errorMessage")
                 }
             }
 
@@ -273,12 +273,24 @@ class OutboxSyncWorker(
 
         private fun isNonRetryableError(e: Exception): Boolean {
             if (e is SecurityException || e is IllegalArgumentException) return true
-            val msg = e.message?.lowercase().orEmpty()
-            return msg.contains("paid_amount") ||
-                msg.contains("أقل من") ||
-                msg.contains("cannot reduce") ||
-                msg.contains("p0001") ||
-                msg.contains("42501")
+            val msg = e.message.orEmpty()
+            return OutboxSyncErrorClassifier.isPermissionMessage(msg) ||
+                OutboxSyncErrorClassifier.isValidationMessage(msg)
+        }
+
+        internal fun sanitizeErrorMessage(e: Exception): String {
+            val raw = e.message?.trim().orEmpty()
+            if (raw.isBlank()) return e.javaClass.simpleName
+            val stripped = raw
+                .replace(Regex("""\{[^}]*\}"""), "[redacted]")
+                .replace(Regex("""\[[^\]]*\]"""), "[redacted]")
+                .replace(Regex("""(?i)key\s*\([^)]*\)\s*=\s*\([^)]*\)"""), "[redacted]")
+                .replace(Regex("""[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"""), "[email]")
+                .replace(Regex("""\b\d{8,}\b"""), "[number]")
+                .replace(Regex("""\b\d+\.\d{1,2}\b"""), "[amount]")
+                .take(300)
+                .trim()
+            return stripped.ifBlank { e.javaClass.simpleName }
         }
 
         private fun isDuplicateKeyError(e: Exception): Boolean {

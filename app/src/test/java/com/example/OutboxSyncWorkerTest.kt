@@ -93,7 +93,7 @@ class OutboxSyncWorkerTest {
 
         assertEquals(1, db.outboxDao().claimOperation(op.id, "teacher_A"))
         assertEquals("SYNCING", db.outboxDao().getOperationById(op.id)?.status)
-        assertEquals(1, db.outboxDao().observePendingCount().first())
+        assertEquals(1, db.outboxDao().observePendingCount("teacher_A").first())
         // A second worker cannot claim the same row while it is in progress.
         assertEquals(0, db.outboxDao().claimOperation(op.id, "teacher_A"))
 

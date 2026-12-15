@@ -14,8 +14,11 @@ interface LessonSessionRemoteDataSource {
 }
 
 class SupabaseLessonSessionRemoteDataSource(
-    private val client: SupabaseClient = SupabaseClientProvider.client
+    private val clientProvider: () -> SupabaseClient = { SupabaseClientProvider.client }
 ) : LessonSessionRemoteDataSource {
+    private val client: SupabaseClient
+        get() = clientProvider()
+
     override suspend fun fetchSessions(
         teacherId: String,
         fromDate: String,

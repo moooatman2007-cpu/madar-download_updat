@@ -58,9 +58,29 @@ interface OutboxDao {
     @Query("DELETE FROM outbox_operations WHERE teacherId = :teacherId AND status = 'SYNCED'")
     suspend fun purgeSyncedOperations(teacherId: String)
 
-    @Query("SELECT COUNT(*) FROM outbox_operations WHERE status IN ('PENDING', 'SYNCING')")
-    fun observePendingCount(): Flow<Int>
+    @Query("SELECT COUNT(*) FROM outbox_operations WHERE teacherId = :teacherId AND status IN ('PENDING', 'SYNCING')")
+    fun observePendingCount(teacherId: String): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM outbox_operations WHERE status = 'FAILED'")
-    fun observeFailedCount(): Flow<Int>
+    @Query("SELECT COUNT(*) FROM outbox_operations WHERE teacherId = :teacherId AND status = 'FAILED'")
+    fun observeFailedCount(teacherId: String): Flow<Int>
+
+    @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status IN ('PENDING', 'FAILED', 'SYNCING') ORDER BY CASE WHEN status = 'FAILED' THEN 0 WHEN status = 'SYNCING' THEN 1 ELSE 2 END, createdAt DESC")
+    fun observeUnsyncedOperationsForTeacher(teacherId: String): Flow<List<OutboxEntity>>
+
+    @Query("SELECT * FROM outbox_operations WHERE teacherId = :teacherId AND status = 'FAILED' ORDER BY createdAt DESC")
+    fun observeFailedOperationsForTeacher(teacherId: String): Flow<List<OutboxEntity>>
+
+    /**
+     * Manually schedules a specific FAILED operation belonging to the active teacher for retry.
+     * Preserves original id, entityId, payload, and createdAt for idempotency.
+     * Never deletes the operation or marks it SYNCED.
+     */
+    @Query(
+        """
+        UPDATE outbox_operations
+        SET status = 'PENDING', retryCount = 0
+        WHERE id = :id AND teacherId = :teacherId AND status = 'FAILED'
+        """
+    )
+    suspend fun retryFailedOperationForTeacher(id: String, teacherId: String): Int
 }

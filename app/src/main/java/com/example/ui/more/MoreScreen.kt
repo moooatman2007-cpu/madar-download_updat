@@ -105,6 +105,7 @@ fun MoreScreen(
     onNavigateToGrades: () -> Unit = {},
     onNavigateToSubscriptions: () -> Unit = {},
     onNavigateToMessages: () -> Unit = {},
+    onNavigateToDiagnostics: () -> Unit = {},
     viewModel: MoreViewModel = viewModel(),
     modifier: Modifier = Modifier
 ) {
@@ -346,6 +347,19 @@ fun MoreScreen(
                         },
                         onClick = viewModel::openWahaPairingDialog,
                         testTag = "setting_waha_pairing"
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(horizontal = Dimens.Spacing16)
+                    )
+                    SettingMenuItem(
+                        icon = Icons.Default.Info,
+                        title = "تشخيص اتصال قاعدة البيانات",
+                        subtitle = "فحص إعدادات Supabase والشبكة والجلسة والمزامنة",
+                        iconBg = Color(0xFFE0F2FE),
+                        iconColor = Color(0xFF0369A1),
+                        onClick = onNavigateToDiagnostics,
+                        testTag = "setting_connection_diagnostics"
                     )
                 }
             }

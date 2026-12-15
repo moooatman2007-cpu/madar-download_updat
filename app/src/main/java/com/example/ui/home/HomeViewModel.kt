@@ -32,8 +32,12 @@ import com.example.data.repository.RecitationRepository
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.StudentRepository
 import com.example.data.repository.TeacherRepository
+import com.example.data.auth.AccountSessionManager
 import com.example.data.security.FinancialPrivacyPinManager
+import com.example.data.sync.OutboxOperationUiItem
+import com.example.data.sync.OutboxSyncErrorClassifier
 import com.example.data.sync.OutboxSyncScheduler
+import com.example.data.sync.toSafeUiItem
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
 import kotlinx.coroutines.CancellationException
@@ -77,6 +81,8 @@ data class HomeUiState(
     val pendingRecitationsCount: Int = 0,
     val pendingOutboxCount: Int = 0,
     val failedOutboxCount: Int = 0,
+    val outboxOperations: List<OutboxOperationUiItem> = emptyList(),
+    val syncActionMessage: String? = null,
     val isDeviceOnline: Boolean = true,
     val connectivityState: ConnectivityBadgeState = ConnectivityBadgeState.ONLINE_SYNCED,
     val hasScheduledGroupsToday: Boolean = false,
@@ -113,6 +119,8 @@ class HomeViewModel(
     private val _monthlyCounters = MutableStateFlow(0 to 0)
     private val _pendingRecitations = MutableStateFlow<List<PendingRecitationNotificationDto>>(emptyList())
     private val _openSystemAlertsCount = MutableStateFlow(0)
+    private val _syncActionMessage = MutableStateFlow<String?>(null)
+    private var lastObservedTeacherId: String? = null
     private var streamsStarted = false
 
     init {
@@ -127,11 +135,61 @@ class HomeViewModel(
         runCatching { OutboxSyncScheduler.scheduleSync() }
     }
 
+    fun clearSyncActionMessage() {
+        _syncActionMessage.value = null
+    }
+
+    fun retryOutboxOperation(operationId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val activeTeacherId = AccountSessionManager.getActiveTeacherId()?.takeIf { it.isNotBlank() }
+                ?: lastObservedTeacherId?.takeIf { it.isNotBlank() }
+            if (activeTeacherId == null) {
+                _syncActionMessage.value = "لا يوجد حساب نشط لإعادة محاولة العملية."
+                return@launch
+            }
+            val dao = runCatching { outboxDaoProvider() }.getOrNull()
+            if (dao == null) {
+                _syncActionMessage.value = "تعذر الوصول إلى سجل المزامنة المحلي."
+                return@launch
+            }
+            val op = dao.getOperationById(operationId)
+            if (op == null || op.teacherId != activeTeacherId) {
+                _syncActionMessage.value = "العملية المطلوبة غير موجودة ضمن حسابك الحالي."
+                return@launch
+            }
+            if (!op.status.equals("FAILED", ignoreCase = true)) {
+                _syncActionMessage.value = "هذه العملية ليست متوقفة عن المزامنة حاليًا."
+                return@launch
+            }
+            val classification = OutboxSyncErrorClassifier.classify(op.lastError, op.retryCount)
+            if (classification.isManualRetryBlocked) {
+                _syncActionMessage.value = classification.messageAr
+                return@launch
+            }
+            val updated = dao.retryFailedOperationForTeacher(op.id, activeTeacherId)
+            if (updated == 1) {
+                runCatching { OutboxSyncScheduler.scheduleSync() }
+                _syncActionMessage.value = "تمت جدولة العملية لإعادة المزامنة مع الاحتفاظ ببياناتها الأصلية."
+            } else {
+                _syncActionMessage.value = "تعذر إعادة جدولة العملية. حدّث القائمة وحاول مجددًا."
+            }
+        }
+    }
+
     fun updateOpenSystemAlertsCount(count: Int) {
         val normalized = count.coerceAtLeast(0)
         if (_openSystemAlertsCount.value != normalized) {
             _openSystemAlertsCount.value = normalized
         }
+    }
+
+    private fun resetPerTeacherState() {
+        _loadError.value = null to false
+        _remoteTodayAttendance.value = null
+        _monthlyCounters.value = 0 to 0
+        _pendingRecitations.value = emptyList()
+        _openSystemAlertsCount.value = 0
+        _syncActionMessage.value = null
     }
 
     fun loadData() {
@@ -326,11 +384,43 @@ class HomeViewModel(
                 )
             }
 
-            val outboxCountsFlow = runCatching { outboxDaoProvider() }.getOrNull()?.let { dao ->
-                combine(dao.observePendingCount(), dao.observeFailedCount()) { p, f -> p to f }
-                    .onStart { emit(0 to 0) }
-                    .catch { emit(0 to 0) }
-            } ?: flowOf(0 to 0)
+            @OptIn(ExperimentalCoroutinesApi::class)
+            val outboxStateFlow = combine(
+                teacherRepository.getCurrentTeacher(),
+                AccountSessionManager.sessionEpochFlow
+            ) { teacher, _ ->
+                val sessionTeacherId = AccountSessionManager.getActiveTeacherId()?.takeIf { it.isNotBlank() }
+                val teacherId = teacher?.id?.takeIf { it.isNotBlank() } ?: sessionTeacherId
+                val previousTeacherId = lastObservedTeacherId
+                if (previousTeacherId != null && teacherId != previousTeacherId) {
+                    resetPerTeacherState()
+                }
+                lastObservedTeacherId = teacherId
+                teacherId
+            }.flatMapLatest { teacherId ->
+                if (teacherId.isNullOrBlank()) {
+                    flowOf(OutboxTeacherState())
+                } else {
+                    val dao = runCatching { outboxDaoProvider() }.getOrNull()
+                    if (dao == null) {
+                        flowOf(OutboxTeacherState())
+                    } else {
+                        combine(
+                            dao.observePendingCount(teacherId),
+                            dao.observeFailedCount(teacherId),
+                            dao.observeUnsyncedOperationsForTeacher(teacherId)
+                        ) { pending, failed, ops ->
+                            OutboxTeacherState(
+                                pendingCount = pending,
+                                failedCount = failed,
+                                operations = ops.map { it.toSafeUiItem() }
+                            )
+                        }
+                            .onStart { emit(OutboxTeacherState()) }
+                            .catch { emit(OutboxTeacherState()) }
+                    }
+                }
+            }
 
             val resolvedOnlineFlow = (isOnlineFlow ?: RepositoryProvider.networkMonitor?.isOnline ?: flowOf(true))
                 .onStart { emit(true) }
@@ -340,17 +430,19 @@ class HomeViewModel(
                 _loadError,
                 _pendingRecitations,
                 _openSystemAlertsCount,
-                outboxCountsFlow,
-                resolvedOnlineFlow
-            ) { loadErr, pendingRecs, alertsCount, outboxCounts, online ->
+                outboxStateFlow,
+                combine(resolvedOnlineFlow, _syncActionMessage) { online, msg -> online to msg }
+            ) { loadErr, pendingRecs, alertsCount, outboxState, onlineAndMsg ->
                 DataBundle3(
                     errorMessage = loadErr.first,
                     isOfflineError = loadErr.second,
                     pendingRecitations = pendingRecs,
                     openAlertsCount = alertsCount,
-                    pendingOutboxCount = outboxCounts.first,
-                    failedOutboxCount = outboxCounts.second,
-                    isDeviceOnline = online
+                    pendingOutboxCount = outboxState.pendingCount,
+                    failedOutboxCount = outboxState.failedCount,
+                    outboxOperations = outboxState.operations,
+                    syncActionMessage = onlineAndMsg.second,
+                    isDeviceOnline = onlineAndMsg.first
                 )
             }
 
@@ -486,6 +578,8 @@ class HomeViewModel(
                     pendingRecitationsCount = b3.pendingRecitations.count { !it.teacherApproved },
                     pendingOutboxCount = b3.pendingOutboxCount,
                     failedOutboxCount = b3.failedOutboxCount,
+                    outboxOperations = b3.outboxOperations,
+                    syncActionMessage = b3.syncActionMessage,
                     isDeviceOnline = b3.isDeviceOnline && !b3.isOfflineError,
                     connectivityState = connectivityState,
                     hasScheduledGroupsToday = todayGroups.isNotEmpty(),
@@ -516,6 +610,12 @@ class HomeViewModel(
         val payments: List<LessonPayment>
     )
 
+    private data class OutboxTeacherState(
+        val pendingCount: Int = 0,
+        val failedCount: Int = 0,
+        val operations: List<OutboxOperationUiItem> = emptyList()
+    )
+
     private data class DataBundle3(
         val errorMessage: String?,
         val isOfflineError: Boolean,
@@ -523,6 +623,8 @@ class HomeViewModel(
         val openAlertsCount: Int,
         val pendingOutboxCount: Int,
         val failedOutboxCount: Int,
+        val outboxOperations: List<OutboxOperationUiItem>,
+        val syncActionMessage: String?,
         val isDeviceOnline: Boolean
     )
 }

@@ -59,6 +59,9 @@ import com.example.data.repository.RepositoryProvider
 import com.example.notifications.MadarPushTokenManager
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.StatusScreen
+import com.example.ui.auth.SupabaseConfigErrorScreen
+import com.example.ui.diagnostics.ConnectionDiagnosticsScreen
+import com.example.util.isOfflineOrNetworkError
 import com.example.ui.add_edit_student.AddEditStudentScreen
 import com.example.ui.home.HomeScreen
 import com.example.ui.home.rememberHomePalette
@@ -88,6 +91,18 @@ fun MainAppNavigation(
     navController: NavHostController = rememberNavController(),
     incomingNotificationIntents: Flow<Intent> = emptyFlow(),
 ) {
+    var configCheckTick by remember { mutableStateOf(0) }
+    val configValidation = remember(configCheckTick) {
+        SupabaseClientProvider.validateConfig()
+    }
+    if (!configValidation.isValid) {
+        SupabaseConfigErrorScreen(
+            validation = configValidation,
+            onRetry = { configCheckTick++ }
+        )
+        return
+    }
+
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination?.route
     val teacherMessagingViewModel: TeacherMessagingViewModel = viewModel()
@@ -182,7 +197,7 @@ fun MainAppNavigation(
                         navController.navigate(Screen.Auth.route) {
                             popUpTo(0) { inclusive = true }
                         }
-                    } else if (currentDestination == null || currentDestination == Screen.Auth.route) {
+                    } else if (!e.isOfflineOrNetworkError() && (currentDestination == null || currentDestination == Screen.Auth.route)) {
                         navController.navigate("status/pending") {
                             popUpTo(0) { inclusive = true }
                         }
@@ -591,7 +606,17 @@ fun MainAppNavigation(
                     },
                     onNavigateToMessages = {
                         navController.navigate(Screen.Messages.route)
+                    },
+                    onNavigateToDiagnostics = {
+                        navController.navigate(Screen.ConnectionDiagnostics.route)
                     }
+                )
+            }
+
+            // Connection Diagnostics Destination
+            composable(Screen.ConnectionDiagnostics.route) {
+                ConnectionDiagnosticsScreen(
+                    onNavigateBack = { navController.popBackStack() }
                 )
             }
 

@@ -10,8 +10,10 @@ import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.storage.storage
+import com.example.data.sync.SafeSupabaseLogger
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.isAuthOrForbiddenError
+import com.example.util.toArabicErrorMessage
 import io.ktor.http.ContentType
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -151,10 +153,12 @@ class SupabaseTeacherRepository(
                     filter {
                         eq("id", teacherId)
                     }
+                    limit(1)
                 }
                 .decodeSingleOrNull<Teacher>()
         } catch (e: Exception) {
             if (e is CancellationException) throw e
+            SafeSupabaseLogger.logError("SupabaseTeacherRepository", "fetchCurrentTeacher", e)
             if (e.isAuthOrForbiddenError()) {
                 localCache?.clear(teacherId)
                 clearCache()
@@ -289,9 +293,8 @@ class SupabaseTeacherRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("SupabaseTeacherRepo", "updateTeacherProfile failed: ${e.message}", e)
-            val rawMsg = e.localizedMessage ?: e.message ?: e.toString()
-            Result.failure(Exception("فشل حفظ البيانات: $rawMsg"))
+            SafeSupabaseLogger.logError("SupabaseTeacherRepository", "updateTeacherProfile", e)
+            Result.failure(Exception(e.toArabicErrorMessage()))
         }
     }
 
