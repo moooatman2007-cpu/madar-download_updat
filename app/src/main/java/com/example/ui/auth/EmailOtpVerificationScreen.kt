@@ -345,8 +345,8 @@ private fun SuccessCheckmark(
         if (currentProgress > 0.72f) {
             val ripple = ((currentProgress - 0.72f) / 0.28f).coerceIn(0f, 1f)
             drawCircle(
-                color = color.copy(alpha = 0.18f * (1f - ripple)),
-                radius = size.minDimension * (0.30f + 0.35f * ripple),
+                color = color.copy(alpha = 0.5f * (1f - ripple)),
+                radius = size.minDimension * (0.30f + 0.50f * ripple),
                 center = center,
                 style = Stroke(width = 2.dp.toPx())
             )
