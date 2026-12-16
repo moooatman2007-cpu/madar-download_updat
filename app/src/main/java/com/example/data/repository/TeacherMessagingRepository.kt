@@ -9,6 +9,8 @@ import com.example.core.model.TeacherMessageThreadDto
 import com.example.core.model.TeacherMessageReaction
 import com.example.core.model.TeacherMessageReactionDto
 import com.example.data.SupabaseClientProvider
+import com.example.data.chat.TeacherChatLocalStore
+import com.example.data.chat.TeacherChatSyncScheduler
 import com.example.data.auth.AccountSessionManager
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -41,6 +43,9 @@ class TeacherMessagingRepository {
 
     suspend fun getInbox(): Result<List<TeacherMessageThread>> = runCatching {
         val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+        if (TeacherChatLocalStore.getPending(teacherId).isNotEmpty()) {
+            TeacherChatSyncScheduler.schedule()
+        }
         val subject = teacherSubject()
         val rows = client.postgrest.rpc(
             function = "get_teacher_message_threads",
@@ -53,9 +58,15 @@ class TeacherMessagingRepository {
         // The RPC itself is teacher-scoped. Keep a second client-side guard against
         // accidental cross-teacher rows or a stale account after session switching.
         if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
-        rows.map { row ->
-            row.toDomain(subject)
-        }
+        val mappedThreads = rows.map { row -> row.toDomain(subject) }
+        TeacherChatLocalStore.cacheThreads(teacherId, mappedThreads)
+        mappedThreads
+    }.recoverCatching { error ->
+        if (!isConnectivityFailure(error)) throw error
+        val teacherId = activeTeacherId() ?: throw error
+        val cached = TeacherChatLocalStore.getCachedThreads(teacherId)
+        if (cached.isEmpty()) throw error
+        cached
     }
 
     suspend fun getThread(threadId: String): Result<TeacherMessageThread> = runCatching {
@@ -114,11 +125,21 @@ class TeacherMessagingRepository {
         val reactionsByMessage = reactionRows.groupBy { it.messageId }.mapValues { (_, rows) ->
             rows.map { TeacherMessageReaction(it.reaction, it.reactionCount, it.reactedByMe) }
         }
-        threadDto.toDomain(subject).copy(
-            messages = messages.reversed().map { message ->
-                message.toDomain().copy(reactions = reactionsByMessage[message.messageId].orEmpty())
-            },
+        val mappedMessages = messages.reversed().map { message ->
+            message.toDomain().copy(reactions = reactionsByMessage[message.messageId].orEmpty())
+        }
+        TeacherChatLocalStore.cacheRemoteMessages(teacherId, threadId, mappedMessages)
+        val mappedThread = threadDto.toDomain(subject)
+        TeacherChatLocalStore.cacheThreads(teacherId, listOf(mappedThread))
+        mappedThread.copy(
+            messages = TeacherChatLocalStore.getThreadMessages(teacherId, threadId),
         )
+    }.recoverCatching { error ->
+        if (!isConnectivityFailure(error)) throw error
+        val teacherId = activeTeacherId() ?: throw error
+        val cached = TeacherChatLocalStore.getCachedThreads(teacherId)
+            .firstOrNull { it.id == threadId } ?: throw error
+        cached.copy(messages = TeacherChatLocalStore.getThreadMessages(teacherId, threadId))
     }
 
     /** Fetch only the active thread's messages/reactions; never reload the entire teacher inbox on Realtime. */
@@ -150,9 +171,17 @@ class TeacherMessagingRepository {
         val reactionsByMessage = reactionRows.groupBy { it.messageId }.mapValues { (_, rows) ->
             rows.map { TeacherMessageReaction(it.reaction, it.reactionCount, it.reactedByMe) }
         }
-        messages.reversed().map { message ->
+        val mappedMessages = messages.reversed().map { message ->
             message.toDomain().copy(reactions = reactionsByMessage[message.messageId].orEmpty())
         }
+        TeacherChatLocalStore.cacheRemoteMessages(teacherId, threadId, mappedMessages)
+        TeacherChatLocalStore.getThreadMessages(teacherId, threadId)
+    }.recoverCatching { error ->
+        if (!isConnectivityFailure(error)) throw error
+        val teacherId = activeTeacherId() ?: throw error
+        val cached = TeacherChatLocalStore.getThreadMessages(teacherId, threadId)
+        if (cached.isEmpty()) throw error
+        cached
     }
 
     suspend fun toggleReaction(messageId: String, reaction: String): Result<Unit> = runCatching {
@@ -178,40 +207,71 @@ class TeacherMessagingRepository {
             return Result.failure(IllegalArgumentException("اكتب رسالة أو أرفق ملفًا أولاً."))
         }
         if (attachment != null && !attachment.isAllowed()) {
-            return Result.failure(IllegalArgumentException("نوع الملف أو حجمه غير مسموح. الحد الأقصى 15 ميجابايت."))
+            return Result.failure(IllegalArgumentException("نوع الملف أو حجمه غير مسموح. الحد الأقصى 25 ميجابايت."))
+        }
+        val teacherId = activeTeacherId()
+            ?: return Result.failure(IllegalStateException("جلسة المدرس غير صالحة."))
+        val requestId = java.util.UUID.randomUUID().toString()
+        val messageBody = body.trim().ifBlank {
+            if (attachment?.isAudio == true) "رسالة صوتية" else "مرفق"
         }
         return runCatching {
-            val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
-            val path = attachment?.let { uploadAttachment(threadId, it).getOrThrow() }
-            try {
-                val messageId = client.postgrest.rpc(
-                    function = "send_teacher_reply",
-                    parameters = buildJsonObject {
-                        put("p_thread_id", threadId)
-                        put("p_body", body.trim().ifBlank { if (attachment?.isAudio == true) "رسالة صوتية" else "مرفق" })
-                        if (path != null) put("p_attachment_path", path)
-                    },
-                ).decodeAs<String>()
+            // Persist before touching the network. If Android kills the process here, the worker
+            // can resume the same client request after the next authenticated launch/network.
+            TeacherChatLocalStore.enqueue(
+                teacherId = teacherId,
+                threadId = threadId,
+                clientRequestId = requestId,
+                body = messageBody,
+                attachment = attachment,
+                createdAtEpochMillis = System.currentTimeMillis(),
+            )
+            // The durable queue exists before network access; WorkManager survives process death.
+            TeacherChatSyncScheduler.schedule()
 
-                if (attachment != null && path != null) {
-                    client.postgrest.rpc(
-                        function = "register_family_message_attachment",
-                        parameters = buildJsonObject {
-                            put("p_message_id", messageId)
-                            put("p_storage_path", path)
-                            put("p_file_name", attachment.fileName)
-                            put("p_mime_type", attachment.mimeType.lowercase())
-                            put("p_byte_size", attachment.byteSize)
-                        },
-                    )
+            val path = attachment?.let {
+                uploadAttachment(threadId, it, requestId).getOrThrow()
+            }
+            val messageId = client.postgrest.rpc(
+                function = "send_teacher_reply_idempotent",
+                parameters = buildJsonObject {
+                    put("p_thread_id", threadId)
+                    put("p_body", messageBody)
+                    put("p_client_request_id", requestId)
+                    if (path != null) put("p_attachment_path", path)
+                },
+            ).decodeAs<String>()
+
+            if (attachment != null && path != null) {
+                client.postgrest.rpc(
+                    function = "register_family_message_attachment",
+                    parameters = buildJsonObject {
+                        put("p_message_id", messageId)
+                        put("p_storage_path", path)
+                        put("p_file_name", attachment.fileName)
+                        put("p_mime_type", attachment.mimeType.lowercase())
+                        put("p_byte_size", attachment.byteSize)
+                    },
+                )
+            }
+            if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس أثناء الإرسال.")
+            TeacherChatLocalStore.markSent(
+                teacherId = teacherId,
+                clientRequestId = requestId,
+                serverMessageId = messageId,
+                attachmentPath = path,
+            )
+            messageId
+        }.recoverCatching { error ->
+            when {
+                isConnectivityFailure(error) -> {
+                    TeacherChatSyncScheduler.schedule()
+                    "queued:$requestId"
                 }
-                if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس أثناء الإرسال.")
-                messageId
-            } catch (error: Throwable) {
-                if (path != null) {
-                    runCatching { client.storage.from("family-message-attachments").delete(path) }
+                else -> {
+                    runCatching { TeacherChatLocalStore.markFailed(teacherId, requestId) }
+                    throw error
                 }
-                throw error
             }
         }
     }
@@ -219,13 +279,38 @@ class TeacherMessagingRepository {
     private suspend fun uploadAttachment(
         threadId: String,
         attachment: TeacherMessageAttachment,
+        requestId: String,
     ): Result<String> = runCatching {
         val uid = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
         val safeName = attachment.fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "attachment" }
-        val path = "$threadId/$uid/${System.currentTimeMillis()}_$safeName"
-        client.storage.from("family-message-attachments").upload(path, attachment.bytes)
+        val path = "$threadId/$uid/${requestId}_$safeName"
+        try {
+            client.storage.from("family-message-attachments").upload(path, attachment.bytes)
+        } catch (error: Throwable) {
+            val duplicate = generateSequence(error) { it.cause }.any { cause ->
+                val message = cause.message.orEmpty().lowercase()
+                message.contains("already exists") ||
+                    message.contains("resource already exists") ||
+                    message.contains("object already exists")
+            }
+            if (!duplicate) throw error
+        }
         path
     }
+
+    private fun isConnectivityFailure(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(8).any { cause ->
+            cause is java.io.IOException ||
+                cause is java.net.SocketTimeoutException ||
+                cause is java.net.UnknownHostException ||
+                cause is java.net.ConnectException ||
+                cause.message.orEmpty().lowercase().let { message ->
+                    message.contains("timeout") ||
+                        message.contains("failed to connect") ||
+                        message.contains("network is unreachable") ||
+                        message.contains("unable to resolve host")
+                }
+        }
 
     suspend fun createSignedAttachmentUrl(storagePath: String): Result<String> = runCatching {
         require(storagePath.isNotBlank() && !storagePath.contains("..")) { "مسار المرفق غير صالح." }

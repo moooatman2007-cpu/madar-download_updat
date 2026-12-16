@@ -43,6 +43,11 @@ object AccountSessionManager {
             runCatching {
                 RepositoryProvider.financialPrivacyPinManager?.revokeAllAuthorizations()
             }
+            if (!teacherId.isNullOrBlank()) {
+                // Resume only the newly authenticated tenant's encrypted chat outbox.
+                runCatching { com.example.data.chat.TeacherChatSyncScheduler.schedule() }
+                    .onFailure { Log.w(TAG, "Teacher chat sync could not be scheduled for the active session.", it) }
+            }
         }
         if (com.example.BuildConfig.DEBUG) Log.d(TAG, "Active teacher set")
     }
@@ -122,6 +127,14 @@ object AccountSessionManager {
                     com.example.data.sync.OutboxSyncScheduler.cancelSync()
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed to cancel OutboxSyncScheduler", e)
+                }
+
+                try {
+                    // Keep encrypted, tenant-scoped chat history/outbox for offline recovery,
+                    // but never let a background send continue across an account transition.
+                    com.example.data.chat.TeacherChatSyncScheduler.cancel()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to cancel TeacherChatSyncScheduler", e)
                 }
 
                 try {
