@@ -45,59 +45,147 @@ class PersistentTeacherProfileCache(
     @Volatile
     private var cachedSettings: com.russhwolf.settings.Settings? = null
 
-    private fun getSettings(): com.russhwolf.settings.Settings {
+    /**
+     * Resolve the encrypted store only after a real AES-GCM round trip. Merely
+     * constructing KeystoreEncryptedSettings or checking hasKey() does not prove
+     * that Android Keystore can actually encrypt data.
+     */
+    private fun getEncryptedSettings(): com.russhwolf.settings.Settings? {
         cachedSettings?.let { return it }
         return synchronized(this) {
             cachedSettings?.let { return@synchronized it }
-            val resolved = try {
+            try {
                 val encrypted = com.example.data.auth.KeystoreEncryptedSettings(
                     context = appContext,
                     prefsName = PREFS_NAME,
                     legacyPrefsName = null
                 )
-                encrypted.hasKey("__probe__")
+                encrypted.putString(PROBE_KEY, PROBE_VALUE)
+                check(encrypted.getStringOrNull(PROBE_KEY) == PROBE_VALUE) {
+                    "Encrypted teacher profile cache probe failed"
+                }
+                encrypted.remove(PROBE_KEY)
+                cachedSettings = encrypted
                 encrypted
-            } catch (_: Throwable) {
-                val prefs = appContext.getSharedPreferences(FALLBACK_PREFS_NAME, android.content.Context.MODE_PRIVATE)
-                com.russhwolf.settings.SharedPreferencesSettings(prefs)
+            } catch (error: Throwable) {
+                Log.w(
+                    "TeacherProfileCache",
+                    "Encrypted teacher profile cache unavailable: ${error.javaClass.simpleName}"
+                )
+                null
             }
-            cachedSettings = resolved
-            resolved
         }
+    }
+
+    /**
+     * Older builds briefly used a plaintext SharedPreferences fallback. Migrate
+     * recoverable entries to encryption, then remove that legacy plaintext store.
+     * The profile cache is a convenience cache; the SQLCipher Room database is
+     * the durable source of truth, so failed migration must not retain plaintext.
+     */
+    private fun removeLegacyPlaintextCache() {
+        val legacy = appContext.getSharedPreferences(
+            LEGACY_FALLBACK_PREFS_NAME,
+            android.content.Context.MODE_PRIVATE
+        )
+        val entries = legacy.all
+        if (entries.isEmpty()) return
+
+        try {
+            val encrypted = getEncryptedSettings()
+            if (encrypted != null) {
+                entries.forEach { (key, value) ->
+                    if (key.startsWith(KEY_PREFIX) && value is String) {
+                        encrypted.putString(key, value)
+                        check(encrypted.getStringOrNull(key) == value) {
+                            "Legacy teacher profile migration verification failed"
+                        }
+                    }
+                }
+            }
+        } catch (error: Throwable) {
+            Log.w(
+                "TeacherProfileCache",
+                "Legacy plaintext profile cache could not be migrated: ${error.javaClass.simpleName}"
+            )
+        } finally {
+            if (!legacy.edit().clear().commit()) {
+                Log.e("TeacherProfileCache", "Unable to clear legacy plaintext teacher profile cache.")
+            }
+        }
+    }
+
+    init {
+        removeLegacyPlaintextCache()
     }
 
     override fun get(teacherId: String): Teacher? {
         if (teacherId.isBlank()) return null
-        return try {
-            val raw = getSettings().getStringOrNull("$KEY_PREFIX$teacherId") ?: return null
-            val decoded = json.decodeFromString<Teacher>(raw)
-            if (decoded.id == teacherId) decoded else null
-        } catch (_: Exception) {
+        val key = "$KEY_PREFIX$teacherId"
+        val fromEncryptedStore = try {
+            getEncryptedSettings()?.getStringOrNull(key)?.let { raw ->
+                json.decodeFromString<Teacher>(raw).takeIf { it.id == teacherId }
+            }
+        } catch (error: Throwable) {
+            Log.w(
+                "TeacherProfileCache",
+                "Unable to read encrypted teacher profile: ${error.javaClass.simpleName}"
+            )
             null
         }
+        if (fromEncryptedStore != null) return fromEncryptedStore
+
+        // Debug/test-only in-memory fallback. Never persisted to disk and never
+        // enabled in release builds when Keystore is unavailable.
+        return if (com.example.BuildConfig.DEBUG) debugMemoryCache[teacherId] else null
     }
 
     override fun save(teacher: Teacher) {
         if (teacher.id.isBlank()) return
+        val raw = json.encodeToString(teacher)
         try {
-            getSettings().putString("$KEY_PREFIX${teacher.id}", json.encodeToString(teacher))
-        } catch (e: Exception) {
-            Log.w("TeacherProfileCache", "Failed to persist verified teacher profile: ${e.javaClass.simpleName}")
+            val encrypted = getEncryptedSettings()
+                ?: throw IllegalStateException("Android Keystore is unavailable")
+            encrypted.putString("$KEY_PREFIX${teacher.id}", raw)
+            if (encrypted.getStringOrNull("$KEY_PREFIX${teacher.id}") != raw) {
+                throw IllegalStateException("Encrypted teacher profile write could not be verified")
+            }
+            debugMemoryCache.remove(teacher.id)
+        } catch (error: Throwable) {
+            Log.w(
+                "TeacherProfileCache",
+                "Unable to persist encrypted teacher profile: ${error.javaClass.simpleName}"
+            )
+            if (com.example.BuildConfig.DEBUG) {
+                debugMemoryCache[teacher.id] = teacher
+            }
+            // Release builds deliberately fail closed: no plaintext preferences fallback.
         }
     }
 
     override fun clear(teacherId: String) {
         if (teacherId.isBlank()) return
+        debugMemoryCache.remove(teacherId)
         try {
-            getSettings().remove("$KEY_PREFIX$teacherId")
-        } catch (_: Exception) {
+            getEncryptedSettings()?.remove("$KEY_PREFIX$teacherId")
+        } catch (error: Throwable) {
+            Log.w(
+                "TeacherProfileCache",
+                "Unable to clear encrypted teacher profile: ${error.javaClass.simpleName}"
+            )
         }
     }
 
     companion object {
         private const val PREFS_NAME = "madar_teacher_profile_enc"
-        private const val FALLBACK_PREFS_NAME = "madar_teacher_profile_fallback"
+        private const val LEGACY_FALLBACK_PREFS_NAME = "madar_teacher_profile_fallback"
         private const val KEY_PREFIX = "teacher_profile_"
+        private const val PROBE_KEY = "__teacher_profile_encryption_probe__"
+        private const val PROBE_VALUE = "madar-profile-cache-encryption-ok"
+
+        // Only an in-process fallback for debug/test environments. It is never
+        // written to SharedPreferences or included in a release build's behavior.
+        private val debugMemoryCache = java.util.concurrent.ConcurrentHashMap<String, Teacher>()
     }
 }
 
