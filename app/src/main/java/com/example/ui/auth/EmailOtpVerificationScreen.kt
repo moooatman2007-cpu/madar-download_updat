@@ -3,6 +3,7 @@ package com.example.ui.auth
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,7 +12,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Email
-import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -41,7 +40,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -59,7 +57,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlin.math.min
 
 @Composable
 internal fun EmailOtpVerificationScreen(
@@ -276,7 +273,7 @@ internal fun EmailOtpVerificationScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             SuccessCheckmark(
-                                progress = successProgress.value,
+                                progress = successProgress,
                                 color = palette.emerald,
                                 modifier = Modifier.size(112.dp)
                             )
@@ -313,11 +310,12 @@ internal fun EmailOtpVerificationScreen(
 
 @Composable
 private fun SuccessCheckmark(
-    progress: Float,
+    progress: Animatable<Float, AnimationVector1D>,
     color: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier) {
+        val currentProgress = progress.value.coerceIn(0f, 1f)
         val basePath = Path().apply {
             moveTo(size.width * 0.20f, size.height * 0.52f)
             lineTo(size.width * 0.43f, size.height * 0.72f)
@@ -328,7 +326,7 @@ private fun SuccessCheckmark(
         val drawnPath = Path()
         measure.getSegment(
             startDistance = 0f,
-            stopDistance = measure.length * progress.coerceIn(0f, 1f),
+            stopDistance = measure.length * currentProgress,
             destination = drawnPath,
             startWithMoveTo = true
         )
@@ -337,15 +335,15 @@ private fun SuccessCheckmark(
             color = color,
             style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round)
         )
-        if (progress > 0f && progress < 1f) {
+        if (currentProgress > 0f && currentProgress < 1f) {
             val point = androidx.compose.ui.geometry.Offset(
-                size.width * (0.20f + 0.62f * progress),
-                size.height * (0.52f - 0.12f * progress)
+                size.width * (0.20f + 0.62f * currentProgress),
+                size.height * (0.52f - 0.12f * currentProgress)
             )
             drawCircle(color = color.copy(alpha = 0.28f), radius = 9.dp.toPx(), center = point)
         }
-        if (progress > 0.72f) {
-            val ripple = ((progress - 0.72f) / 0.28f).coerceIn(0f, 1f)
+        if (currentProgress > 0.72f) {
+            val ripple = ((currentProgress - 0.72f) / 0.28f).coerceIn(0f, 1f)
             drawCircle(
                 color = color.copy(alpha = 0.18f * (1f - ripple)),
                 radius = size.minDimension * (0.30f + 0.35f * ripple),
