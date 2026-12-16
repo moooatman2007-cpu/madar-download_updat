@@ -208,10 +208,11 @@ class SupabaseMonthlyReportRepository(
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseMonthlyReport", "fetchMonthlyReportResult failed: ${e.message}", e)
+            // A report for a different month is not a valid fallback for this request.
+            // Return only the exact cached month; otherwise surface the offline failure.
             val cachedExact = dao?.getReport(teacherId, studentId, year, month)?.toMonthlyReport()
-            val cachedFallback = cachedExact ?: dao?.getLatestReportForStudent(teacherId, studentId)?.toMonthlyReport()
-            if (cachedFallback != null) {
-                Result.success(cachedFallback)
+            if (cachedExact != null) {
+                Result.success(cachedExact)
             } else {
                 Result.failure(e)
             }
