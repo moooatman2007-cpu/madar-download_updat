@@ -222,7 +222,7 @@ class EmailSignupOtpTest {
     @Test
     fun `OTP normalization accepts Arabic and Persian digits and caps at six`() {
         assertEquals("012345", OtpInputState.normalize("٠١۲۳۴۵xyz6789"))
-        assertEquals("123456", OtpInputState.normalize("123456789", length = 6))
+        assertEquals("123456", OtpInputState.normalize("123456789", maxLength = 6))
         assertTrue(OtpInputState.isComplete("123456"))
         assertFalse(OtpInputState.isComplete("12345"))
         assertFalse(OtpInputState.isComplete("12345x"))
