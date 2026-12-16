@@ -40,7 +40,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -165,7 +164,7 @@ internal fun StrandOtpInput(
                         )
 
                         val lineEndX = firstCenter.x + (lastCenter.x - firstCenter.x) * motion.lineProgress.value
-                        if (value.isNotEmpty()) {
+                        if (value.isNotEmpty() || motion.lineProgress.value > 0f) {
                             drawLine(
                                 color = accent,
                                 start = firstCenter,
