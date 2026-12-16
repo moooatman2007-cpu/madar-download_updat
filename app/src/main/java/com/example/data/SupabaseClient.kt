@@ -216,13 +216,14 @@ object SupabaseClientProvider {
      */
     val client: SupabaseClient
         get() {
-            cachedClient?.let { return it }
             synchronized(clientLock) {
-                cachedClient?.let { return it }
+                // Revalidate configuration before returning a cached client. This prevents
+                // a stale singleton from bypassing the strict endpoint/key checks.
                 val validation = validateConfig(enforceExpectedRef = true)
                 if (!validation.isValid) {
                     throw SupabaseConfigurationException(validation)
                 }
+                cachedClient?.let { return it }
                 val supabaseUrl = getRawSupabaseUrl().trimEnd('/')
                 val supabaseKey = getPublishableKey()
                 val created = createSupabaseClient(
