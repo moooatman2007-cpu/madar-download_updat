@@ -119,6 +119,9 @@ fun StudentListScreen(
     LaunchedEffect(uiState.selectedGradeId, uiState.isArchiveMode) {
         selectedStudentIds = emptySet()
         selectionMode = uiState.isArchiveMode
+        if (!uiState.isArchiveMode) {
+            viewModel.clearSelectionFilters()
+        }
     }
 
     val selectedGrade = remember(uiState.selectedGradeId, uiState.grades) {
@@ -130,8 +133,35 @@ fun StudentListScreen(
     val isSearching = uiState.searchQuery.isNotBlank()
     val isGradeSelected = selectedGrade != null
     val hasTerminalLoadError = uiState.loadState is OnlineLoadState.Offline || uiState.loadState is OnlineLoadState.Error
-    val shownStudents = if (uiState.isArchiveMode) uiState.archivedStudents else uiState.students
+    val isBulkSelectionActive = selectionMode && !uiState.isArchiveMode
+    val selectionSource = remember(uiState.allActiveStudents, uiState.students) {
+        uiState.allActiveStudents.ifEmpty { uiState.students }
+    }
+    val shownStudents = remember(
+        uiState.isArchiveMode,
+        isBulkSelectionActive,
+        uiState.archivedStudents,
+        uiState.students,
+        selectionSource,
+        uiState.searchQuery,
+        uiState.selectionGradeFilterId,
+        uiState.selectionGroupFilterId
+    ) {
+        when {
+            uiState.isArchiveMode -> uiState.archivedStudents
+            isBulkSelectionActive -> viewModel.filterStudentsForSelection(
+                source = selectionSource,
+                query = uiState.searchQuery,
+                gradeFilterId = uiState.selectionGradeFilterId,
+                groupFilterId = uiState.selectionGroupFilterId
+            )
+            else -> uiState.students
+        }
+    }
     val showStudentRows = uiState.isArchiveMode || selectionMode || isGradeSelected || isSearching
+    val allVisibleSelected = remember(shownStudents, selectedStudentIds) {
+        shownStudents.isNotEmpty() && shownStudents.all { it.studentId in selectedStudentIds }
+    }
 
     val openDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -188,6 +218,31 @@ fun StudentListScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(start = Dimens.Spacing4)
                         )
+                    } else if (isBulkSelectionActive) {
+                        Column(modifier = Modifier.padding(start = Dimens.Spacing4)) {
+                            Text(
+                                text = "تحديد الطلاب",
+                                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (selectedStudentIds.isEmpty()) {
+                                    "اختر الصف أو المجموعة لتحديد الطلاب"
+                                } else {
+                                    "${selectedStudentIds.size} طالب محدد"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (selectedStudentIds.isEmpty()) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    PrimaryIndigo
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     } else if (isGradeSelected) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -338,22 +393,43 @@ fun StudentListScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Dimens.Spacing20, vertical = Dimens.Spacing6),
+                    .padding(horizontal = Dimens.Spacing20, vertical = Dimens.Spacing4),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val secondaryShape = RoundedCornerShape(12.dp)
                 OutlinedButton(
                     onClick = launchDocumentPicker,
                     enabled = !uiState.isBulkProcessing && !uiState.isArchiveMode,
-                    modifier = Modifier.weight(1f).testTag("students_import_file_button"),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+                    shape = secondaryShape,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("students_import_file_button"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
                     if (uiState.isBulkProcessing) {
                         CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                     } else {
-                        Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Default.FileUpload,
+                            contentDescription = null,
+                            tint = PrimaryIndigo,
+                            modifier = Modifier.size(17.dp)
+                        )
                     }
-                    Spacer(Modifier.width(6.dp))
-                    Text("استيراد ملف", maxLines = 1)
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        "استيراد ملف",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 OutlinedButton(
                     onClick = {
@@ -362,25 +438,77 @@ fun StudentListScreen(
                         viewModel.setArchiveMode(!uiState.isArchiveMode)
                     },
                     enabled = !uiState.isBulkProcessing,
-                    modifier = Modifier.weight(1f).testTag("students_archive_button"),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+                    shape = secondaryShape,
+                    border = BorderStroke(
+                        1.dp,
+                        if (uiState.isArchiveMode) PrimaryIndigo else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (uiState.isArchiveMode) PrimaryIndigoLight else MaterialTheme.colorScheme.surface,
+                        contentColor = if (uiState.isArchiveMode) PrimaryIndigo else MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("students_archive_button"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (uiState.isArchiveMode) "العودة للطلاب" else "الأرشيف", maxLines = 1)
+                    Icon(
+                        Icons.Default.FolderOpen,
+                        contentDescription = null,
+                        tint = if (uiState.isArchiveMode) PrimaryIndigo else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        if (uiState.isArchiveMode) "الطلاب" else "الأرشيف",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 OutlinedButton(
                     onClick = {
-                        selectionMode = !selectionMode
-                        selectedStudentIds = emptySet()
+                        val entering = !selectionMode
+                        selectionMode = entering
+                        if (entering) {
+                            viewModel.onSelectionGradeFilterChanged(uiState.selectedGradeId)
+                        } else {
+                            selectedStudentIds = emptySet()
+                            viewModel.clearSelectionFilters()
+                        }
                     },
                     enabled = !uiState.isBulkProcessing && !uiState.isArchiveMode,
-                    modifier = Modifier.weight(1f).testTag("students_select_mode_button"),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 9.dp)
+                    shape = secondaryShape,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selectionMode) PrimaryIndigo else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    colors = androidx.compose.material3.ButtonDefaults.outlinedButtonColors(
+                        containerColor = if (selectionMode) PrimaryIndigoLight else MaterialTheme.colorScheme.surface,
+                        contentColor = if (selectionMode) PrimaryIndigo else MaterialTheme.colorScheme.onSurface
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("students_select_mode_button"),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
                 ) {
-                    Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (selectionMode) "إلغاء التحديد" else "تحديد", maxLines = 1)
+                    Icon(
+                        Icons.Default.Check,
+                        contentDescription = null,
+                        tint = if (selectionMode) PrimaryIndigo else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        if (selectionMode) "إلغاء" else "تحديد",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -399,18 +527,33 @@ fun StudentListScreen(
                 )
             }
 
+            if (isBulkSelectionActive) {
+                StudentBulkFilterBar(
+                    grades = uiState.grades,
+                    groups = uiState.groups,
+                    gradeMap = gradeMap,
+                    selectedGradeFilterId = uiState.selectionGradeFilterId,
+                    selectedGroupFilterId = uiState.selectionGroupFilterId,
+                    filteredCount = shownStudents.size,
+                    totalSelectedCount = selectedStudentIds.size,
+                    onGradeFilterSelected = viewModel::onSelectionGradeFilterChanged,
+                    onGroupFilterSelected = viewModel::onSelectionGroupFilterChanged,
+                    onClearFilters = viewModel::clearSelectionFilters
+                )
+            }
+
             if (selectedStudentIds.isNotEmpty() || selectionMode || uiState.isArchiveMode) {
                 StudentBulkActionPanel(
                     selectedCount = selectedStudentIds.size,
                     visibleCount = shownStudents.size,
+                    allVisibleSelected = allVisibleSelected,
                     archiveMode = uiState.isArchiveMode,
                     processing = uiState.isBulkProcessing,
                     onSelectVisible = {
-                        selectedStudentIds = if (shownStudents.isNotEmpty() && shownStudents.all { it.studentId in selectedStudentIds }) {
-                            emptySet()
-                        } else {
-                            shownStudents.map { it.studentId }.toSet()
-                        }
+                        selectedStudentIds = StudentBulkSelectionFilter.toggleSelectVisible(
+                            selectedIds = selectedStudentIds,
+                            visibleIds = shownStudents.map { it.studentId }.toSet()
+                        )
                     },
                     onClear = { selectedStudentIds = emptySet() },
                     onChangeGrade = { activeDialog = StudentBulkDialog.CHANGE_GRADE },
@@ -632,7 +775,7 @@ fun StudentListScreen(
         )
 
         StudentBulkDialog.ASSIGN_GROUP -> {
-            val selected = uiState.students.filter { it.studentId in selectedStudentIds }
+            val selected = selectionSource.filter { it.studentId in selectedStudentIds }
             val selectedGrades = selected.map { it.gradeId }.distinct()
             val groups = uiState.groups.filter { selectedGrades.size == 1 && it.gradeId == selectedGrades.firstOrNull() && it.active }
             var groupQuery by remember(selectedGrades) { mutableStateOf("") }
@@ -835,6 +978,7 @@ private fun StudentQuickAction(
 private fun StudentBulkActionPanel(
     selectedCount: Int,
     visibleCount: Int,
+    allVisibleSelected: Boolean,
     archiveMode: Boolean,
     processing: Boolean,
     onSelectVisible: () -> Unit,
@@ -867,15 +1011,37 @@ private fun StudentBulkActionPanel(
                 OutlinedButton(
                     onClick = onSelectVisible,
                     enabled = !processing && visibleCount > 0,
-                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("bulk_select_visible_button"),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp)
-                ) { Text("تحديد الكل") }
+                ) {
+                    Text(
+                        text = if (allVisibleSelected) "إلغاء تحديد الظاهر" else "تحديد الكل ($visibleCount)",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 OutlinedButton(
                     onClick = onClear,
                     enabled = !processing && selectedCount > 0,
-                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("bulk_clear_selection_button"),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 7.dp)
-                ) { Text("مسح التحديد") }
+                ) {
+                    Text(
+                        text = "مسح التحديد",
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
             if (selectedCount > 0) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

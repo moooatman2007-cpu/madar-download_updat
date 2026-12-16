@@ -72,6 +72,9 @@ data class StudentListUiState(
     val groupDays: List<GroupDay> = emptyList(),
     val studentCountsByGroup: Map<String, Int> = emptyMap(),
     val students: List<Student> = emptyList(),
+    val allActiveStudents: List<Student> = emptyList(),
+    val selectionGradeFilterId: String? = null,
+    val selectionGroupFilterId: String? = null,
     val archivedStudents: List<Student> = emptyList(),
     val isArchiveMode: Boolean = false,
     val isImportDialogVisible: Boolean = false,
@@ -223,13 +226,15 @@ class StudentListViewModel(
                     .groupingBy { it.groupId!! }
                     .eachCount()
 
-                Triple(sortedGrades, currentGradeMap, countsByGroup)
-            }.collect { (updatedGrades, fullGradeMap, countsByGroup) ->
+                Triple(sortedGrades, currentGradeMap, countsByGroup to activeStudents)
+            }.collect { (updatedGrades, fullGradeMap, countsAndActive) ->
+                val (countsByGroup, activeStudents) = countsAndActive
                 _uiState.update {
                     it.copy(
                         grades = updatedGrades,
                         gradeMap = fullGradeMap,
-                        studentCountsByGroup = countsByGroup
+                        studentCountsByGroup = countsByGroup,
+                        allActiveStudents = activeStudents
                     )
                 }
             }
@@ -310,6 +315,51 @@ class StudentListViewModel(
     fun onGradeSelected(gradeId: String?) {
         _selectedGradeId.value = gradeId
         _uiState.update { it.copy(selectedGradeId = gradeId) }
+    }
+
+    fun onSelectionGradeFilterChanged(gradeId: String?) {
+        _uiState.update { current ->
+            val nextGroupFilter = StudentBulkSelectionFilter.resolveGroupFilterAfterGradeChange(
+                groups = current.groups,
+                newGradeFilterId = gradeId,
+                currentGroupFilterId = current.selectionGroupFilterId
+            )
+            current.copy(
+                selectionGradeFilterId = gradeId,
+                selectionGroupFilterId = nextGroupFilter
+            )
+        }
+    }
+
+    fun onSelectionGroupFilterChanged(groupFilterId: String?) {
+        _uiState.update { current ->
+            current.copy(selectionGroupFilterId = groupFilterId)
+        }
+    }
+
+    fun clearSelectionFilters() {
+        _uiState.update { current ->
+            current.copy(
+                selectionGradeFilterId = null,
+                selectionGroupFilterId = null
+            )
+        }
+    }
+
+    fun filterStudentsForSelection(
+        source: List<Student> = _uiState.value.allActiveStudents,
+        query: String = _uiState.value.searchQuery,
+        gradeFilterId: String? = _uiState.value.selectionGradeFilterId,
+        groupFilterId: String? = _uiState.value.selectionGroupFilterId
+    ): List<Student> {
+        return StudentBulkSelectionFilter.filterStudents(
+            allStudents = source,
+            query = query,
+            gradeFilterId = gradeFilterId,
+            groupFilterId = groupFilterId,
+            normalizeText = ::normalizeText,
+            normalizeDigits = ::normalizeDigits
+        )
     }
 
     fun setInitialGradeId(gradeId: String?) {

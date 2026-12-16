@@ -296,7 +296,7 @@ fun LoginScreen(
                             }
 
                             WizardFieldLabel(
-                                label = "البريد الإلكتروني أو رقم الهاتف",
+                                label = "البريد الإلكتروني",
                                 icon = Icons.Outlined.Email,
                                 palette = palette
                             )
@@ -304,7 +304,7 @@ fun LoginScreen(
                             WizardInputField(
                                 value = identifier,
                                 onValueChange = onIdentifierChange,
-                                placeholder = "teacher@example.com أو 01xxxxxxxxx",
+                                placeholder = "teacher@example.com",
                                 palette = palette,
                                 enabled = !isLoading,
                                 inputTestTag = "login_identifier_input",
@@ -312,13 +312,6 @@ fun LoginScreen(
                                     keyboardType = KeyboardType.Email,
                                     imeAction = ImeAction.Next
                                 )
-                            )
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Text(
-                                text = "يُفضّل الدخول بالبريد الإلكتروني المُسجل (الدخول بالهاتف يتطلب تفعيل SMS).",
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                color = palette.textMuted,
-                                modifier = Modifier.fillMaxWidth()
                             )
 
                             Spacer(modifier = Modifier.height(if (isCompactHeight) 8.dp else 12.dp))
