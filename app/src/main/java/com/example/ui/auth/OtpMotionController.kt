@@ -28,7 +28,14 @@ internal class OtpMotionController {
         } else {
             (boundedCount - 1).toFloat() / (length - 1).toFloat()
         }
-        val increasing = boundedCount > previousCount
+        val oldCount = previousCount
+        val increasing = boundedCount > oldCount
+
+        fun positionFor(step: Int): Float = if (step <= 1 || length <= 1) {
+            0f
+        } else {
+            (step - 1).toFloat() / (length - 1).toFloat()
+        }
 
         if (reduceMotion) {
             lineProgress.snapTo(target)
@@ -38,17 +45,34 @@ internal class OtpMotionController {
         } else if (boundedCount != previousCount) {
             coroutineScope {
                 launch {
-                    lineProgress.animateTo(
-                        target,
-                        spring(dampingRatio = 0.86f, stiffness = 420f)
-                    )
+                    if (increasing && boundedCount - oldCount > 1) {
+                        lineProgress.snapTo(positionFor(oldCount))
+                        for (step in (oldCount + 1)..boundedCount) {
+                            lineProgress.animateTo(positionFor(step), tween(40))
+                        }
+                    } else {
+                        lineProgress.animateTo(
+                            target,
+                            spring(dampingRatio = 0.86f, stiffness = 420f)
+                        )
+                    }
                 }
                 launch {
-                    val lead = if (increasing) (target + 0.025f).coerceAtMost(1f) else target
-                    cometProgress.animateTo(
-                        lead,
-                        spring(dampingRatio = 0.72f, stiffness = 620f)
-                    )
+                    if (increasing && boundedCount - oldCount > 1) {
+                        cometProgress.snapTo(positionFor(oldCount))
+                        for (step in (oldCount + 1)..boundedCount) {
+                            cometProgress.animateTo(
+                                (positionFor(step) + 0.025f).coerceAtMost(1f),
+                                spring(dampingRatio = 0.72f, stiffness = 620f)
+                            )
+                        }
+                    } else {
+                        val lead = if (increasing) (target + 0.025f).coerceAtMost(1f) else target
+                        cometProgress.animateTo(
+                            lead,
+                            spring(dampingRatio = 0.72f, stiffness = 620f)
+                        )
+                    }
                 }
                 launch {
                     pulseProgress.snapTo(if (increasing) 0f else 1f)
