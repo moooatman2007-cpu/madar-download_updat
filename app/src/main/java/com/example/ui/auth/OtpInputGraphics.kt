@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -70,7 +71,9 @@ internal fun StrandOtpInput(
     val palette = rememberRegistrationPalette()
     val focusRequester = remember { FocusRequester() }
     val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val motion = rememberOtpMotionController(value.length, length, reduceMotion)
+    val shakeOffset = remember { Animatable(0f) }
     var fieldValue by remember { mutableStateOf(TextFieldValue(value, selection = TextRange(value.length))) }
     var displayedValue by remember { mutableStateOf(value) }
 
@@ -81,13 +84,14 @@ internal fun StrandOtpInput(
         displayedValue = value
     }
 
-    LaunchedEffect(shakeKey) {
+    LaunchedEffect(shakeKey, reduceMotion) {
         if (!shakeKey.isNullOrBlank() && !reduceMotion) {
             // Small finite error shake; no repeating transition is kept alive.
-            val shake = Animatable(0f)
             for (offset in listOf(-8f, 7f, -5f, 0f)) {
-                shake.animateTo(offset, tween(80))
+                shakeOffset.animateTo(offset, tween(80))
             }
+        } else {
+            shakeOffset.snapTo(0f)
         }
     }
 
@@ -98,9 +102,10 @@ internal fun StrandOtpInput(
             .semantics {
                 contentDescription = "رمز التحقق، ${value.length} من ${length} أرقام"
             }
+            .offset { IntOffset(with(density) { shakeOffset.value.dp.roundToPx() }, 0) }
             .testTag("signup_otp_input")
     ) {
-        val cellWidth = maxWidth / length
+        val cellWidth = maxWidth / length.toFloat()
 
         BasicTextField(
             value = fieldValue,
@@ -112,7 +117,10 @@ internal fun StrandOtpInput(
                 )
                 if (normalized != value) {
                     if (normalized.length > value.length) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        haptics.performHapticFeedback(
+                            if (normalized.length == length) HapticFeedbackType.LongPress
+                            else HapticFeedbackType.TextHandleMove
+                        )
                     }
                     onValueChange(normalized)
                 }
@@ -187,7 +195,6 @@ internal fun StrandOtpInput(
                             val digit = displayedValue.getOrNull(index)?.toString().orEmpty()
                             OtpDigitSlot(
                                 digit = digit,
-                                index = index,
                                 palette = palette,
                                 reduceMotion = reduceMotion,
                                 isError = isError,
@@ -216,7 +223,6 @@ internal fun StrandOtpInput(
 @Composable
 private fun OtpDigitSlot(
     digit: String,
-    index: Int,
     palette: RegistrationPalette,
     reduceMotion: Boolean,
     isError: Boolean,
@@ -275,7 +281,7 @@ private fun OtpDigitSlot(
                 color = palette.textPrimary,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.alpha(digitAlpha.value)
+                modifier = Modifier.graphicsLayer { alpha = digitAlpha.value }
             )
         }
     }
