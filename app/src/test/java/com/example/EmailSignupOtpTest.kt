@@ -200,7 +200,7 @@ class EmailSignupOtpTest {
         assertEquals("", viewModel.verificationCode.value)
         assertFalse(viewModel.emailVerificationVerified.value)
         assertNotNull(viewModel.errorMessage.value)
-        assertNull(viewModel.pendingVerificationEmail.value?.takeIf { it.isBlank() })
+        assertEquals("teacher@madar.app", viewModel.pendingVerificationEmail.value)
     }
 
     @Test
