@@ -80,10 +80,18 @@ object AccountSessionManager {
     }
 
     fun getActiveTeacherId(): String? {
+        // A live Supabase identity must win over an offline snapshot. This prevents a
+        // previous local account from shadowing the currently authenticated account
+        // after an account switch or process recreation.
+        val remoteUserId = try {
+            SupabaseClientProvider.client.auth.currentUserOrNull()?.id
+        } catch (_: Exception) {
+            null
+        }
         return activeTeacherId
             ?: SupabaseClientProvider.mockTeacherId
+            ?: remoteUserId
             ?: LocalOfflineSessionStore.loadRestorableSession()?.teacherId
-            ?: try { SupabaseClientProvider.client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
     }
 
     fun isSessionActive(teacherId: String?): Boolean {
