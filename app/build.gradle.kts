@@ -260,6 +260,16 @@ android {
             .get()
         )
         it.systemProperty("robolectric.dependency.repo.id", "googleMavenCentral")
+        // Keep CI failures actionable: include the full assertion and Compose semantics diff.
+        it.testLogging {
+          events(org.gradle.api.tasks.testing.logging.TestLogEvent.FAILED)
+          exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+          showExceptions = true
+          showCauses = true
+          showStackTraces = true
+        }
+        it.reports.junitXml.required.set(true)
+        it.reports.html.required.set(true)
       }
     }
   }
