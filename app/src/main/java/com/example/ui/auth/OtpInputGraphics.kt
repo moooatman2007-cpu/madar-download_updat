@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TextRange
 import androidx.compose.ui.unit.IntOffset
@@ -56,6 +57,7 @@ import androidx.compose.ui.draw.offset
 import androidx.compose.ui.platform.testTag
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -101,11 +103,7 @@ internal fun StrandOtpInput(
         modifier = modifier
             .fillMaxWidth()
             .height(60.dp)
-            .semantics {
-                contentDescription = "رمز التحقق، ${value.length} من ${length} أرقام"
-            }
             .offset { IntOffset(with(density) { shakeOffset.value.dp.roundToPx() }, 0) }
-            .testTag("signup_otp_input")
     ) {
         val cellWidth = maxWidth / length.toFloat()
 
@@ -134,7 +132,11 @@ internal fun StrandOtpInput(
             cursorBrush = SolidColor(Color.Transparent),
             modifier = Modifier
                 .fillMaxSize()
-                .focusRequester(focusRequester),
+                .focusRequester(focusRequester)
+                .semantics {
+                    contentDescription = "رمز التحقق، ${value.length} من ${length} أرقام"
+                }
+                .testTag("signup_otp_input"),
             decorationBox = { innerTextField ->
                 Box(Modifier.fillMaxSize()) {
                     androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -198,6 +200,7 @@ internal fun StrandOtpInput(
                             val digit = displayedValue.getOrNull(index)?.toString().orEmpty()
                             OtpDigitSlot(
                                 digit = digit,
+                                index = index,
                                 palette = palette,
                                 reduceMotion = reduceMotion,
                                 isError = isError,
@@ -227,6 +230,7 @@ internal fun StrandOtpInput(
 @Composable
 private fun OtpDigitSlot(
     digit: String,
+    index: Int,
     palette: RegistrationPalette,
     reduceMotion: Boolean,
     isError: Boolean,
@@ -242,6 +246,7 @@ private fun OtpDigitSlot(
             scale.snapTo(1f)
             digitAlpha.snapTo(if (digit.isEmpty()) 0f else 1f)
         } else if (digit.isNotEmpty()) {
+            delay(index * 40L)
             visibleDigit = digit
             scale.snapTo(0.6f)
             digitAlpha.snapTo(0f)
