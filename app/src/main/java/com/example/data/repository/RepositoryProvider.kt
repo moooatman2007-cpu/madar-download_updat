@@ -18,6 +18,8 @@ object RepositoryProvider {
         cachedNetworkMonitor = com.example.data.sync.ConnectivityNetworkMonitor(context.applicationContext)
         com.example.data.local.DatabaseProvider.init(context)
         com.example.data.sync.OutboxSyncScheduler.init(context)
+        com.example.data.chat.TeacherChatLocalStore.initialize(context)
+        com.example.data.chat.TeacherChatSyncScheduler.initialize(context)
     }
 
     val networkMonitor: com.example.data.sync.NetworkMonitor?
