@@ -72,6 +72,7 @@ internal fun EmailOtpVerificationScreen(
     onAnimationFinished: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val palette = rememberRegistrationPalette()
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val reduceMotion = remember(context) {
