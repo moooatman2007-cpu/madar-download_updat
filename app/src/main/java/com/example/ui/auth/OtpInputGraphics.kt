@@ -1,0 +1,282 @@
+package com.example.ui.auth
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.graphicsLayer
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TextRange
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.offset
+import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.PI
+import kotlin.math.sin
+
+@Composable
+internal fun StrandOtpInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    isError: Boolean,
+    reduceMotion: Boolean,
+    shakeKey: String?,
+    modifier: Modifier = Modifier,
+    length: Int = 6
+) {
+    val palette = rememberRegistrationPalette()
+    val focusRequester = remember { FocusRequester() }
+    val haptics = LocalHapticFeedback.current
+    val motion = rememberOtpMotionController(value.length, length, reduceMotion)
+    var fieldValue by remember { mutableStateOf(TextFieldValue(value, selection = TextRange(value.length))) }
+    var displayedValue by remember { mutableStateOf(value) }
+
+    LaunchedEffect(value) {
+        if (fieldValue.text != value) {
+            fieldValue = TextFieldValue(value, selection = TextRange(value.length))
+        }
+        displayedValue = value
+    }
+
+    LaunchedEffect(shakeKey) {
+        if (!shakeKey.isNullOrBlank() && !reduceMotion) {
+            // Small finite error shake; no repeating transition is kept alive.
+            val shake = Animatable(0f)
+            for (offset in listOf(-8f, 7f, -5f, 0f)) {
+                shake.animateTo(offset, tween(80))
+            }
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(60.dp)
+            .semantics {
+                contentDescription = "رمز التحقق، ${value.length} من ${length} أرقام"
+            }
+            .testTag("signup_otp_input")
+    ) {
+        val cellWidth = maxWidth / length
+
+        BasicTextField(
+            value = fieldValue,
+            onValueChange = { next ->
+                val normalized = OtpInputState.normalize(next.text, length)
+                fieldValue = TextFieldValue(
+                    text = normalized,
+                    selection = TextRange(normalized.length)
+                )
+                if (normalized != value) {
+                    if (normalized.length > value.length) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    onValueChange(normalized)
+                }
+            },
+            enabled = enabled,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+            textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
+            cursorBrush = SolidColor(Color.Transparent),
+            modifier = Modifier
+                .fillMaxSize()
+                .focusRequester(focusRequester),
+            decorationBox = { innerTextField ->
+                Box(Modifier.fillMaxSize()) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val firstCenter = Offset(cellWidth.toPx() / 2f, size.height / 2f)
+                        val lastCenter = Offset(
+                            cellWidth.toPx() * (length - 0.5f),
+                            size.height / 2f
+                        )
+                        val trackColor = palette.inputBorder.copy(alpha = 0.8f)
+                        val accent = if (isError) palette.errorText else palette.accentBlue
+                        drawLine(
+                            color = trackColor,
+                            start = firstCenter,
+                            end = lastCenter,
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+
+                        val lineEndX = firstCenter.x + (lastCenter.x - firstCenter.x) * motion.lineProgress.value
+                        if (value.isNotEmpty()) {
+                            drawLine(
+                                color = accent,
+                                start = firstCenter,
+                                end = Offset(lineEndX, firstCenter.y),
+                                strokeWidth = 3.dp.toPx(),
+                                cap = StrokeCap.Round
+                            )
+                            val headProgress = motion.cometProgress.value
+                            val headX = firstCenter.x + (lastCenter.x - firstCenter.x) * headProgress
+                            val headCenter = Offset(
+                                headX,
+                                firstCenter.y - motion.headOvershootDp.value.dp.toPx() * 0.25f
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(accent.copy(alpha = 0.38f), accent.copy(alpha = 0f)),
+                                    center = headCenter,
+                                    radius = 15.dp.toPx()
+                                ),
+                                radius = 15.dp.toPx(),
+                                center = headCenter
+                            )
+                            drawCircle(accent, radius = 6.dp.toPx(), center = headCenter)
+
+                            val pulsePosition = motion.pulseProgress.value
+                            val pulseX = firstCenter.x + (lineEndX - firstCenter.x) * pulsePosition
+                            val pulseAlpha = sin((pulsePosition * PI).toFloat()).coerceIn(0f, 1f)
+                            if (!reduceMotion && pulseAlpha > 0f && value.length > 1) {
+                                drawCircle(
+                                    color = accent.copy(alpha = pulseAlpha * 0.65f),
+                                    radius = 3.dp.toPx(),
+                                    center = Offset(pulseX, firstCenter.y)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(Modifier.fillMaxSize()) {
+                        repeat(length) { index ->
+                            val digit = displayedValue.getOrNull(index)?.toString().orEmpty()
+                            OtpDigitSlot(
+                                digit = digit,
+                                index = index,
+                                palette = palette,
+                                reduceMotion = reduceMotion,
+                                isError = isError,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(60.dp)
+                                    .clickable(enabled = enabled) {
+                                        fieldValue = TextFieldValue(
+                                            text = value,
+                                            selection = TextRange(index.coerceAtMost(value.length))
+                                        )
+                                        focusRequester.requestFocus()
+                                    }
+                            )
+                        }
+                    }
+
+                    // Keep the actual text field attached for keyboard input and native paste.
+                    Box(Modifier.size(1.dp).alpha(0f)) { innerTextField() }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun OtpDigitSlot(
+    digit: String,
+    index: Int,
+    palette: RegistrationPalette,
+    reduceMotion: Boolean,
+    isError: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val scale = remember { Animatable(1f) }
+    val digitAlpha = remember { Animatable(if (digit.isEmpty()) 0f else 1f) }
+    var visibleDigit by remember { mutableStateOf(digit) }
+
+    LaunchedEffect(digit, reduceMotion) {
+        if (reduceMotion) {
+            visibleDigit = digit
+            scale.snapTo(1f)
+            digitAlpha.snapTo(if (digit.isEmpty()) 0f else 1f)
+        } else if (digit.isNotEmpty()) {
+            visibleDigit = digit
+            scale.snapTo(0.6f)
+            digitAlpha.snapTo(0f)
+            coroutineScope {
+                launch { digitAlpha.animateTo(1f, tween(120)) }
+                launch {
+                    scale.animateTo(1.08f, spring(dampingRatio = 0.55f, stiffness = 650f))
+                    scale.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 550f))
+                }
+            }
+        } else {
+            digitAlpha.animateTo(0f, tween(100))
+            visibleDigit = ""
+            scale.snapTo(1f)
+        }
+    }
+
+    Box(modifier = modifier, contentAlignment = Alignment.Center) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .graphicsLayer {
+                    scaleX = scale.value
+                    scaleY = scale.value
+                }
+                .clip(RoundedCornerShape(11.dp))
+                .background(palette.inputBackground)
+                .border(
+                    width = if (isError) 1.5.dp else 1.dp,
+                    color = when {
+                        isError -> palette.errorText
+                        digit.isNotEmpty() -> palette.accentBlue
+                        else -> palette.inputBorder
+                    },
+                    shape = RoundedCornerShape(11.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = visibleDigit,
+                color = palette.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.alpha(digitAlpha.value)
+            )
+        }
+    }
+}
