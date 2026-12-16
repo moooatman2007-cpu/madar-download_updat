@@ -18,6 +18,7 @@ import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.TeacherRepository
 import com.example.notifications.MadarPushTokenManager
 import com.example.util.isAuthOrForbiddenError
+import io.github.jan.supabase.auth.OtpType
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.providers.builtin.Phone
@@ -39,7 +40,7 @@ sealed interface AuthState {
     data class AccountRestricted(val status: String) : AuthState
 }
 
-enum class AuthMode { LOGIN, SIGNUP }
+enum class AuthMode { LOGIN, SIGNUP, VERIFY_EMAIL }
 
 enum class RegistrationStep(val index: Int, val title: String) {
     PERSONAL_INFO(1, "البيانات الشخصية"),
@@ -133,6 +134,12 @@ interface AuthGateway {
     )
     suspend fun signOut()
     suspend fun resetPasswordForEmail(email: String, redirectUrl: String)
+    suspend fun verifySignupEmailOtp(email: String, token: String) {
+        throw UnsupportedOperationException("Signup email OTP verification is not implemented by this gateway")
+    }
+    suspend fun resendSignupEmailOtp(email: String) {
+        throw UnsupportedOperationException("Signup email OTP resend is not implemented by this gateway")
+    }
 }
 
 class SupabaseAuthGateway : AuthGateway {
@@ -189,6 +196,18 @@ class SupabaseAuthGateway : AuthGateway {
         }
     }
 
+    override suspend fun verifySignupEmailOtp(email: String, token: String) {
+        SupabaseClientProvider.client.auth.verifyEmailOtp(
+            type = OtpType.Email.SIGNUP,
+            email = email,
+            token = token
+        )
+    }
+
+    override suspend fun resendSignupEmailOtp(email: String) {
+        SupabaseClientProvider.client.auth.resendEmail(OtpType.Email.SIGNUP, email)
+    }
+
     override suspend fun signOut() {
         SupabaseClientProvider.client.auth.signOut()
     }
@@ -224,6 +243,15 @@ class AuthViewModel @JvmOverloads constructor(
 
     private val _registrationState = MutableStateFlow(RegistrationWizardState())
     val registrationState: StateFlow<RegistrationWizardState> = _registrationState.asStateFlow()
+
+    private val _pendingVerificationEmail = MutableStateFlow<String?>(null)
+    val pendingVerificationEmail: StateFlow<String?> = _pendingVerificationEmail.asStateFlow()
+
+    private val _verificationCode = MutableStateFlow("")
+    val verificationCode: StateFlow<String> = _verificationCode.asStateFlow()
+
+    private val _emailVerificationVerified = MutableStateFlow(false)
+    val emailVerificationVerified: StateFlow<Boolean> = _emailVerificationVerified.asStateFlow()
 
     init {
         if (checkSessionOnInit) {
@@ -850,7 +878,10 @@ class AuthViewModel @JvmOverloads constructor(
                     // Ignore post-signup cleanup error
                 }
                 _authState.value = AuthState.LoggedOut
-                _successMessage.value = "تم إنشاء الحساب بنجاح. إذا طُلب منك تأكيد البريد يرجى فتح رابط التأكيد، والحساب الآن في انتظار تفعيل الإدارة."
+                _pendingVerificationEmail.value = trimmedEmail
+                _verificationCode.value = ""
+                _emailVerificationVerified.value = false
+                _successMessage.value = "أرسلنا رمز تحقق من 6 أرقام إلى بريدك الإلكتروني. أدخله داخل مدار لتأكيد الحساب."
                 onSignUpSuccess()
             } catch (e: Exception) {
                 SafeAuthLogger.logAuthError("AuthViewModel", "signUp", e)
@@ -859,6 +890,99 @@ class AuthViewModel @JvmOverloads constructor(
                 _isLoading.value = false
             }
         }
+    }
+
+    fun onVerificationCodeChange(value: String) {
+        if (_emailVerificationVerified.value) return
+        _verificationCode.value = OtpInputState.normalize(value, maxLength = 6)
+        _errorMessage.value = null
+    }
+
+    /**
+     * Verifies the signup code against Supabase Auth. Successful verification creates a
+     * short-lived auth session, which is immediately torn down to preserve Madar's
+     * existing explicit-login-after-registration policy.
+     */
+    fun verifySignupEmail(onSuccess: () -> Unit) {
+        if (_isLoading.value || _emailVerificationVerified.value) return
+        val email = _pendingVerificationEmail.value?.trim().orEmpty()
+        val token = _verificationCode.value
+
+        if (email.isBlank()) {
+            _errorMessage.value = "انتهت جلسة تأكيد البريد. أعد إنشاء الحساب أو اطلب رمزًا جديدًا."
+            return
+        }
+        if (!OtpInputState.isComplete(token, length = 6)) {
+            _errorMessage.value = "أدخل رمز التحقق المكوّن من 6 أرقام."
+            return
+        }
+
+        _isLoading.value = true
+        _errorMessage.value = null
+        viewModelScope.launch {
+            try {
+                authGateway.verifySignupEmailOtp(email, token)
+
+                // Do not turn verification into an automatic login. Clear both the remote
+                // verification session and Madar's tenant-scoped local session state.
+                val cleanup = runCatching { onSignOutSession() }.getOrNull()
+                if (cleanup?.isFailure == true) {
+                    runCatching { authGateway.signOut() }
+                        .onFailure { SafeAuthLogger.logAuthError("AuthViewModel", "otpSignOutFallback", it) }
+                }
+
+                _authState.value = AuthState.LoggedOut
+                _errorMessage.value = null
+                _emailVerificationVerified.value = true
+                onSuccess()
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                SafeAuthLogger.logAuthError("AuthViewModel", "verifySignupEmailOtp", e)
+                _verificationCode.value = ""
+                _errorMessage.value = SafeAuthErrorMapper.getArabicErrorMessage(
+                    e,
+                    AuthActionContext.EMAIL_CONFIRM
+                )
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    fun resendSignupVerificationCode() {
+        if (_isLoading.value || _emailVerificationVerified.value) return
+        val email = _pendingVerificationEmail.value?.trim().orEmpty()
+        if (email.isBlank()) {
+            _errorMessage.value = "لا يوجد بريد إلكتروني ينتظر التأكيد."
+            return
+        }
+
+        _isLoading.value = true
+        _errorMessage.value = null
+        viewModelScope.launch {
+            try {
+                authGateway.resendSignupEmailOtp(email)
+                _verificationCode.value = ""
+                _successMessage.value = "أرسلنا رمز تحقق جديدًا إلى بريدك الإلكتروني."
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                SafeAuthLogger.logAuthError("AuthViewModel", "resendSignupEmailOtp", e)
+                _errorMessage.value = SafeAuthErrorMapper.getArabicErrorMessage(
+                    e,
+                    AuthActionContext.EMAIL_CONFIRM
+                )
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    fun finishSignupEmailVerification() {
+        if (!_emailVerificationVerified.value) return
+        _emailVerificationVerified.value = false
+        _pendingVerificationEmail.value = null
+        _verificationCode.value = ""
+        _successMessage.value = "تم تأكيد البريد الإلكتروني بنجاح. يمكنك الآن تسجيل الدخول."
     }
 
     fun resetPassword(emailInput: String, onSuccess: (() -> Unit)? = null) {

@@ -93,7 +93,9 @@ fun LoginScreen(
     onLogin: () -> Unit,
     onSwitchToSignup: () -> Unit,
     onForgotPassword: () -> Unit,
-    onWhatsAppClick: () -> Unit
+    onWhatsAppClick: () -> Unit,
+    pendingVerificationEmail: String? = null,
+    onOpenEmailVerification: () -> Unit = {}
 ) {
     val palette = rememberRegistrationPalette()
     val density = LocalDensity.current
@@ -483,6 +485,23 @@ fun LoginScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+
+                            if (!pendingVerificationEmail.isNullOrBlank()) {
+                                TextButton(
+                                    onClick = onOpenEmailVerification,
+                                    enabled = !isLoading,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("login_open_email_otp_button")
+                                ) {
+                                    Text(
+                                        text = "لديك رمز تحقق؟ أدخله لتأكيد البريد",
+                                        color = palette.accentBlue,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(8.dp))

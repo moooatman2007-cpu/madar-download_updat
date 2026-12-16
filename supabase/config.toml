@@ -1,5 +1,12 @@
 project_id = "oknpfsvmopdsgsfbbdcs"
 
+# Local development template: send a six-digit code instead of a confirmation link.
+# Copy this template into Auth > Email Templates > Confirm signup for hosted production.
+[auth.email.template.confirmation]
+subject = "رمز تأكيد حسابك في مدار"
+content_path = "./supabase/templates/confirmation_otp.html"
+
+
 # JWT verification per function (matches production).
 [functions.waha-session]
 verify_jwt = true

@@ -11,6 +11,7 @@ import com.example.core.model.Teacher
 import com.example.core.model.UpdateStudentOnlineDto
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.auth.KeystoreEncryptedSettings
 import com.example.data.local.AppDatabase
 import com.example.data.local.DatabaseProvider
 import com.example.data.local.entity.OutboxEntity
@@ -53,6 +54,7 @@ import org.robolectric.annotation.Config
 import java.net.InetSocketAddress
 import java.net.UnknownHostException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.spec.SecretKeySpec
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -64,6 +66,12 @@ class TeacherApprovalAndGradesTest {
     private lateinit var db: AppDatabase
     private lateinit var remote: FakeGradeRemoteDataSource
     private var activeTeacherId: String? = "teacher-1"
+
+    private val cacheKeyProvider = KeystoreEncryptedSettings.SecretKeyProvider {
+        SecretKeySpec(ByteArray(32) { index -> (index * 7 + 11).toByte() }, "AES")
+    }
+
+    private fun newTeacherCache() = PersistentTeacherProfileCache(context, cacheKeyProvider)
 
     private class FakeGradeRemoteDataSource : GradeRemoteDataSource {
         val teachers = mutableMapOf<String, Teacher>()
@@ -246,7 +254,7 @@ class TeacherApprovalAndGradesTest {
         val offlineClient = createClient("http://127.0.0.1:1")
 
         try {
-            val cacheSession1 = PersistentTeacherProfileCache(context)
+            val cacheSession1 = newTeacherCache()
             val repoOnline = SupabaseTeacherRepository(
                 client = liveClient,
                 teacherIdProvider = { teacherId },
@@ -270,7 +278,7 @@ class TeacherApprovalAndGradesTest {
             assertEquals("active", cacheSession1.get(teacherId)?.accountStatus)
 
             // 3. Cold app restart with internet disconnected (fresh repo + empty RAM + offline client)
-            val cacheAfterRestart = PersistentTeacherProfileCache(context)
+            val cacheAfterRestart = newTeacherCache()
             val repoOfflineRestart = SupabaseTeacherRepository(
                 client = offlineClient,
                 teacherIdProvider = { teacherId },
@@ -309,7 +317,7 @@ class TeacherApprovalAndGradesTest {
         }
 
         try {
-            val freshCache = PersistentTeacherProfileCache(context)
+            val freshCache = newTeacherCache()
             assertNull(freshCache.get(teacherId))
             val repo = SupabaseTeacherRepository(
                 client = offlineClient,
@@ -335,7 +343,7 @@ class TeacherApprovalAndGradesTest {
         activeTeacherId = teacherId
         AccountSessionManager.setActiveTeacherId(teacherId)
 
-        val cache = PersistentTeacherProfileCache(context)
+        val cache = newTeacherCache()
         cache.save(Teacher(id = teacherId, email = "revoked@madar.app", accountStatus = "active"))
         assertEquals("active", cache.get(teacherId)?.accountStatus)
 
@@ -593,7 +601,7 @@ class TeacherApprovalAndGradesTest {
         }
 
         try {
-            val cache = PersistentTeacherProfileCache(context)
+            val cache = newTeacherCache()
             val repo = SupabaseTeacherRepository(
                 client = client,
                 teacherIdProvider = { teacherId },

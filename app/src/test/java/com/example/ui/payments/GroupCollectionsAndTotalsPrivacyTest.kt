@@ -103,7 +103,7 @@ class GroupCollectionsAndTotalsPrivacyTest {
             studentRepository = MockStudentRepository(gradeRepository = gradeRepo, customStudents = students),
             gradeRepository = gradeRepo,
             groupRepository = MockGroupRepository(initialGroups = groups),
-            paymentRepository = MockPaymentRepository(payments),
+            paymentRepository = MockPaymentRepository(payments, teacherIdProvider = { "t_grp" }),
             settingsRepository = MockSettingsRepository(),
             teacherRepository = MockTeacherRepository(Teacher(id = "t_grp", fullName = "أ. محمود")),
             pinManager = createPinManager("648291")

@@ -34,7 +34,8 @@ interface TeacherProfileCache {
 }
 
 class PersistentTeacherProfileCache(
-    context: android.content.Context
+    context: android.content.Context,
+    private val secretKeyProvider: com.example.data.auth.KeystoreEncryptedSettings.SecretKeyProvider? = null
 ) : TeacherProfileCache {
     private val appContext = context.applicationContext
     private val json = Json {
@@ -50,11 +51,20 @@ class PersistentTeacherProfileCache(
         return synchronized(this) {
             cachedSettings?.let { return@synchronized it }
             val resolved = try {
-                val encrypted = com.example.data.auth.KeystoreEncryptedSettings(
-                    context = appContext,
-                    prefsName = PREFS_NAME,
-                    legacyPrefsName = null
-                )
+                val encrypted = if (secretKeyProvider == null) {
+                    com.example.data.auth.KeystoreEncryptedSettings(
+                        context = appContext,
+                        prefsName = PREFS_NAME,
+                        legacyPrefsName = null
+                    )
+                } else {
+                    com.example.data.auth.KeystoreEncryptedSettings(
+                        context = appContext,
+                        prefsName = PREFS_NAME,
+                        legacyPrefsName = null,
+                        keyProvider = secretKeyProvider
+                    )
+                }
                 encrypted.hasKey("__probe__")
                 encrypted
             } catch (_: Throwable) {

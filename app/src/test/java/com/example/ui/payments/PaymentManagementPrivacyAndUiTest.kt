@@ -183,7 +183,7 @@ class PaymentManagementPrivacyAndUiTest {
                 isPaid = false
             )
         )
-        val paymentRepo = MockPaymentRepository(initialPayments)
+        val paymentRepo = MockPaymentRepository(initialPayments, teacherIdProvider = { "t_test" })
         val viewModel = PaymentManagementViewModel(
             studentRepository = MockStudentRepository(gradeRepository = gradeRepo, customStudents = students),
             gradeRepository = gradeRepo,
