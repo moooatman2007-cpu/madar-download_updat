@@ -161,7 +161,7 @@ android {
     targetSdk = 36
     // CI sets VERSION_CODE (must increase on every Play upload)
     versionCode = providers.environmentVariable("VERSION_CODE").orNull?.toIntOrNull() ?: 202612101
-    versionName = "1.0"
+    versionName = providers.environmentVariable("VERSION_NAME").orNull?.takeIf { it.isNotBlank() } ?: "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -198,7 +198,7 @@ android {
     val releaseKeystorePath = providers.environmentVariable("KEYSTORE_PATH").orNull ?: "${rootDir}/my-upload-key.jks"
     val releaseStorePassword = providers.environmentVariable("STORE_PASSWORD").orNull ?: ""
     val releaseKeyAlias = providers.environmentVariable("KEY_ALIAS").orNull ?: "upload"
-    val releaseKeyPassword = providers.environmentVariable("KEY_PASSWORD").orNull ?: releaseStorePassword
+    val releaseKeyPassword = providers.environmentVariable("KEY_PASSWORD").orNull?.takeIf { it.isNotBlank() } ?: releaseStorePassword
 
     create("release") {
       storeFile = file(releaseKeystorePath)
@@ -645,6 +645,9 @@ dependencies {
   implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
+  // Encrypt the full local teacher Room database; the passphrase is wrapped by Android Keystore.
+  implementation("net.zetetic:sqlcipher-android:4.21.0@aar")
+  implementation("androidx.sqlite:sqlite:2.7.0")
   implementation(libs.coil.compose)
   implementation(platform(libs.firebase.bom))
   implementation(libs.firebase.messaging)
