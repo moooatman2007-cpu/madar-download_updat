@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.TextRange
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.material3.MaterialTheme
@@ -135,6 +137,7 @@ internal fun StrandOtpInput(
                 .focusRequester(focusRequester),
             decorationBox = { innerTextField ->
                 Box(Modifier.fillMaxSize()) {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                     Canvas(Modifier.fillMaxSize()) {
                         val firstCenter = Offset(cellWidth.toPx() / 2f, size.height / 2f)
                         val lastCenter = Offset(
@@ -163,8 +166,8 @@ internal fun StrandOtpInput(
                             val headProgress = motion.cometProgress.value
                             val headX = firstCenter.x + (lastCenter.x - firstCenter.x) * headProgress
                             val headCenter = Offset(
-                                headX,
-                                firstCenter.y - motion.headOvershootDp.value.dp.toPx() * 0.25f
+                                (headX + motion.headOvershootDp.value.dp.toPx()).coerceIn(6.dp.toPx(), size.width - 6.dp.toPx()),
+                                firstCenter.y
                             )
                             drawCircle(
                                 brush = Brush.radialGradient(
@@ -214,6 +217,7 @@ internal fun StrandOtpInput(
 
                     // Keep the actual text field attached for keyboard input and native paste.
                     Box(Modifier.size(1.dp).alpha(0f)) { innerTextField() }
+                    }
                 }
             }
         )
