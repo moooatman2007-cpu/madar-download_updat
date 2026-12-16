@@ -40,8 +40,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.graphics.StrokeCap
@@ -71,7 +71,7 @@ internal fun EmailOtpVerificationScreen(
     onResend: () -> Unit,
     onAnimationFinished: () -> Unit
 ) {
-    val palette = rememberRegistrationPalette()
+    val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val reduceMotion = remember(context) {
@@ -107,11 +107,7 @@ internal fun EmailOtpVerificationScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    listOf(palette.backgroundTop, palette.backgroundBottom)
-                )
-            )
+            .background(colors.background)
     ) {
         Column(
             modifier = Modifier
@@ -127,9 +123,9 @@ internal fun EmailOtpVerificationScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
-                color = palette.cardSurface,
-                border = androidx.compose.foundation.BorderStroke(1.dp, palette.cardBorder),
-                shadowElevation = if (palette.isDark) 0.dp else 5.dp
+                color = colors.surface,
+                border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant),
+                shadowElevation = if (colors.background.luminance() < 0.5f) 0.dp else 5.dp
             ) {
                 Column(
                     modifier = Modifier
@@ -139,14 +135,14 @@ internal fun EmailOtpVerificationScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
-                        color = palette.accentBlueSoft,
+                        color = colors.primary.copy(alpha = 0.10f),
                         modifier = Modifier.size(64.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Outlined.Email,
                                 contentDescription = null,
-                                tint = palette.accentBlue,
+                                tint = colors.primary,
                                 modifier = Modifier.size(30.dp)
                             )
                         }
@@ -157,14 +153,14 @@ internal fun EmailOtpVerificationScreen(
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontWeight = FontWeight.Bold
                         ),
-                        color = palette.textPrimary,
+                        color = colors.onSurface,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
                         text = "أرسلنا رمز تحقق مكوّنًا من 6 أرقام إلى",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textSecondary,
+                        color = colors.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(4.dp))
@@ -173,7 +169,7 @@ internal fun EmailOtpVerificationScreen(
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold
                         ),
-                        color = palette.accentBlue,
+                        color = colors.primary,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(26.dp))
@@ -200,7 +196,7 @@ internal fun EmailOtpVerificationScreen(
                             if (!errorMessage.isNullOrBlank()) {
                                 Text(
                                     text = errorMessage,
-                                    color = palette.errorText,
+                                    color = colors.error,
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier
@@ -210,7 +206,7 @@ internal fun EmailOtpVerificationScreen(
                             } else if (!noticeMessage.isNullOrBlank()) {
                                 Text(
                                     text = noticeMessage,
-                                    color = palette.emerald,
+                                    color = colors.secondary,
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier
@@ -220,7 +216,7 @@ internal fun EmailOtpVerificationScreen(
                             } else {
                                 Text(
                                     text = "اكتب الرمز كما وصلك في رسالة البريد",
-                                    color = palette.textMuted,
+                                    color = colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center
                                 )
@@ -234,15 +230,15 @@ internal fun EmailOtpVerificationScreen(
                                     .height(52.dp),
                                 shape = RoundedCornerShape(15.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = palette.navyPrimary,
-                                    contentColor = palette.navyOnPrimary,
-                                    disabledContainerColor = palette.inputBorder
+                                    containerColor = colors.primary,
+                                    contentColor = colors.onPrimary,
+                                    disabledContainerColor = colors.surfaceVariant
                                 )
                             ) {
                                 if (isLoading) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(20.dp),
-                                        color = palette.navyOnPrimary,
+                                        color = colors.onPrimary,
                                         strokeWidth = 2.dp
                                     )
                                 } else {
