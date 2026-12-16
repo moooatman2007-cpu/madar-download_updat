@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -80,6 +81,13 @@ internal fun StrandOtpInput(
     val shakeOffset = remember { Animatable(0f) }
     var fieldValue by remember { mutableStateOf(TextFieldValue(value, selection = TextRange(value.length))) }
     var displayedValue by remember { mutableStateOf(value) }
+    var previousText by remember { mutableStateOf(value) }
+    var pasteGeneration by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(value) {
+        if (value.length - previousText.length > 1) pasteGeneration++
+        previousText = value
+    }
 
     LaunchedEffect(value) {
         if (fieldValue.text != value) {
@@ -204,6 +212,7 @@ internal fun StrandOtpInput(
                                 palette = palette,
                                 reduceMotion = reduceMotion,
                                 isError = isError,
+                                pasteGeneration = pasteGeneration,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(60.dp)
@@ -234,19 +243,25 @@ private fun OtpDigitSlot(
     palette: RegistrationPalette,
     reduceMotion: Boolean,
     isError: Boolean,
+    pasteGeneration: Int,
     modifier: Modifier = Modifier
 ) {
     val scale = remember { Animatable(1f) }
     val digitAlpha = remember { Animatable(if (digit.isEmpty()) 0f else 1f) }
     var visibleDigit by remember { mutableStateOf(digit) }
+    var appliedPasteGeneration by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(digit, reduceMotion) {
+    LaunchedEffect(digit, reduceMotion, pasteGeneration) {
         if (reduceMotion) {
             visibleDigit = digit
             scale.snapTo(1f)
             digitAlpha.snapTo(if (digit.isEmpty()) 0f else 1f)
         } else if (digit.isNotEmpty()) {
-            delay(index * 40L)
+            val staggerForPaste = pasteGeneration != appliedPasteGeneration
+            if (staggerForPaste) {
+                delay(index * 40L)
+                appliedPasteGeneration = pasteGeneration
+            }
             visibleDigit = digit
             scale.snapTo(0.6f)
             digitAlpha.snapTo(0f)
