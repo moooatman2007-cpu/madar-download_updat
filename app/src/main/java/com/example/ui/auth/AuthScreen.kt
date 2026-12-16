@@ -53,6 +53,9 @@ fun AuthScreen(
     val successMessage by viewModel.successMessage.collectAsState()
     val authState by viewModel.authState.collectAsState()
     val registrationState by viewModel.registrationState.collectAsState()
+    val pendingVerificationEmail by viewModel.pendingVerificationEmail.collectAsState()
+    val verificationCode by viewModel.verificationCode.collectAsState()
+    val emailVerificationVerified by viewModel.emailVerificationVerified.collectAsState()
 
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
@@ -65,8 +68,8 @@ fun AuthScreen(
         }
     }
 
-    LaunchedEffect(successMessage) {
-        if (!successMessage.isNullOrBlank()) {
+    LaunchedEffect(successMessage, authMode) {
+        if (!successMessage.isNullOrBlank() && authMode != AuthMode.VERIFY_EMAIL) {
             authMode = AuthMode.LOGIN
         }
     }
@@ -75,12 +78,16 @@ fun AuthScreen(
         emailOrIdentifier.isNotBlank() && loginPassword.isNotBlank()
     }
 
-    BackHandler(enabled = showResetDialog || authMode == AuthMode.SIGNUP) {
+    BackHandler(enabled = showResetDialog || authMode == AuthMode.SIGNUP || authMode == AuthMode.VERIFY_EMAIL) {
         if (showResetDialog) {
             if (!isLoading) {
                 showResetDialog = false
                 resetEmailError = null
             }
+        } else if (authMode == AuthMode.VERIFY_EMAIL && !isLoading && !emailVerificationVerified) {
+            authMode = AuthMode.LOGIN
+            emailOrIdentifier = pendingVerificationEmail.orEmpty()
+            viewModel.clearMessages()
         } else if (authMode == AuthMode.SIGNUP && !isLoading) {
             if (!viewModel.previousRegistrationStep()) {
                 viewModel.clearSensitivePasswords()
@@ -150,6 +157,32 @@ fun AuthScreen(
                                 Toast.LENGTH_LONG
                             ).show()
                         }
+                    },
+                    pendingVerificationEmail = pendingVerificationEmail,
+                    onOpenEmailVerification = {
+                        if (!isLoading && pendingVerificationEmail != null) {
+                            authMode = AuthMode.VERIFY_EMAIL
+                            viewModel.clearMessages()
+                        }
+                    }
+                )
+            } else if (authMode == AuthMode.VERIFY_EMAIL) {
+                val otpEmail = pendingVerificationEmail.orEmpty()
+                EmailOtpVerificationScreen(
+                    email = otpEmail,
+                    code = verificationCode,
+                    isLoading = isLoading,
+                    errorMessage = errorMessage,
+                    noticeMessage = successMessage,
+                    verified = emailVerificationVerified,
+                    onCodeChange = viewModel::onVerificationCodeChange,
+                    onVerify = { viewModel.verifySignupEmail {} },
+                    onResend = viewModel::resendSignupVerificationCode,
+                    onAnimationFinished = {
+                        viewModel.finishSignupEmailVerification()
+                        authMode = AuthMode.LOGIN
+                        emailOrIdentifier = otpEmail
+                        loginPassword = ""
                     }
                 )
             } else {
@@ -180,7 +213,7 @@ fun AuthScreen(
                     onSubmitSignUp = {
                         focusManager.clearFocus()
                         viewModel.submitRegistration { registeredEmail ->
-                            authMode = AuthMode.LOGIN
+                            authMode = AuthMode.VERIFY_EMAIL
                             emailOrIdentifier = registeredEmail
                             loginPassword = ""
                         }
