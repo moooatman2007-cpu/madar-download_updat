@@ -1,0 +1,249 @@
+package com.example
+
+import com.example.core.model.EducationalStages
+import com.example.data.auth.AuthFeedbackBus
+import com.example.data.repository.MockTeacherRepository
+import com.example.ui.auth.AuthGateway
+import com.example.ui.auth.AuthState
+import com.example.ui.auth.AuthViewModel
+import com.example.ui.auth.OtpInputState
+import com.example.ui.auth.SignUpMetadata
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.util.concurrent.atomic.AtomicInteger
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w360dp-h780dp-xhdpi")
+class EmailSignupOtpTest {
+
+    private val dispatcher = StandardTestDispatcher()
+
+    private class RecordingAuthGateway : AuthGateway {
+        val signUpCalls = AtomicInteger()
+        val verifyCalls = AtomicInteger()
+        val resendCalls = AtomicInteger()
+        val signOutCalls = AtomicInteger()
+        var verifiedEmail: String? = null
+        var verifiedToken: String? = null
+        var resentEmail: String? = null
+        var verifyFailure: Throwable? = null
+
+        override suspend fun awaitInitialization(timeoutMs: Long) = Unit
+        override fun currentSessionExists(): Boolean = false
+        override fun currentUserId(): String? = null
+        override fun currentUserEmail(): String? = null
+        override suspend fun signInWithEmail(email: String, password: String) = Unit
+        override suspend fun signInWithPhone(phone: String, password: String) = Unit
+        override suspend fun signUpWithEmail(
+            email: String,
+            password: String,
+            metadata: SignUpMetadata,
+            redirectUrl: String
+        ) {
+            signUpCalls.incrementAndGet()
+        }
+        override suspend fun signOut() {
+            signOutCalls.incrementAndGet()
+        }
+        override suspend fun resetPasswordForEmail(email: String, redirectUrl: String) = Unit
+
+        override suspend fun verifySignupEmailOtp(email: String, token: String) {
+            verifyCalls.incrementAndGet()
+            verifiedEmail = email
+            verifiedToken = token
+            verifyFailure?.let { throw it }
+        }
+
+        override suspend fun resendSignupEmailOtp(email: String) {
+            resendCalls.incrementAndGet()
+            resentEmail = email
+        }
+    }
+
+    private fun buildViewModel(
+        gateway: RecordingAuthGateway,
+        teardownCalls: AtomicInteger = AtomicInteger()
+    ): AuthViewModel = AuthViewModel(
+        teacherRepository = MockTeacherRepository(),
+        authGateway = gateway,
+        onActiveTeacherBound = {},
+        onSignOutSession = {
+            teardownCalls.incrementAndGet()
+            Result.success(Unit)
+        },
+        checkSessionOnInit = false
+    )
+
+    private fun prepareSignup(viewModel: AuthViewModel, email: String = "teacher@madar.app") {
+        viewModel.onRegFullNameChange("أ. محمود أحمد")
+        viewModel.onRegPhoneChange("01012345678")
+        assertTrue(viewModel.nextRegistrationStep())
+
+        viewModel.onRegStageSelected(EducationalStages.SECONDARY)
+        assertTrue(viewModel.nextRegistrationStep())
+
+        viewModel.onRegSubjectSelected("الفيزياء")
+        assertTrue(viewModel.nextRegistrationStep())
+
+        viewModel.onRegEmailChange(email)
+        viewModel.onRegPasswordChange("Strong@2026")
+        viewModel.onRegConfirmPasswordChange("Strong@2026")
+        assertTrue(viewModel.nextRegistrationStep())
+    }
+
+    @Before
+    fun setUp() {
+        AuthFeedbackBus.clear()
+        Dispatchers.setMain(dispatcher)
+    }
+
+    @After
+    fun tearDown() {
+        AuthFeedbackBus.clear()
+        Dispatchers.resetMain()
+    }
+
+    @Test
+    fun `signup sends code screen state without auto logging in`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway()
+        val viewModel = buildViewModel(gateway)
+        var callbackCount = 0
+
+        prepareSignup(viewModel)
+        viewModel.submitRegistration { callbackCount++ }
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.signUpCalls.get())
+        assertEquals(1, callbackCount)
+        assertEquals("teacher@madar.app", viewModel.pendingVerificationEmail.value)
+        assertEquals("", viewModel.verificationCode.value)
+        assertEquals(AuthState.LoggedOut, viewModel.authState.value)
+        assertTrue(viewModel.successMessage.value.orEmpty().contains("6 أرقام"))
+    }
+
+    @Test
+    fun `valid signup OTP is verified once then the session is torn down`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway()
+        val teardownCalls = AtomicInteger()
+        val viewModel = buildViewModel(gateway, teardownCalls)
+        prepareSignup(viewModel)
+        viewModel.submitRegistration {}
+        advanceUntilIdle()
+
+        viewModel.onVerificationCodeChange("١٢٣٤٥٦")
+        assertEquals("123456", viewModel.verificationCode.value)
+
+        var successCount = 0
+        viewModel.verifySignupEmail { successCount++ }
+        advanceUntilIdle()
+        viewModel.verifySignupEmail { successCount++ }
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.verifyCalls.get())
+        assertEquals("teacher@madar.app", gateway.verifiedEmail)
+        assertEquals("123456", gateway.verifiedToken)
+        assertEquals(1, teardownCalls.get())
+        assertEquals(1, successCount)
+        assertTrue(viewModel.emailVerificationVerified.value)
+        assertEquals(AuthState.LoggedOut, viewModel.authState.value)
+    }
+
+    @Test
+    fun `incomplete OTP cannot be sent to Supabase`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway()
+        val viewModel = buildViewModel(gateway)
+        prepareSignup(viewModel)
+        viewModel.submitRegistration {}
+        advanceUntilIdle()
+
+        viewModel.onVerificationCodeChange("123")
+        viewModel.verifySignupEmail {}
+        advanceUntilIdle()
+
+        assertEquals(0, gateway.verifyCalls.get())
+        assertFalse(viewModel.emailVerificationVerified.value)
+        assertNotNull(viewModel.errorMessage.value)
+    }
+
+    @Test
+    fun `rejected signup OTP clears code and keeps account unverified`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway().apply {
+            verifyFailure = IllegalArgumentException("invalid token")
+        }
+        val viewModel = buildViewModel(gateway)
+        prepareSignup(viewModel)
+        viewModel.submitRegistration {}
+        advanceUntilIdle()
+
+        viewModel.onVerificationCodeChange("123456")
+        viewModel.verifySignupEmail {}
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.verifyCalls.get())
+        assertEquals("", viewModel.verificationCode.value)
+        assertFalse(viewModel.emailVerificationVerified.value)
+        assertNotNull(viewModel.errorMessage.value)
+        assertNull(viewModel.pendingVerificationEmail.value?.takeIf { it.isBlank() })
+    }
+
+    @Test
+    fun `resend calls Supabase signup resend for the pending email`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway()
+        val viewModel = buildViewModel(gateway)
+        prepareSignup(viewModel, email = "resend@madar.app")
+        viewModel.submitRegistration {}
+        advanceUntilIdle()
+
+        viewModel.resendSignupVerificationCode()
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.resendCalls.get())
+        assertEquals("resend@madar.app", gateway.resentEmail)
+        assertTrue(viewModel.successMessage.value.orEmpty().contains("رمز تحقق جديد"))
+    }
+
+    @Test
+    fun `OTP normalization accepts Arabic and Persian digits and caps at six`() {
+        assertEquals("012345", OtpInputState.normalize("٠١۲۳۴۵xyz6789"))
+        assertEquals("123456", OtpInputState.normalize("123456789", length = 6))
+        assertTrue(OtpInputState.isComplete("123456"))
+        assertFalse(OtpInputState.isComplete("12345"))
+        assertFalse(OtpInputState.isComplete("12345x"))
+    }
+
+    @Test
+    fun `finishing confirmation clears pending OTP and exposes login success message`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway()
+        val viewModel = buildViewModel(gateway)
+        prepareSignup(viewModel)
+        viewModel.submitRegistration {}
+        advanceUntilIdle()
+        viewModel.onVerificationCodeChange("123456")
+        viewModel.verifySignupEmail {}
+        advanceUntilIdle()
+
+        viewModel.finishSignupEmailVerification()
+
+        assertNull(viewModel.pendingVerificationEmail.value)
+        assertEquals("", viewModel.verificationCode.value)
+        assertFalse(viewModel.emailVerificationVerified.value)
+        assertTrue(viewModel.successMessage.value.orEmpty().contains("يمكنك الآن تسجيل الدخول"))
+    }
+}
