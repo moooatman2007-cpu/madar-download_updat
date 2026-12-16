@@ -67,8 +67,10 @@ class MainActivity : ComponentActivity() {
         val uri = source.data
             ?: source.getStringExtra("deep_link")?.let(Uri::parse)
             ?: source.getStringExtra("fcm_deep_link")?.let(Uri::parse)
+            ?: (if (source.getStringExtra("fcm_screen") == "lesson_calendar") Uri.parse("madar://teacher/lessons") else null)
             ?: return
-        if (uri.scheme != "madar" || uri.host != "teacher" || uri.pathSegments.firstOrNull() != "messages") return
+        if (uri.scheme != "madar" || uri.host != "teacher") return
+        if (uri.pathSegments.firstOrNull() !in setOf("messages", "lessons")) return
         notificationNavigationIntents.tryEmit(Intent(source).apply { data = uri })
     }
 
