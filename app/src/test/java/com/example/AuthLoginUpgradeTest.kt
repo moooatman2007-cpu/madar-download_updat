@@ -14,6 +14,8 @@ import androidx.compose.ui.test.performTextReplacement
 import com.example.core.model.EducationalStages
 import com.example.core.model.Teacher
 import com.example.data.auth.AuthFeedbackBus
+import com.example.data.auth.LocalOfflineSessionStoreContract
+import com.example.data.auth.LocalSessionSnapshot
 import com.example.data.repository.MockTeacherRepository
 import com.example.ui.auth.AuthGateway
 import com.example.ui.auth.AuthMode
@@ -51,6 +53,26 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], qualifiers = "w360dp-h780dp-xhdpi")
 class AuthLoginUpgradeTest {
+
+private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
+    override fun saveAuthenticatedSession(
+        teacherId: String,
+        email: String?,
+        accountStatus: String,
+        verifiedAtMs: Long
+    ) = Unit
+
+    override fun updateAccountStatus(
+        teacherId: String,
+        accountStatus: String,
+        verifiedAtMs: Long
+    ) = Unit
+
+    override fun loadRestorableSession(): LocalSessionSnapshot? = null
+
+    override fun clear() = Unit
+}
+
 
     @get:Rule
     val composeRule = createComposeRule()
@@ -135,7 +157,8 @@ class AuthLoginUpgradeTest {
         authGateway = gateway,
         onActiveTeacherBound = {},
         onSignOutSession = { Result.success(Unit) },
-        checkSessionOnInit = false
+        checkSessionOnInit = false,
+        offlineSessionStore = ImmediateOfflineSessionStore()
     )
 
     @Before
