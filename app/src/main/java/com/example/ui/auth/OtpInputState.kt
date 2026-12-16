@@ -5,7 +5,7 @@ package com.example.ui.auth
  * Supabase expects ASCII digits; Arabic and Persian numerals are normalized here.
  */
 internal object OtpInputState {
-    fun normalize(raw: String, length: Int = 6): String = buildString {
+    fun normalize(raw: String, maxLength: Int = 6): String = buildString {
         raw.forEach { char ->
             val digit = when (char) {
                 in '0'..'9' -> char
@@ -13,7 +13,7 @@ internal object OtpInputState {
                 in '۰'..'۹' -> ('0'.code + (char.code - '۰'.code)).toChar()
                 else -> null
             }
-            if (digit != null && this.length < length) append(digit)
+            if (digit != null && this.length < maxLength) append(digit)
         }
     }
 
