@@ -894,7 +894,7 @@ class AuthViewModel @JvmOverloads constructor(
 
     fun onVerificationCodeChange(value: String) {
         if (_emailVerificationVerified.value) return
-        _verificationCode.value = OtpInputState.normalize(value, length = 6)
+        _verificationCode.value = OtpInputState.normalize(value, maxLength = 6)
         _errorMessage.value = null
     }
 
