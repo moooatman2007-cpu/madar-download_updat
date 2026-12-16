@@ -584,34 +584,19 @@ val requireSupabaseConfigForDebug = providers.gradleProperty("requireSupabaseCon
   .map { it.equals("true", ignoreCase = true) }
   .getOrElse(false)
 
-val hasDebugApkTaskRequested = requestedTaskNames.any { task ->
-  val lower = task.lowercase()
-  lower.endsWith("assembledebug") ||
-    lower.endsWith("packagedebug") ||
-    lower.endsWith("installdebug") ||
-    lower.endsWith("bundledebug")
-}
-
-// Always gate APK/package/install/bundle Debug tasks unconditionally so a broken APK cannot be built silently.
-tasks.matching {
-  it.name in listOf(
-    "assembleDebug",
-    "packageDebug",
-    "installDebug",
-    "bundleDebug"
-  )
-}.configureEach {
-  dependsOn(verifySupabaseConfig)
-}
-
-// Also gate preDebugBuild/generateDebugBuildConfig when building an APK or when explicitly required,
-// while preserving compileDebugKotlin / testDebugUnitTest / lintDebug without real .env credentials.
-if (requireSupabaseConfigForDebug || hasDebugApkTaskRequested) {
+// Keep verifySupabaseConfig strict for all Release builds and whenever -PrequireSupabaseConfig=true
+// is passed. Allow local/preview Debug builds to proceed without .env so the app compiles and
+// surfaces SupabaseConfigErrorScreen safely at runtime instead of using placeholder credentials.
+if (requireSupabaseConfigForDebug) {
   tasks.matching {
     it.name in listOf(
       "preDebugBuild",
       "generateDebugBuildConfig",
-      "compileDebugKotlin"
+      "compileDebugKotlin",
+      "assembleDebug",
+      "packageDebug",
+      "installDebug",
+      "bundleDebug"
     )
   }.configureEach {
     dependsOn(verifySupabaseConfig)
