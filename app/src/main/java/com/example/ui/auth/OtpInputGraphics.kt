@@ -72,7 +72,7 @@ internal fun StrandOtpInput(
     modifier: Modifier = Modifier,
     length: Int = 6
 ) {
-    val palette = rememberRegistrationPalette()
+    val colors = MaterialTheme.colorScheme
     val focusRequester = remember { FocusRequester() }
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -153,8 +153,8 @@ internal fun StrandOtpInput(
                             cellWidth.toPx() * (length - 0.5f),
                             size.height / 2f
                         )
-                        val trackColor = palette.inputBorder.copy(alpha = 0.8f)
-                        val accent = if (isError) palette.errorText else palette.accentBlue
+                        val trackColor = colors.outlineVariant.copy(alpha = 0.8f)
+                        val accent = if (isError) colors.error else colors.primary
                         drawLine(
                             color = trackColor,
                             start = firstCenter,
@@ -209,7 +209,10 @@ internal fun StrandOtpInput(
                                 digit = digit,
                                 index = index,
                                 isActive = enabled && index == fieldValue.selection.start.coerceAtMost(length - 1),
-                                palette = palette,
+                                primaryColor = colors.primary,
+                                errorColor = colors.error,
+                                surfaceColor = colors.surface,
+                                textColor = colors.onSurface,
                                 reduceMotion = reduceMotion,
                                 isError = isError,
                                 pasteGeneration = pasteGeneration,
@@ -241,7 +244,10 @@ private fun OtpDigitSlot(
     digit: String,
     index: Int,
     isActive: Boolean,
-    palette: RegistrationPalette,
+    primaryColor: Color,
+    errorColor: Color,
+    surfaceColor: Color,
+    textColor: Color,
     reduceMotion: Boolean,
     isError: Boolean,
     pasteGeneration: Int,
@@ -294,13 +300,13 @@ private fun OtpDigitSlot(
                     scaleY = scale.value
                 }
                 .clip(RoundedCornerShape(11.dp))
-                .background(if (isActive) palette.accentBlueSoft else palette.inputBackground)
+                .background(if (isActive) primaryColor.copy(alpha = 0.12f) else surfaceColor)
                 .border(
                     width = if (isError) 1.5.dp else 1.dp,
                     color = when {
-                        isError -> palette.errorText
-                        digit.isNotEmpty() || isActive -> palette.accentBlue
-                        else -> palette.inputBorder
+                        isError -> errorColor
+                        digit.isNotEmpty() || isActive -> primaryColor
+                        else -> MaterialTheme.colorScheme.outlineVariant
                     },
                     shape = RoundedCornerShape(11.dp)
                 ),
@@ -308,7 +314,7 @@ private fun OtpDigitSlot(
         ) {
             Text(
                 text = visibleDigit,
-                color = palette.textPrimary,
+                color = textColor,
                 fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.graphicsLayer { alpha = digitAlpha.value }
