@@ -2,6 +2,12 @@ package com.example.notifications
 
 import android.content.Context
 import android.util.Log
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
 import com.google.firebase.FirebaseApp
@@ -18,14 +24,17 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
 /**
  * Registers the current Android FCM token against the authenticated teacher.
- * The Supabase RPC derives user_id from auth.uid(); no teacher ID is accepted from the client.
+ * Registration is queued with a network constraint and exponential retry so a
+ * temporary offline state cannot permanently lose a token refresh.
  */
 object MadarPushTokenManager {
     private const val TAG = "MadarPushTokenManager"
+    private const val UNIQUE_WORK_NAME = "madar_teacher_fcm_token_sync"
 
     @Volatile
     private var appContext: Context? = null
@@ -36,14 +45,39 @@ object MadarPushTokenManager {
         appContext = context.applicationContext
     }
 
+    /** Safe to call after login, app startup, or Firebase onNewToken(). */
     fun scheduleSyncForCurrentSession() {
-        registrationScope.launch {
-            syncCurrentToken()
+        val context = appContext ?: return
+        registrationScope.launch(Dispatchers.IO) {
+            runCatching {
+                val constraints = Constraints.Builder()
+                    .setRequiredNetworkType(NetworkType.CONNECTED)
+                    .build()
+                val request = OneTimeWorkRequestBuilder<MadarPushTokenSyncWorker>()
+                    .setConstraints(constraints)
+                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                    .build()
+                WorkManager.getInstance(context).enqueueUniqueWork(
+                    UNIQUE_WORK_NAME,
+                    ExistingWorkPolicy.REPLACE,
+                    request
+                )
+            }.onFailure {
+                Log.w(TAG, "Unable to enqueue FCM token sync; next app/session start will retry.", it)
+            }
         }
     }
 
+    fun hasActiveAuthenticatedSession(): Boolean {
+        if (!isFirebaseConfigured()) return false
+        val user = runCatching {
+            SupabaseClientProvider.client.auth.currentUserOrNull()
+        }.getOrNull() ?: return false
+        return AccountSessionManager.isSessionActive(user.id)
+    }
+
     suspend fun syncCurrentToken(): Boolean = withContext(Dispatchers.IO) {
-        if (!isFirebaseConfigured()) return@withContext false
+        if (!hasActiveAuthenticatedSession()) return@withContext true
         val token = fetchCurrentToken() ?: return@withContext false
         syncSpecificToken(token)
     }
@@ -54,8 +88,8 @@ object MadarPushTokenManager {
 
         try {
             val user = SupabaseClientProvider.client.auth.currentUserOrNull()
-                ?: return@withContext false
-            if (!AccountSessionManager.isSessionActive(user.id)) return@withContext false
+                ?: return@withContext true
+            if (!AccountSessionManager.isSessionActive(user.id)) return@withContext true
 
             val params = buildJsonObject {
                 put("p_device_token", cleanToken)
@@ -74,7 +108,7 @@ object MadarPushTokenManager {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "FCM token registration deferred: ${e.javaClass.simpleName}")
+            Log.w(TAG, "FCM token registration deferred: " + e.javaClass.simpleName)
             false
         }
     }
@@ -114,6 +148,7 @@ object MadarPushTokenManager {
                 val token = if (task.isSuccessful) {
                     task.result?.trim()?.takeIf { it.isNotEmpty() }
                 } else {
+                    Log.w(TAG, "Firebase token fetch failed; WorkManager will retry.")
                     null
                 }
                 continuation.resume(token)

@@ -14,9 +14,7 @@ class MadarFirebaseMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
         super.onNewToken(token)
-        serviceScope.launch {
-            MadarPushTokenManager.syncSpecificToken(token)
-        }
+        MadarPushTokenManager.scheduleSyncForCurrentSession()
     }
 
     override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -39,7 +37,8 @@ class MadarFirebaseMessagingService : FirebaseMessagingService() {
             title = title,
             body = body,
             notificationId = notificationId,
-            data = data
+            data = data,
+            channelId = MadarNotificationHelper.channelFor(data)
         )
     }
 

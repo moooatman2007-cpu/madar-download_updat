@@ -112,11 +112,9 @@ fun MainAppNavigation(
     LaunchedEffect(navController, incomingNotificationIntents) {
         incomingNotificationIntents.collect { incoming ->
             val uri = incoming.data ?: return@collect
-            if (
-                uri.scheme != "madar" ||
-                uri.host != "teacher" ||
-                uri.pathSegments.firstOrNull() != "messages"
-            ) return@collect
+            if (uri.scheme != "madar" || uri.host != "teacher") return@collect
+            val destination = uri.pathSegments.firstOrNull()
+            if (destination !in setOf("messages", "lessons")) return@collect
 
             val authStatus = snapshotFlow { sessionStatus }.first {
                 it is SessionStatus.Authenticated || it is SessionStatus.NotAuthenticated
@@ -128,9 +126,15 @@ fun MainAppNavigation(
             }
             if (readyRoute != Screen.Home.route) return@collect
 
-            val threadId = uri.pathSegments.getOrNull(1)
-                ?.takeIf { it.matches(Regex("^[0-9a-fA-F-]{36}$")) }
-            val target = threadId?.let(Screen.MessageThread::createRoute) ?: Screen.Messages.route
+            val target = when (destination) {
+                "lessons" -> Screen.LessonCalendar.route
+                "messages" -> {
+                    val threadId = uri.pathSegments.getOrNull(1)
+                        ?.takeIf { it.matches(Regex("^[0-9a-fA-F-]{36}$")) }
+                    threadId?.let(Screen.MessageThread::createRoute) ?: Screen.Messages.route
+                }
+                else -> return@collect
+            }
             navController.navigate(target) { launchSingleTop = true }
         }
     }

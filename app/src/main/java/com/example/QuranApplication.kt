@@ -24,6 +24,7 @@ class QuranApplication : Application() {
         AccountSessionManager.getActiveTeacherId()?.let { teacherId ->
             OutboxSyncScheduler.reconcilePendingOperations(teacherId)
             LessonReminderScheduler.scheduleForTeacher(teacherId)
+            MadarPushTokenManager.scheduleSyncForCurrentSession()
         }
     }
 }
