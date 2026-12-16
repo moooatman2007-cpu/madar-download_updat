@@ -193,8 +193,8 @@ class SupabaseTeacherRepository(
     private val client: SupabaseClient = SupabaseClientProvider.client,
     private val teacherIdProvider: () -> String? = {
         SupabaseClientProvider.mockTeacherId
-            ?: AccountSessionManager.getRestorableLocalSession()?.teacherId
             ?: try { client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
+            ?: AccountSessionManager.getRestorableLocalSession()?.teacherId
     },
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
