@@ -120,7 +120,7 @@ internal fun StrandOtpInput(
                 val normalized = OtpInputState.normalize(next.text, length)
                 fieldValue = TextFieldValue(
                     text = normalized,
-                    selection = TextRange(normalized.length)
+                    selection = TextRange(next.selection.start.coerceIn(0, normalized.length))
                 )
                 if (normalized != value) {
                     if (normalized.length > value.length) {
@@ -208,6 +208,7 @@ internal fun StrandOtpInput(
                             OtpDigitSlot(
                                 digit = digit,
                                 index = index,
+                                isActive = enabled && index == fieldValue.selection.start.coerceAtMost(length - 1),
                                 palette = palette,
                                 reduceMotion = reduceMotion,
                                 isError = isError,
@@ -239,6 +240,7 @@ internal fun StrandOtpInput(
 private fun OtpDigitSlot(
     digit: String,
     index: Int,
+    isActive: Boolean,
     palette: RegistrationPalette,
     reduceMotion: Boolean,
     isError: Boolean,
@@ -250,7 +252,7 @@ private fun OtpDigitSlot(
     var visibleDigit by remember { mutableStateOf(digit) }
     var appliedPasteGeneration by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(digit, reduceMotion, pasteGeneration) {
+    LaunchedEffect(digit, reduceMotion, pasteGeneration, isActive) {
         if (reduceMotion) {
             visibleDigit = digit
             scale.snapTo(1f)
@@ -274,7 +276,12 @@ private fun OtpDigitSlot(
         } else {
             digitAlpha.animateTo(0f, tween(100))
             visibleDigit = ""
-            scale.snapTo(1f)
+            if (isActive) {
+                scale.animateTo(1.05f, spring(dampingRatio = 0.55f, stiffness = 700f))
+                scale.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 600f))
+            } else {
+                scale.snapTo(1f)
+            }
         }
     }
 
@@ -287,12 +294,12 @@ private fun OtpDigitSlot(
                     scaleY = scale.value
                 }
                 .clip(RoundedCornerShape(11.dp))
-                .background(palette.inputBackground)
+                .background(if (isActive) palette.accentBlueSoft else palette.inputBackground)
                 .border(
                     width = if (isError) 1.5.dp else 1.dp,
                     color = when {
                         isError -> palette.errorText
-                        digit.isNotEmpty() -> palette.accentBlue
+                        digit.isNotEmpty() || isActive -> palette.accentBlue
                         else -> palette.inputBorder
                     },
                     shape = RoundedCornerShape(11.dp)
