@@ -13,6 +13,7 @@ import com.example.notifications.MadarPushTokenManager
 class QuranApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        AccountSessionManager.init(this)
         DatabaseProvider.init(this)
         OutboxSyncScheduler.init(this)
         LessonReminderScheduler.init(this)
@@ -20,8 +21,9 @@ class QuranApplication : Application() {
         SupabaseClientProvider.init(this)
         MadarPushTokenManager.init(this)
         MadarNotificationHelper.createChannel(this)
-        // Requeue pending and interrupted Outbox operations after process recreation.
-        AccountSessionManager.getActiveTeacherId()?.let { teacherId ->
+        // Requeue pending and interrupted Outbox operations after process recreation
+        // using the encrypted local snapshot without blocking on Supabase client auth state.
+        AccountSessionManager.getRestorableLocalSession()?.teacherId?.let { teacherId ->
             OutboxSyncScheduler.reconcilePendingOperations(teacherId)
             LessonReminderScheduler.scheduleForTeacher(teacherId)
             MadarPushTokenManager.scheduleSyncForCurrentSession()

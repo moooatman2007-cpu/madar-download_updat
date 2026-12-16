@@ -10,6 +10,8 @@ import com.example.data.auth.AccountSessionManager
 import com.example.data.auth.AuthActionContext
 import com.example.data.auth.AuthFeedbackBus
 import com.example.data.auth.AuthFeedbackEvent
+import com.example.data.auth.LocalOfflineSessionStore
+import com.example.data.auth.LocalOfflineSessionStoreContract
 import com.example.data.auth.SafeAuthErrorMapper
 import com.example.data.auth.SafeAuthLogger
 import com.example.data.repository.RepositoryProvider
@@ -204,7 +206,8 @@ class AuthViewModel @JvmOverloads constructor(
     private val authGateway: AuthGateway = SupabaseAuthGateway(),
     private val onActiveTeacherBound: (String) -> Unit = { AccountSessionManager.setActiveTeacherId(it) },
     private val onSignOutSession: suspend () -> Result<Unit> = { AccountSessionManager.logout() },
-    private val checkSessionOnInit: Boolean = true
+    private val checkSessionOnInit: Boolean = true,
+    private val offlineSessionStore: LocalOfflineSessionStoreContract = LocalOfflineSessionStore
 ) : ViewModel() {
 
     private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
@@ -255,6 +258,19 @@ class AuthViewModel @JvmOverloads constructor(
 
     fun checkSession() {
         viewModelScope.launch {
+            val localSnapshot = offlineSessionStore.loadRestorableSession()
+            if (localSnapshot != null) {
+                onActiveTeacherBound(localSnapshot.teacherId)
+                if (localSnapshot.accountStatus == "active") {
+                    _authState.value = AuthState.LoggedIn(
+                        userId = localSnapshot.teacherId,
+                        email = localSnapshot.email
+                    )
+                } else {
+                    _authState.value = AuthState.AccountRestricted(localSnapshot.accountStatus)
+                }
+            }
+
             try {
                 authGateway.awaitInitialization(3_000)
                 val hasSession = authGateway.currentSessionExists()
@@ -263,25 +279,39 @@ class AuthViewModel @JvmOverloads constructor(
                     onActiveTeacherBound(userId)
                     val teacher = teacherRepository.fetchCurrentTeacher()
                     val status = teacher?.accountStatus ?: "pending"
+                    offlineSessionStore.saveAuthenticatedSessionDurable(
+                        teacherId = userId,
+                        email = authGateway.currentUserEmail(),
+                        accountStatus = status
+                    )
                     if (status == "active") {
                         _authState.value = AuthState.LoggedIn(userId = userId, email = authGateway.currentUserEmail())
                         MadarPushTokenManager.scheduleSyncForCurrentSession()
                     } else {
                         _authState.value = AuthState.AccountRestricted(status)
                     }
-                } else {
+                } else if (localSnapshot == null) {
                     _authState.value = AuthState.LoggedOut
                 }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 SafeAuthLogger.logAuthError("AuthViewModel", "checkSession", e)
-                val hasSession = runCatching { authGateway.currentSessionExists() }.getOrDefault(false)
-                val userId = runCatching { authGateway.currentUserId() }.getOrNull()
-                if (hasSession && userId != null && !e.isAuthOrForbiddenError()) {
-                    // Preserve existing session during temporary offline/timeout/DNS errors
-                    _errorMessage.value = "تعذر التحقق من الخادم حاليًا. سيتم الاحتفاظ بجلستك والمحاولة عند عودة الإنترنت."
-                } else {
+                if (e.isAuthOrForbiddenError()) {
+                    offlineSessionStore.clearDurable()
                     _authState.value = AuthState.LoggedOut
+                } else if (localSnapshot != null) {
+                    // Keep the restored local offline session intact on network/timeout/DNS failures.
+                    return@launch
+                } else {
+                    val hasSession = runCatching { authGateway.currentSessionExists() }.getOrDefault(false)
+                    val userId = runCatching { authGateway.currentUserId() }.getOrNull()
+                    if (hasSession && userId != null) {
+                        onActiveTeacherBound(userId)
+                        _authState.value = AuthState.LoggedIn(userId = userId, email = runCatching { authGateway.currentUserEmail() }.getOrNull())
+                        _errorMessage.value = "تعذر التحقق من الخادم حاليًا. سيتم الاحتفاظ بجلستك والمحاولة عند عودة الإنترنت."
+                    } else {
+                        _authState.value = AuthState.LoggedOut
+                    }
                 }
             }
         }
@@ -696,6 +726,11 @@ class AuthViewModel @JvmOverloads constructor(
                     }
 
                     val status = teacher?.accountStatus ?: "pending"
+                    offlineSessionStore.saveAuthenticatedSessionDurable(
+                        teacherId = userId,
+                        email = authGateway.currentUserEmail(),
+                        accountStatus = status
+                    )
                     if (status == "active") {
                         _authState.value = AuthState.LoggedIn(userId = userId, email = authGateway.currentUserEmail())
                         MadarPushTokenManager.scheduleSyncForCurrentSession()

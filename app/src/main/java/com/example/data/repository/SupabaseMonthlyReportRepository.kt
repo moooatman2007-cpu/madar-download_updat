@@ -129,12 +129,16 @@ class SupabaseMonthlyReportRepository(
     private val remoteDataSource: MonthlyReportRemoteDataSource = SupabaseMonthlyReportRemoteDataSource(),
     private val teacherIdProvider: () -> String? = {
         SupabaseClientProvider.mockTeacherId
+            ?: AccountSessionManager.getRestorableLocalSession()?.teacherId
             ?: try { SupabaseClientProvider.client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
     },
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
         AccountSessionManager.isSessionActive(teacherId)
     },
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val localDaoProvider: () -> com.example.data.local.dao.MonthlyReportDao? = {
+        runCatching { com.example.data.local.DatabaseProvider.getDatabase().monthlyReportDao() }.getOrNull()
+    }
 ) : MonthlyReportRepository {
 
     private fun resolveActiveTeacherId(): String? {
@@ -146,25 +150,36 @@ class SupabaseMonthlyReportRepository(
         sessionActiveChecker(teacherId) && teacherIdProvider() == teacherId
 
     fun clearCache() {
-        // Pure Online-Only: no persistent or stale report cache stored locally
+        // Tenant-scoped Room cache is preserved for offline startup across sessions of the same teacher.
     }
 
     override suspend fun fetchReportsForStudentResult(studentId: String): Result<List<MonthlyReport>> =
         withContext(ioDispatcher) {
             val teacherId = resolveActiveTeacherId()
                 ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
+            val dao = localDaoProvider()
             try {
                 val reports = remoteDataSource.fetchReportsForStudent(teacherId, studentId)
                     .sortedWith(compareByDescending<MonthlyReport> { it.year }.thenByDescending { it.month })
                 if (!isStillAuthorized(teacherId)) {
                     return@withContext Result.failure(IllegalStateException("انتهت الجلسة."))
                 }
+                if (dao != null && reports.isNotEmpty()) {
+                    dao.upsertReports(
+                        reports.map { com.example.data.local.entity.MonthlyReportEntity.fromModel(teacherId, it) }
+                    )
+                }
                 Result.success(reports)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w("SupabaseMonthlyReportRepo", "fetchReportsForStudent failed: ${e.javaClass.simpleName}")
-                Result.failure(e)
+                val cached = dao?.getReportsForStudent(teacherId, studentId)?.map { it.toMonthlyReport() }.orEmpty()
+                if (cached.isNotEmpty()) {
+                    Result.success(cached)
+                } else {
+                    Result.failure(e)
+                }
             }
         }
 
@@ -175,18 +190,31 @@ class SupabaseMonthlyReportRepository(
     ): Result<MonthlyReport?> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
+        val dao = localDaoProvider()
 
         try {
             val dto = remoteDataSource.fetchMonthlyReport(teacherId, studentId, year, month)
             if (!isStillAuthorized(teacherId)) {
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء جلب التقرير."))
             }
-            Result.success(dto?.toMonthlyReport())
+            val model = dto?.toMonthlyReport()
+            if (dao != null && model != null) {
+                dao.upsertReport(
+                    com.example.data.local.entity.MonthlyReportEntity.fromModel(teacherId, model)
+                )
+            }
+            Result.success(model)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseMonthlyReport", "fetchMonthlyReportResult failed: ${e.message}", e)
-            Result.failure(e)
+            val cachedExact = dao?.getReport(teacherId, studentId, year, month)?.toMonthlyReport()
+            val cachedFallback = cachedExact ?: dao?.getLatestReportForStudent(teacherId, studentId)?.toMonthlyReport()
+            if (cachedFallback != null) {
+                Result.success(cachedFallback)
+            } else {
+                Result.failure(e)
+            }
         }
     }
 
@@ -204,6 +232,7 @@ class SupabaseMonthlyReportRepository(
     ): Result<MonthlyReport> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
+        val dao = localDaoProvider()
 
         try {
             val existing = remoteDataSource.fetchMonthlyReport(teacherId, studentId, year, month)
@@ -230,6 +259,12 @@ class SupabaseMonthlyReportRepository(
 
             if (!isStillAuthorized(teacherId)) {
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ التقرير."))
+            }
+
+            if (dao != null) {
+                dao.upsertReport(
+                    com.example.data.local.entity.MonthlyReportEntity.fromModel(teacherId, saved)
+                )
             }
 
             Result.success(saved)

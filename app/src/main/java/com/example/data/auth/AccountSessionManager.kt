@@ -1,5 +1,6 @@
 package com.example.data.auth
 
+import android.content.Context
 import android.util.Log
 import com.example.data.SupabaseClientProvider
 import com.example.data.repository.RepositoryProvider
@@ -32,6 +33,32 @@ object AccountSessionManager {
     @Volatile
     private var isTeardownInProgress = false
 
+    fun init(context: Context) {
+        LocalOfflineSessionStore.init(context)
+    }
+
+    fun getRestorableLocalSession(): LocalSessionSnapshot? =
+        LocalOfflineSessionStore.loadRestorableSession()
+
+    fun persistVerifiedSession(
+        teacherId: String,
+        email: String?,
+        accountStatus: String
+    ) {
+        if (teacherId.isBlank()) return
+        setActiveTeacherId(teacherId)
+        LocalOfflineSessionStore.saveAuthenticatedSession(
+            teacherId = teacherId,
+            email = email,
+            accountStatus = accountStatus
+        )
+    }
+
+    fun updateCachedAccountStatus(teacherId: String, status: String) {
+        if (teacherId.isBlank()) return
+        LocalOfflineSessionStore.updateAccountStatus(teacherId, status)
+    }
+
     fun currentSessionEpoch(): Long = sessionEpoch.get()
 
     fun setActiveTeacherId(teacherId: String?) {
@@ -55,6 +82,7 @@ object AccountSessionManager {
     fun getActiveTeacherId(): String? {
         return activeTeacherId
             ?: SupabaseClientProvider.mockTeacherId
+            ?: LocalOfflineSessionStore.loadRestorableSession()?.teacherId
             ?: try { SupabaseClientProvider.client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
     }
 
@@ -67,12 +95,19 @@ object AccountSessionManager {
         }
 
         val remoteId = try { SupabaseClientProvider.client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
-        if (remoteId == null || remoteId != teacherId) {
-            return false
+        if (remoteId != null) {
+            if (remoteId != teacherId) return false
+            val tracked = activeTeacherId
+            return tracked == null || tracked == teacherId
         }
 
-        val tracked = activeTeacherId
-        return tracked == null || tracked == teacherId
+        // Offline startup fallback: allow access strictly when an encrypted, verified local
+        // session snapshot matches the requested teacher and account is active.
+        val localSnapshot = LocalOfflineSessionStore.loadRestorableSession()
+        return localSnapshot != null &&
+            !localSnapshot.isExplicitlyLoggedOut &&
+            localSnapshot.teacherId == teacherId &&
+            localSnapshot.accountStatus == "active"
     }
 
     /**
@@ -116,6 +151,7 @@ object AccountSessionManager {
                 _sessionEpochFlow.value = nextEpoch
                 activeTeacherId = null
                 SupabaseClientProvider.mockTeacherId = null
+                LocalOfflineSessionStore.clearDurable()
 
                 try {
                     RepositoryProvider.financialPrivacyPinManager?.revokeAllAuthorizations()

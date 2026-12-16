@@ -107,7 +107,16 @@ fun MainAppNavigation(
     val currentDestination = navBackStackEntry?.destination?.route
     val teacherMessagingViewModel: TeacherMessagingViewModel = viewModel()
 
-    val sessionStatus by SupabaseClientProvider.client.auth.sessionStatus.collectAsState()
+    val localOfflineSession = remember { AccountSessionManager.getRestorableLocalSession() }
+    var sessionStatus by remember { mutableStateOf<SessionStatus>(SessionStatus.Initializing) }
+    LaunchedEffect(Unit) {
+        val statusFlow = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            SupabaseClientProvider.client.auth.sessionStatus
+        }
+        statusFlow.collect { status ->
+            sessionStatus = status
+        }
+    }
 
     LaunchedEffect(navController, incomingNotificationIntents) {
         incomingNotificationIntents.collect { incoming ->
@@ -141,7 +150,11 @@ fun MainAppNavigation(
 
     LaunchedEffect(sessionStatus) {
         if (sessionStatus is SessionStatus.NotAuthenticated) {
-            teacherMessagingViewModel.clearSession()
+            val isSignOut = (sessionStatus as SessionStatus.NotAuthenticated).isSignOut
+            val hasRestorableLocal = AccountSessionManager.getRestorableLocalSession() != null
+            if (isSignOut || !hasRestorableLocal) {
+                teacherMessagingViewModel.clearSession()
+            }
         }
     }
 
@@ -157,63 +170,91 @@ fun MainAppNavigation(
     }
 
     LaunchedEffect(sessionStatus) {
-        if (sessionStatus is SessionStatus.NotAuthenticated) {
-            // First: stop sync and reset in-memory state. Local data/outbox are intentionally KEPT
-            // (they are tenant-scoped and will sync after the same teacher signs in again).
-            AccountSessionManager.onSessionTerminated()
-            // Second: ONLY after teardown completes, navigate to Auth
-            if (currentDestination != null && currentDestination != Screen.Auth.route && currentDestination != Screen.ResetPassword.route) {
-                navController.navigate(Screen.Auth.route) {
-                    popUpTo(0) { inclusive = true }
-                }
-            }
-        } else if (sessionStatus is SessionStatus.Authenticated) {
-            if (currentDestination == Screen.ResetPassword.route) {
-                // In password recovery mode, user is entering new password on ResetPasswordScreen.
-                // Do NOT redirect away to Home or StatusScreen.
+        when (sessionStatus) {
+            is SessionStatus.RefreshFailure -> {
+                // Keep the user inside their verified local offline session on token refresh errors
+                // caused by offline mode, DNS failures, or temporary server unavailability.
                 return@LaunchedEffect
             }
-            val user = try { SupabaseClientProvider.client.auth.currentUserOrNull() } catch (_: Exception) { null }
-            if (user != null) {
-                AccountSessionManager.setActiveTeacherId(user.id)
-                MadarPushTokenManager.scheduleSyncForCurrentSession()
-                OutboxSyncScheduler.reconcilePendingOperations(user.id)
-                try {
-                    val teacher = RepositoryProvider.teacherRepository.fetchCurrentTeacher()
-                    val status = teacher?.accountStatus ?: "pending"
-                    if (status != "active") {
-                        if (currentDestination == null || !currentDestination.startsWith("status/")) {
-                            navController.navigate("status/$status") {
+            is SessionStatus.NotAuthenticated -> {
+                val isSignOut = (sessionStatus as SessionStatus.NotAuthenticated).isSignOut
+                val restorableLocal = AccountSessionManager.getRestorableLocalSession()
+                if (!isSignOut && restorableLocal != null) {
+                    // Offline cold start with a valid encrypted local snapshot: preserve local access.
+                    AccountSessionManager.setActiveTeacherId(restorableLocal.teacherId)
+                    return@LaunchedEffect
+                }
+                // First: stop sync and reset in-memory state. Local data/outbox are intentionally KEPT
+                // (they are tenant-scoped and will sync after the same teacher signs in again).
+                AccountSessionManager.onSessionTerminated()
+                // Second: ONLY after teardown completes, navigate to Auth
+                if (currentDestination != null && currentDestination != Screen.Auth.route && currentDestination != Screen.ResetPassword.route) {
+                    navController.navigate(Screen.Auth.route) {
+                        popUpTo(0) { inclusive = true }
+                    }
+                }
+            }
+            is SessionStatus.Authenticated -> {
+                if (currentDestination == Screen.ResetPassword.route) {
+                    // In password recovery mode, user is entering new password on ResetPasswordScreen.
+                    // Do NOT redirect away to Home or StatusScreen.
+                    return@LaunchedEffect
+                }
+                val user = try { SupabaseClientProvider.client.auth.currentUserOrNull() } catch (_: Exception) { null }
+                if (user != null) {
+                    val cachedLocal = AccountSessionManager.getRestorableLocalSession()
+                    val cachedStatus = cachedLocal?.takeIf { it.teacherId == user.id }?.accountStatus
+                    AccountSessionManager.setActiveTeacherId(user.id)
+                    if (cachedStatus == "active" && (currentDestination == null || currentDestination == Screen.Auth.route)) {
+                        navController.navigate(Screen.Home.route) {
+                            popUpTo(Screen.Auth.route) { inclusive = true }
+                        }
+                    }
+                    MadarPushTokenManager.scheduleSyncForCurrentSession()
+                    OutboxSyncScheduler.reconcilePendingOperations(user.id)
+                    try {
+                        val teacher = RepositoryProvider.teacherRepository.fetchCurrentTeacher()
+                        val status = teacher?.accountStatus ?: "pending"
+                        AccountSessionManager.persistVerifiedSession(
+                            teacherId = user.id,
+                            email = user.email,
+                            accountStatus = status
+                        )
+                        if (status != "active") {
+                            if (currentDestination == null || !currentDestination.startsWith("status/")) {
+                                navController.navigate("status/$status") {
+                                    popUpTo(0) { inclusive = true }
+                                }
+                            }
+                        } else {
+                            if (currentDestination == null || currentDestination == Screen.Auth.route) {
+                                navController.navigate(Screen.Home.route) {
+                                    popUpTo(Screen.Auth.route) { inclusive = true }
+                                }
+                            }
+                        }
+                    } catch (e: Exception) {
+                        if (e is kotlinx.coroutines.CancellationException) throw e
+                        if (e.isAuthOrForbiddenError()) {
+                            AccountSessionManager.onSessionTerminated()
+                            navController.navigate(Screen.Auth.route) {
+                                popUpTo(0) { inclusive = true }
+                            }
+                        } else if (!e.isOfflineOrNetworkError() && (currentDestination == null || currentDestination == Screen.Auth.route)) {
+                            navController.navigate("status/pending") {
                                 popUpTo(0) { inclusive = true }
                             }
                         }
-                    } else {
-                        if (currentDestination == null || currentDestination == Screen.Auth.route) {
-                            navController.navigate(Screen.Home.route) {
-                                popUpTo(Screen.Auth.route) { inclusive = true }
-                            }
-                        }
-                    }
-                } catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    if (e.isAuthOrForbiddenError()) {
-                        AccountSessionManager.onSessionTerminated()
-                        navController.navigate(Screen.Auth.route) {
-                            popUpTo(0) { inclusive = true }
-                        }
-                    } else if (!e.isOfflineOrNetworkError() && (currentDestination == null || currentDestination == Screen.Auth.route)) {
-                        navController.navigate("status/pending") {
-                            popUpTo(0) { inclusive = true }
-                        }
                     }
                 }
             }
+            else -> Unit
         }
     }
 
-    // Show the full-screen loader only until the session is first resolved. Removing the
-    // NavHost later would dispose screens and drop pending activity results.
-    var hasInitialized by remember { mutableStateOf(false) }
+    // Show the full-screen loader only until the session is first resolved when no local offline
+    // session snapshot exists. Removing the NavHost later would dispose screens and drop results.
+    var hasInitialized by remember { mutableStateOf(localOfflineSession != null) }
     if (sessionStatus !is SessionStatus.Initializing) hasInitialized = true
 
     if (!hasInitialized) {
@@ -273,7 +314,17 @@ fun MainAppNavigation(
         }
     ) { innerPadding ->
         val initialStartRoute = remember {
-            Screen.Auth.route
+            when {
+                localOfflineSession != null && !localOfflineSession.isExplicitlyLoggedOut -> {
+                    AccountSessionManager.setActiveTeacherId(localOfflineSession.teacherId)
+                    if (localOfflineSession.accountStatus == "active") {
+                        Screen.Home.route
+                    } else {
+                        "status/${localOfflineSession.accountStatus}"
+                    }
+                }
+                else -> Screen.Auth.route
+            }
         }
 
         NavHost(

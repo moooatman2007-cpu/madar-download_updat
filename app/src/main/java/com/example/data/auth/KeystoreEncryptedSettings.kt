@@ -104,6 +104,15 @@ class KeystoreEncryptedSettings(
         encryptedPrefs.edit().putString(key, encrypted).apply()
     }
 
+    fun putStringCommit(key: String, value: String): Boolean {
+        val encrypted = encryptTagged("$TAG_STRING:$value")
+        return encryptedPrefs.edit().putString(key, encrypted).commit()
+    }
+
+    fun removeCommit(key: String): Boolean {
+        return encryptedPrefs.edit().remove(key).commit()
+    }
+
     private fun readTagged(key: String, expectedTag: Char): String? {
         val stored = encryptedPrefs.getString(key, null) ?: return null
         val decrypted = decryptTagged(stored) ?: return null

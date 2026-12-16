@@ -42,19 +42,27 @@ class PersistentTeacherProfileCache(
         isLenient = true
     }
 
+    @Volatile
+    private var cachedSettings: com.russhwolf.settings.Settings? = null
+
     private fun getSettings(): com.russhwolf.settings.Settings {
-        return try {
-            val encrypted = com.example.data.auth.KeystoreEncryptedSettings(
-                context = appContext,
-                prefsName = PREFS_NAME,
-                legacyPrefsName = null
-            )
-            encrypted.hasKey("__probe__")
-            java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            encrypted
-        } catch (_: Throwable) {
-            val prefs = appContext.getSharedPreferences(FALLBACK_PREFS_NAME, android.content.Context.MODE_PRIVATE)
-            com.russhwolf.settings.SharedPreferencesSettings(prefs)
+        cachedSettings?.let { return it }
+        return synchronized(this) {
+            cachedSettings?.let { return@synchronized it }
+            val resolved = try {
+                val encrypted = com.example.data.auth.KeystoreEncryptedSettings(
+                    context = appContext,
+                    prefsName = PREFS_NAME,
+                    legacyPrefsName = null
+                )
+                encrypted.hasKey("__probe__")
+                encrypted
+            } catch (_: Throwable) {
+                val prefs = appContext.getSharedPreferences(FALLBACK_PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                com.russhwolf.settings.SharedPreferencesSettings(prefs)
+            }
+            cachedSettings = resolved
+            resolved
         }
     }
 
@@ -97,6 +105,7 @@ class SupabaseTeacherRepository(
     private val client: SupabaseClient = SupabaseClientProvider.client,
     private val teacherIdProvider: () -> String? = {
         SupabaseClientProvider.mockTeacherId
+            ?: AccountSessionManager.getRestorableLocalSession()?.teacherId
             ?: try { client.auth.currentUserOrNull()?.id } catch (_: Exception) { null }
     },
     private val sessionActiveChecker: (String) -> Boolean = { teacherId ->
@@ -121,8 +130,18 @@ class SupabaseTeacherRepository(
     }
 
     override fun getCurrentTeacher(): Flow<Teacher?> = _currentTeacher.map { teacher ->
-        val activeId = resolveActiveTeacherId()
-        if (activeId == null || teacher == null || teacher.id != activeId) null else teacher
+        val activeId = resolveActiveTeacherId() ?: return@map null
+        if (teacher != null && teacher.id == activeId) {
+            teacher
+        } else {
+            val diskCached = localCache?.get(activeId)
+            if (diskCached != null && diskCached.id == activeId) {
+                _currentTeacher.value = diskCached
+                diskCached
+            } else {
+                null
+            }
+        }
     }
 
     override suspend fun fetchCurrentTeacher(): Teacher? = withContext(ioDispatcher) {
@@ -139,11 +158,17 @@ class SupabaseTeacherRepository(
             return@withContext mockTeacher
         }
 
-        val user = client.auth.currentUserOrNull()
-        val teacherId = user?.id?.takeIf { it.isNotBlank() } ?: resolveActiveTeacherId()
+        val user = try { client.auth.currentUserOrNull() } catch (_: Exception) { null }
+        val teacherId = resolveActiveTeacherId() ?: user?.id?.takeIf { it.isNotBlank() }
         if (teacherId == null || !isStillAuthorized(teacherId)) {
             clearCache()
             return@withContext null
+        }
+
+        // Hydrate from persisted local cache immediately so offline UI shows teacher name & profile.
+        val diskCachedEarly = localCache?.get(teacherId)?.takeIf { it.id == teacherId }
+        if (_currentTeacher.value == null && diskCachedEarly != null) {
+            _currentTeacher.value = diskCachedEarly
         }
 
         // Execute PostgREST query directly with offline fallback for robust offline startup.
@@ -169,17 +194,16 @@ class SupabaseTeacherRepository(
                 // Respect exact cached status (active, pending, suspended, etc.) without faking active
                 return@withContext cached
             }
-            val diskCached = localCache?.get(teacherId)
-            if (diskCached != null && diskCached.id == teacherId) {
+            if (diskCachedEarly != null) {
                 // Respect exact persisted verified status across cold offline restarts
-                _currentTeacher.value = diskCached
-                return@withContext diskCached
+                _currentTeacher.value = diskCachedEarly
+                return@withContext diskCachedEarly
             }
             if (e.isOfflineOrNetworkError()) {
                 // No cached teacher data. Do NOT assume active! Default to pending (unverified) status.
                 val unverifiedTeacher = Teacher(
                     id = teacherId,
-                    email = user?.email ?: "",
+                    email = user?.email ?: AccountSessionManager.getRestorableLocalSession()?.email ?: "",
                     fullName = user?.userMetadata?.get("full_name")?.toString()?.replace("\"", "") ?: "المدرس",
                     educationalStage = user?.userMetadata?.get("educational_stage")?.toString()?.replace("\"", ""),
                     accountStatus = "pending"
