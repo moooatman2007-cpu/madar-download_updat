@@ -248,7 +248,7 @@ internal fun EmailOtpVerificationScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "جارٍ نقلك إلى تسجيل الدخول…",
+                            text = "جارٍ فتح حسابك في مدار…",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
