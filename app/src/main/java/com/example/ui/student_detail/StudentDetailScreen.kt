@@ -72,6 +72,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -126,6 +129,8 @@ fun StudentDetailScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val uriHandler = LocalUriHandler.current
+    val screenScope = rememberCoroutineScope()
     var overflowExpanded by remember { mutableStateOf(false) }
 
     val tabBarListState = rememberLazyListState()
@@ -619,7 +624,23 @@ fun StudentDetailScreen(
                                     homeworks = uiState.homeworks,
                                     onAddHomework = viewModel::openAddHomeworkDialog,
                                     onEditHomework = viewModel::openEditHomeworkDialog,
-                                    onDeleteHomework = viewModel::confirmDeleteHomework
+                                    onDeleteHomework = viewModel::confirmDeleteHomework,
+                                    submissions = uiState.homeworkSubmissions,
+                                    isLoadingSubmissions = uiState.isLoadingHomeworkSubmissions,
+                                    submissionsError = uiState.homeworkSubmissionsError,
+                                    onRefreshSubmissions = { viewModel.refreshHomeworkSubmissions(student.studentId) },
+                                    onOpenSubmission = { submissionId ->
+                                        screenScope.launch {
+                                            viewModel.getHomeworkSubmissionSignedUrl(submissionId)
+                                                .onSuccess { url -> uriHandler.openUri(url) }
+                                                .onFailure { error ->
+                                                    snackbarHostState.showSnackbar(
+                                                        error.message ?: "تعذر فتح ملف التسليم."
+                                                    )
+                                                }
+                                        }
+                                    },
+                                    onReviewSubmission = viewModel::reviewHomeworkSubmission
                                 )
                             }
                         }
