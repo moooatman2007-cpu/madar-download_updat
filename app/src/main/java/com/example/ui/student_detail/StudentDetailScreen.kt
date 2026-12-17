@@ -446,15 +446,6 @@ fun StudentDetailScreen(
                             }
                         }
                     }
-                    item(key = "student_contact_channels") {
-                        StudentMessagingChannelsCard(
-                            threads = uiState.messageThreads,
-                            isLoading = uiState.isLoadingMessageThreads,
-                            error = uiState.messageThreadsError,
-                            onOpenThread = onNavigateToMessageThread,
-                            onRetry = { viewModel.loadMessageThreads(student.studentId) },
-                        )
-                    }
                     when (uiState.selectedTab) {
                         StudentDetailTab.OVERVIEW -> {
                             item(key = "overview_content") {
@@ -517,6 +508,16 @@ fun StudentDetailScreen(
                                     StudentStatusSummaryCard(
                                         statusSummary = statusSummary,
                                         onSelectTab = viewModel::selectTab
+                                    )
+
+                                    // Keep the two contact channels in the overview without pushing
+                                    // the first status card below the initially visible viewport.
+                                    StudentMessagingChannelsCard(
+                                        threads = uiState.messageThreads,
+                                        isLoading = uiState.isLoadingMessageThreads,
+                                        error = uiState.messageThreadsError,
+                                        onOpenThread = onNavigateToMessageThread,
+                                        onRetry = { viewModel.loadMessageThreads(student.studentId) },
                                     )
 
                                     // Section B: Performance Stats Cards
