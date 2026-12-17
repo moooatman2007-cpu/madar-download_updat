@@ -5,6 +5,8 @@ import androidx.room.withTransaction
 import com.example.core.model.BatchSyncStatus
 import com.example.core.model.Homework
 import com.example.core.model.HomeworkStatus
+import com.example.core.model.HomeworkSubmission
+import com.example.core.model.HomeworkSubmissionDto
 import com.example.core.model.SupabaseHomeworkDto
 import com.example.core.model.SyncResult
 import com.example.data.SupabaseClientProvider
@@ -19,9 +21,14 @@ import com.example.data.sync.OutboxSyncScheduler
 import com.example.util.DateUtils
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
+import io.github.jan.supabase.storage.storage
 import io.github.jan.supabase.postgrest.query.Order
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -34,6 +41,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import kotlin.time.Duration.Companion.minutes
 
 interface HomeworkRemoteDataSource {
     suspend fun fetchHomeworkForStudent(teacherId: String, studentId: String): List<Homework>
@@ -48,6 +56,8 @@ interface HomeworkRemoteDataSource {
     suspend fun updateHomework(teacherId: String, dto: SupabaseHomeworkDto): Homework
     suspend fun deleteHomework(teacherId: String, homeworkId: String)
     suspend fun fetchHomeworkById(teacherId: String, homeworkId: String): Homework?
+    suspend fun fetchHomeworkSubmissionsForStudent(teacherId: String, studentId: String): List<HomeworkSubmission>
+    suspend fun reviewHomeworkSubmission(submissionId: String, score: Double?, maxScore: Double?, feedback: String?, returnToStudent: Boolean)
 }
 
 class SupabaseHomeworkRemoteDataSource(
@@ -136,6 +146,38 @@ class SupabaseHomeworkRemoteDataSource(
             }
             .decodeSingleOrNull<SupabaseHomeworkDto>()
             ?.toHomework(teacherId)
+    }
+
+    override suspend fun fetchHomeworkSubmissionsForStudent(teacherId: String, studentId: String): List<HomeworkSubmission> {
+        return client.postgrest["homework_submissions"]
+            .select {
+                filter {
+                    eq("teacher_id", teacherId)
+                    eq("teacher_student_id", studentId)
+                }
+                order("submitted_at", order = Order.DESCENDING)
+            }
+            .decodeList<HomeworkSubmissionDto>()
+            .map { it.toDomain() }
+    }
+
+    override suspend fun reviewHomeworkSubmission(
+        submissionId: String,
+        score: Double?,
+        maxScore: Double?,
+        feedback: String?,
+        returnToStudent: Boolean,
+    ) {
+        client.postgrest.rpc(
+            function = "review_student_homework_submission",
+            parameters = buildJsonObject {
+                put("p_submission_id", submissionId)
+                put("p_score", score?.let(::JsonPrimitive) ?: JsonNull)
+                put("p_max_score", maxScore?.let(::JsonPrimitive) ?: JsonNull)
+                put("p_feedback", feedback?.takeIf { it.isNotBlank() }?.let(::JsonPrimitive) ?: JsonNull)
+                put("p_status", if (returnToStudent) "RETURNED" else "REVIEWED")
+            },
+        ).decodeAs<String>()
     }
 }
 
@@ -645,3 +687,85 @@ class SupabaseHomeworkRepository(
         }
     }
 }
+
+    override suspend fun fetchHomeworkSubmissionsForStudent(studentId: String): Result<List<HomeworkSubmission>> =
+        withContext(ioDispatcher) {
+            val teacherId = resolveActiveTeacherId()
+                ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
+            require(studentId.isNotBlank()) { "معرف الطالب غير صالح." }
+            try {
+                val rows = remoteDataSource.fetchHomeworkSubmissionsForStudent(teacherId, studentId)
+                if (!isStillAuthorized(teacherId)) {
+                    return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تحميل تسليمات الواجب."))
+                }
+                Result.success(rows.filter { it.teacherId == teacherId && it.teacherStudentId == studentId })
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+        }
+
+    override suspend fun reviewHomeworkSubmission(
+        submissionId: String,
+        score: Double?,
+        maxScore: Double?,
+        feedback: String?,
+        returnToStudent: Boolean,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
+        if (submissionId.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("معرف التسليم غير صالح."))
+        }
+        if ((score == null) != (maxScore == null) ||
+            (score != null && (score < 0.0 || maxScore == null || maxScore <= 0.0 || score > maxScore))
+        ) {
+            return@withContext Result.failure(IllegalArgumentException("تحقق من الدرجة والدرجة النهائية."))
+        }
+        if (feedback?.length ?: 0 > 2000) {
+            return@withContext Result.failure(IllegalArgumentException("ملاحظة التصحيح أطول من الحد المسموح."))
+        }
+        try {
+            remoteDataSource.reviewHomeworkSubmission(submissionId, score, maxScore, feedback, returnToStudent)
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ التصحيح."))
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun createSignedHomeworkSubmissionUrl(
+        studentId: String,
+        submissionId: String,
+    ): Result<String> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
+        try {
+            val row = remoteDataSource.fetchHomeworkSubmissionsForStudent(teacherId, studentId)
+                .firstOrNull { it.id == submissionId && it.teacherId == teacherId && it.teacherStudentId == studentId }
+                ?: return@withContext Result.failure(SecurityException("التسليم غير موجود ضمن سجلات هذا الطالب."))
+            if (row.storageBucket != "family-homework-submissions" ||
+                !row.storagePath.startsWith(row.familyStudentId + "/") ||
+                row.storagePath.contains("..")
+            ) {
+                return@withContext Result.failure(SecurityException("مسار مرفق التسليم غير صالح."))
+            }
+            val url = SupabaseClientProvider.client.storage
+                .from(row.storageBucket)
+                .createSignedUrl(row.storagePath, expiresIn = 5.minutes)
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تجهيز المرفق."))
+            }
+            Result.success(url)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
