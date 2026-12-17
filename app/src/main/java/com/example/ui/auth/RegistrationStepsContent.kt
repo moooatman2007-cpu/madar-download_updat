@@ -844,7 +844,7 @@ internal fun CredentialsStep(
                 shape = RoundedCornerShape(14.dp),
                 color = palette.elevatedSurface,
                 border = BorderStroke(1.dp, palette.elevatedBorder),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth().testTag("signup_password_rules")
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
