@@ -88,6 +88,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
+import com.example.core.model.StageSubjectCatalog
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.PrimaryIndigo
@@ -426,50 +427,83 @@ fun TeacherProfileScreen(
 
                             Spacer(modifier = Modifier.height(Dimens.Spacing16))
 
-                            // Subject Dropdown
-                            var expandedSubjectMenu by remember { mutableStateOf(false) }
+                            val subjectOptions = StageSubjectCatalog.getSubjectsForStage(uiState.educationalStage)
+                            val isMultiSubjectStage = StageSubjectCatalog.isMultiSubjectStage(uiState.educationalStage)
 
-                            Box(modifier = Modifier.fillMaxWidth()) {
-                                OutlinedTextField(
-                                    value = if (uiState.subject.isBlank()) "اختر المادة..." else uiState.subject,
-                                    onValueChange = {},
-                                    readOnly = true,
-                                    label = { Text("المادة التي تدرسها") },
-                                    leadingIcon = {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        IconButton(onClick = { expandedSubjectMenu = !expandedSubjectMenu }) {
-                                            Icon(
-                                                imageVector = if (expandedSubjectMenu) Icons.Filled.ArrowDropUp else Icons.Filled.ArrowDropDown,
-                                                contentDescription = "قائمة المواد"
-                                            )
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
+                            Text(
+                                text = "المواد التي تدرسها",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (isMultiSubjectStage) {
+                                    "يمكنك اختيار أكثر من مادة أو تحديد جميع مواد المرحلة."
+                                } else {
+                                    "اختر المادة الأساسية التي تدرسها في هذه المرحلة."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.height(Dimens.Spacing8))
+
+                            if (subjectOptions.isEmpty()) {
+                                Text(
+                                    text = "اختر المرحلة التعليمية أولاً لعرض المواد المناسبة.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("profile_subjects_stage_hint")
+                                )
+                            } else {
+                                FlowRow(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { expandedSubjectMenu = true }
-                                        .testTag("subject_dropdown")
-                                )
-
-                                DropdownMenu(
-                                    expanded = expandedSubjectMenu,
-                                    onDismissRequest = { expandedSubjectMenu = false },
-                                    modifier = Modifier.fillMaxWidth(0.85f)
+                                        .testTag("profile_subjects_choices"),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    PREDEFINED_SUBJECTS.forEach { item ->
-                                        DropdownMenuItem(
-                                            text = { Text(item) },
-                                            onClick = {
-                                                viewModel.onSubjectChange(item)
-                                                expandedSubjectMenu = false
-                                            }
+                                    subjectOptions.forEach { option ->
+                                        FilterChip(
+                                            selected = option.id in uiState.selectedSubjectIds,
+                                            onClick = { viewModel.onSubjectSelected(option.id) },
+                                            label = {
+                                                Text(
+                                                    text = option.name,
+                                                    fontWeight = if (option.id in uiState.selectedSubjectIds) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            },
+                                            leadingIcon = if (option.id in uiState.selectedSubjectIds) {
+                                                {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            } else null,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.testTag("profile_subject_option_${option.id}")
                                         )
+                                    }
+                                }
+
+                                if (isMultiSubjectStage) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TextButton(
+                                            onClick = viewModel::onSelectAllPrimarySubjects,
+                                            modifier = Modifier.testTag("profile_select_all_primary_subjects")
+                                        ) {
+                                            Text("اختيار الكل")
+                                        }
+                                        TextButton(
+                                            onClick = viewModel::onClearPrimarySubjects,
+                                            modifier = Modifier.testTag("profile_clear_primary_subjects")
+                                        ) {
+                                            Text("مسح الاختيار")
+                                        }
                                     }
                                 }
                             }
@@ -480,8 +514,8 @@ fun TeacherProfileScreen(
                                     OutlinedTextField(
                                         value = uiState.customSubject,
                                         onValueChange = viewModel::onCustomSubjectChange,
-                                        label = { Text("اسم المادة المخصص") },
-                                        placeholder = { Text("أدخل اسم المادة") },
+                                        label = { Text("اسم المادة الأخرى") },
+                                        placeholder = { Text("اكتب اسم المادة") },
                                         singleLine = true,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
@@ -489,6 +523,17 @@ fun TeacherProfileScreen(
                                             .testTag("input_custom_subject")
                                     )
                                 }
+                            }
+
+                            uiState.subjectError?.let { error ->
+                                Text(
+                                    text = error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("profile_subject_error")
+                                )
                             }
 
                             Spacer(modifier = Modifier.height(Dimens.Spacing16))
