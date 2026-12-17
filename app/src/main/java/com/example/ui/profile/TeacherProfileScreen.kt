@@ -430,6 +430,24 @@ fun TeacherProfileScreen(
                             val subjectOptions = StageSubjectCatalog.getSubjectsForStage(uiState.educationalStage)
                             val isMultiSubjectStage = StageSubjectCatalog.isMultiSubjectStage(uiState.educationalStage)
 
+                            if (uiState.selectedSubjectIds.isEmpty() && !uiState.isLoading) {
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("profile_subjects_missing_notice"),
+                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text(
+                                        text = "المادة الدراسية غير مسجلة لهذا الحساب بعد. اختر المادة الصحيحة ثم احفظ البيانات لإكمال ملفك.",
+                                        modifier = Modifier.padding(12.dp),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(Dimens.Spacing12))
+                            }
+
                             Text(
                                 text = "المواد التي تدرسها",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
