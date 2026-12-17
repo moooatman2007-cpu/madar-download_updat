@@ -178,6 +178,7 @@ class TeacherMessagingViewModelAndUiTest {
         val threads = listOf(
             TeacherMessageThread(
                 id = "th-1",
+                parentParticipantId = "parent-f1",
                 familyStudentId = "f1",
                 teacherStudentId = "s1",
                 studentName = "1 أحمد طارق",
@@ -188,6 +189,7 @@ class TeacherMessagingViewModelAndUiTest {
             ),
             TeacherMessageThread(
                 id = "th-2",
+                parentParticipantId = "parent-f2",
                 familyStudentId = "f2",
                 teacherStudentId = "s2",
                 studentName = "سلمى محمود",
@@ -198,6 +200,7 @@ class TeacherMessagingViewModelAndUiTest {
             ),
             TeacherMessageThread(
                 id = "th-3",
+                parentParticipantId = "parent-f3",
                 familyStudentId = "f3",
                 teacherStudentId = "s3",
                 studentName = "عمر عادل",
@@ -208,6 +211,7 @@ class TeacherMessagingViewModelAndUiTest {
             ),
             TeacherMessageThread(
                 id = "th-4",
+                parentParticipantId = "parent-f4",
                 familyStudentId = "f4",
                 teacherStudentId = "s5",
                 studentName = "يوسف هاني",
@@ -218,6 +222,7 @@ class TeacherMessagingViewModelAndUiTest {
             ),
             TeacherMessageThread(
                 id = "th-unlinked",
+                parentParticipantId = "parent-f-unlinked",
                 familyStudentId = "f-unlinked",
                 teacherStudentId = "missing-local-student",
                 studentName = "طالب غير متزامن",
@@ -353,9 +358,13 @@ class TeacherMessagingViewModelAndUiTest {
         // 2. Verify bottom bulk bar is hidden when nothing is selected
         composeRule.onAllNodesWithTag("teacher_messages_bulk_bar").assertCountEquals(0)
 
-        // 3. Verify avatar letter is "أ" (skipped leading digit '1' in "1 أحمد طارق") and ungrouped label appears
+        // 3. The 320dp / large-font layout shows a scrollable inbox; scroll to each card before
+        // asserting its content so the test checks semantics rather than viewport placement.
+        composeRule.onNodeWithTag("teacher_message_thread_th-1").performScrollTo()
         composeRule.onNodeWithText("أ").assertIsDisplayed()
+        composeRule.onNodeWithTag("teacher_message_thread_th-2").performScrollTo()
         composeRule.onNodeWithText("الصف الأول • بدون مجموعة").assertIsDisplayed()
+        composeRule.onNodeWithTag("teacher_message_thread_th-3").performScrollTo()
         composeRule.onNodeWithText("مغلقة").assertIsDisplayed()
         composeRule.onNodeWithText("تحديد الكل (4)").assertIsDisplayed()
 
