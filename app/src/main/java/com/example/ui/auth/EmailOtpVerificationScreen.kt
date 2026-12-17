@@ -159,7 +159,7 @@ internal fun EmailOtpVerificationScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "أرسلنا رمز تحقق مكوّنًا من 6 أرقام إلى",
+                        text = "أرسلنا رمز تحقق مكوّنًا من 8 أرقام إلى",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                         textAlign = TextAlign.Center
