@@ -72,6 +72,32 @@ class TeacherProfileSubjectsTest {
     }
 
     @Test
+    fun `legacy abbreviated subject names map to the current stage catalog`() {
+        val restored = TeacherProfileSubjects.restore(
+            educationalStage = EducationalStages.PRIMARY,
+            structuredSubjects = emptyList(),
+            legacySubject = "لغة عربية، رياضيات، علوم"
+        )
+
+        assertEquals(
+            setOf("اللغة العربية", "الرياضيات", "العلوم"),
+            restored.selectedSubjectIds
+        )
+        assertTrue(restored.customSubject.isEmpty())
+    }
+
+    @Test
+    fun `legacy secondary English label maps to first foreign language`() {
+        val restored = TeacherProfileSubjects.restore(
+            educationalStage = EducationalStages.SECONDARY,
+            structuredSubjects = emptyList(),
+            legacySubject = "لغة إنجليزية"
+        )
+
+        assertEquals(setOf("اللغة الأجنبية الأولى"), restored.selectedSubjectIds)
+    }
+
+    @Test
     fun `single subject stages never restore multiple selected chips`() {
         val restored = TeacherProfileSubjects.restore(
             educationalStage = EducationalStages.SECONDARY,
