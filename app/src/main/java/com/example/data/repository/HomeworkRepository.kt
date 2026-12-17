@@ -38,4 +38,14 @@ interface HomeworkRepository {
 
     suspend fun createSignedHomeworkSubmissionUrl(studentId: String, submissionId: String): Result<String> =
         Result.failure(UnsupportedOperationException("فتح مرفقات التسليم غير متاح في هذا المستودع."))
+
+    suspend fun publishLearningMaterial(
+        studentId: String,
+        title: String,
+        content: String?,
+        resourceUrl: String?,
+        shareWithGroup: Boolean,
+    ): Result<Unit> = Result.failure(
+        UnsupportedOperationException("نشر المواد التعليمية غير متاح في هذا المستودع.")
+    )
 }
