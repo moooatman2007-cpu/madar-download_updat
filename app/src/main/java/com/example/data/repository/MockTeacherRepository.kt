@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.core.model.Teacher
+import com.example.core.model.parseTeacherSubjects
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -29,7 +30,8 @@ class MockTeacherRepository(
             subject = subject,
             centerName = centerName,
             educationalStage = educationalStage,
-            avatarUrl = avatarUrl
+            avatarUrl = avatarUrl,
+            subjects = parseTeacherSubjects(subject)
         )
         _currentTeacher.value = updated
         return Result.success(updated)
