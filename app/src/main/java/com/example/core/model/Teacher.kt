@@ -51,3 +51,15 @@ data class TeacherStats(
     val whatsappEnabledCount: Int = 0,
     val hasAlternativePhoneCount: Int = 0
 )
+
+
+/**
+ * Reads the backward-compatible subject summary into a stable list.
+ * Arabic comma is the canonical separator; ASCII comma is accepted for legacy records.
+ */
+fun parseTeacherSubjects(subject: String?): List<String> =
+    subject.orEmpty()
+        .split(Regex("\\s*[،,]\\s*"))
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .distinct()
