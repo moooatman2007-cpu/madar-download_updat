@@ -340,16 +340,16 @@ internal fun EmailOtpVerificationScreen(
 
                         Spacer(Modifier.height(8.dp))
 
-                        val canResend = !isLoading && remainingSeconds <= 0
+                        val canResend = !isLoading && !activationPending && remainingSeconds <= 0
                         TextButton(
                             onClick = onResend,
                             enabled = canResend
                         ) {
                             Text(
-                                text = if (remainingSeconds > 0) {
-                                    "إعادة إرسال الرمز بعد $remainingSeconds ثانية"
-                                } else {
-                                    "إعادة إرسال الرمز"
+                                text = when {
+                                    activationPending -> "البريد مؤكد — لا تحتاج رمزًا جديدًا"
+                                    remainingSeconds > 0 -> "إعادة إرسال الرمز بعد $remainingSeconds ثانية"
+                                    else -> "إعادة إرسال الرمز"
                                 },
                                 color = if (canResend) colors.primary else colors.onSurfaceVariant
                             )
