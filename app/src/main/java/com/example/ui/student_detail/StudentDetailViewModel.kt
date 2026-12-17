@@ -486,6 +486,36 @@ class StudentDetailViewModel(
         }
     }
 
+    fun publishLearningMaterial(
+        studentId: String,
+        title: String,
+        content: String,
+        resourceUrl: String,
+        shareWithGroup: Boolean,
+    ) {
+        if (_uiState.value.student?.studentId != studentId) return
+        viewModelScope.launch {
+            homeworkRepository.publishLearningMaterial(
+                studentId = studentId,
+                title = title,
+                content = content,
+                resourceUrl = resourceUrl,
+                shareWithGroup = shareWithGroup,
+            ).onSuccess {
+                _events.emit(
+                    StudentDetailEvent.ShowMessage(
+                        if (shareWithGroup) "تم نشر المادة لطلاب المجموعة المرتبطة."
+                        else "تم نشر المادة في مكتبة الطالب."
+                    )
+                )
+            }.onFailure { error ->
+                _events.emit(
+                    StudentDetailEvent.ShowMessage(error.message ?: "تعذر نشر المادة التعليمية.")
+                )
+            }
+        }
+    }
+
     fun reviewHomeworkSubmission(
         submissionId: String,
         scoreText: String,
