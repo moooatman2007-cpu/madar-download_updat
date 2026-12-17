@@ -7,6 +7,7 @@ import com.example.ui.auth.AuthGateway
 import com.example.ui.auth.AuthState
 import com.example.ui.auth.AuthViewModel
 import com.example.ui.auth.OtpInputState
+import com.example.ui.auth.SIGNUP_EMAIL_OTP_LENGTH
 import com.example.ui.auth.SignUpMetadata
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
