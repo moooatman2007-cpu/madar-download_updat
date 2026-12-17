@@ -182,7 +182,7 @@ class TeacherMessagingBulkSelectionTest {
         name: String = "طالب $id",
         subject: String = "الرياضيات",
         preview: String = "مرحبًا",
-        parentId: String? = null,
+        parentId: String? = "parent-$id",
         recipientType: String = "PARENT",
         studentId: String? = null,
         allowStudentParticipation: Boolean = false,
