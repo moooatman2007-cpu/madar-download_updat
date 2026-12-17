@@ -64,17 +64,26 @@ data class TeacherMessageThread(
     val parentParticipantId: String? = null,
     val studentParticipantId: String? = null,
     val allowStudentParticipation: Boolean = false,
+    // Local student enrichment used by inbox grade/group filtering and broadcast previews.
+    val gradeId: String? = null,
+    val gradeName: String? = null,
+    val groupId: String? = null,
+    val groupName: String? = null,
+    val isLinkedToLocalStudent: Boolean = false,
 ) {
+    companion object {
+        const val UNGROUPED_LABEL = "بدون مجموعة"
+    }
+
     val isOpen: Boolean get() = status.equals("open", ignoreCase = true)
     val isStudentConversation: Boolean get() = recipientType.equals("STUDENT", ignoreCase = true)
     val recipientLabel: String get() = if (isStudentConversation) "محادثة الطالب" else "محادثة ولي الأمر"
     val hasLinkedRecipient: Boolean get() = if (isStudentConversation) !studentParticipantId.isNullOrBlank() else !parentParticipantId.isNullOrBlank()
-    val canSendReply: Boolean get() = isOpen && hasLinkedRecipient && (!isStudentConversation || allowStudentParticipation)
+    val canSendReply: Boolean get() = isOpen && hasLinkedRecipient
     val unavailableReason: String?
         get() = when {
             !hasLinkedRecipient && isStudentConversation -> "لا يوجد حساب طالب مرتبط حتى الآن"
             !hasLinkedRecipient -> "لا يوجد حساب ولي أمر مرتبط حتى الآن"
-            isStudentConversation && !allowStudentParticipation -> "بانتظار موافقة ولي الأمر على تواصل الطالب"
             !isOpen -> "هذه المحادثة مغلقة"
             else -> null
         }
