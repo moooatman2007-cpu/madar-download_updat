@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.HourglassEmpty
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
@@ -71,12 +72,18 @@ fun HomeworkTab(
     onRefreshSubmissions: () -> Unit = {},
     onOpenSubmission: (String) -> Unit = {},
     onReviewSubmission: (String, String, String, String, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onPublishLearningMaterial: (String, String, String, Boolean) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     var selectedSubmission by remember { mutableStateOf<HomeworkSubmission?>(null) }
     var scoreInput by remember { mutableStateOf("") }
     var maxScoreInput by remember { mutableStateOf("") }
     var feedbackInput by remember { mutableStateOf("") }
+    var showMaterialDialog by remember { mutableStateOf(false) }
+    var materialTitle by remember { mutableStateOf("") }
+    var materialContent by remember { mutableStateOf("") }
+    var materialUrl by remember { mutableStateOf("") }
+    var shareMaterialWithGroup by remember { mutableStateOf(false) }
     val completedCount = homeworks.count { it.status == HomeworkStatus.COMPLETED }
     val notCompletedCount = homeworks.count { it.status == HomeworkStatus.NOT_COMPLETED }
     val pendingCount = homeworks.count { it.status == HomeworkStatus.PENDING }
@@ -247,6 +254,40 @@ fun HomeworkTab(
             }
         }
 
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+            modifier = Modifier.fillMaxWidth().testTag("teacher_student_learning_materials_card"),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "مكتبة المواد التعليمية",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                    "انشر شرحًا أو رابط ملف للطالب، ويمكنك مشاركته مع مجموعته.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                OutlinedButton(
+                    onClick = {
+                        materialTitle = ""
+                        materialContent = ""
+                        materialUrl = ""
+                        shareMaterialWithGroup = false
+                        showMaterialDialog = true
+                    },
+                    modifier = Modifier.fillMaxWidth().testTag("teacher_publish_learning_material"),
+                ) {
+                    Text("نشر مادة تعليمية")
+                }
+            }
+        }
+
         if (submissions.isNotEmpty() || isLoadingSubmissions || submissionsError != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -341,6 +382,68 @@ fun HomeworkTab(
                 }
             }
         }
+    }
+
+    if (showMaterialDialog) {
+        AlertDialog(
+            onDismissRequest = { showMaterialDialog = false },
+            title = { Text("نشر مادة تعليمية") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = materialTitle,
+                        onValueChange = { materialTitle = it.take(160) },
+                        label = { Text("عنوان المادة") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("learning_material_title"),
+                    )
+                    OutlinedTextField(
+                        value = materialContent,
+                        onValueChange = { materialContent = it.take(5000) },
+                        label = { Text("شرح أو ملخص (اختياري)") },
+                        minLines = 3,
+                        modifier = Modifier.fillMaxWidth().testTag("learning_material_content"),
+                    )
+                    OutlinedTextField(
+                        value = materialUrl,
+                        onValueChange = { materialUrl = it.take(2000) },
+                        label = { Text("رابط ملف HTTPS (اختياري)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("learning_material_url"),
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Checkbox(
+                            checked = shareMaterialWithGroup,
+                            onCheckedChange = { shareMaterialWithGroup = it },
+                            modifier = Modifier.testTag("learning_material_share_group"),
+                        )
+                        Text("مشاركة المادة مع المجموعة كلها", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onPublishLearningMaterial(
+                            materialTitle,
+                            materialContent,
+                            materialUrl,
+                            shareMaterialWithGroup,
+                        )
+                        showMaterialDialog = false
+                    },
+                    enabled = materialTitle.isNotBlank() &&
+                        (materialContent.isNotBlank() || materialUrl.startsWith("https://", ignoreCase = true)),
+                    modifier = Modifier.testTag("learning_material_publish"),
+                ) { Text("نشر") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMaterialDialog = false }) { Text("إلغاء") }
+            },
+        )
     }
 
     selectedSubmission?.let { submission ->
