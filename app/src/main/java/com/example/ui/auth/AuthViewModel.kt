@@ -211,7 +211,7 @@ class SupabaseAuthGateway : AuthGateway {
     override suspend fun activateTeacherAfterEmailConfirmation() {
         // The RPC independently checks auth.uid() and email_confirmed_at, then activates
         // the verified teacher on the 20-student FREE plan and prepares the organization.
-        SupabaseClientProvider.client.postgrest.rpc("activate_teacher_after_email_confirmation")
+        SupabaseClientProvider.client.postgrest.rpc(function = "activate_teacher_after_email_confirmation")
     }
 
     override suspend fun resendSignupEmailOtp(email: String) {
