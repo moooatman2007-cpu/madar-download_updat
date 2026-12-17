@@ -27,6 +27,11 @@ data class TeacherMessagingUiState(
     val errorMessage: String? = null,
     val attachmentUrlToOpen: String? = null,
     val lastSentMessageId: String? = null,
+    val selectedThreadIds: Set<String> = emptySet(),
+    val isBroadcasting: Boolean = false,
+    val broadcastProgress: Int = 0,
+    val broadcastTotal: Int = 0,
+    val broadcastSummary: String? = null,
 )
 
 class TeacherMessagingViewModel(
@@ -55,6 +60,9 @@ class TeacherMessagingViewModel(
                             threads = threads,
                             selectedThread = selectedId?.let { id -> threads.firstOrNull { it.id == id } }
                                 ?: current.selectedThread,
+                            selectedThreadIds = current.selectedThreadIds.intersect(
+                                TeacherMessagingBulkSelection.openThreadIds(threads)
+                            ),
                             isLoading = false,
                         )
                     }
@@ -313,6 +321,122 @@ class TeacherMessagingViewModel(
 
     fun dismissError() {
         _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun toggleThreadSelection(threadId: String) {
+        val eligible = TeacherMessagingBulkSelection.openThreadIds(_uiState.value.threads)
+        _uiState.update { current ->
+            current.copy(
+                selectedThreadIds = TeacherMessagingBulkSelection.toggle(
+                    current.selectedThreadIds,
+                    threadId,
+                    eligible
+                ),
+                broadcastSummary = null
+            )
+        }
+    }
+
+    fun toggleSelectAllOpenThreads() {
+        val eligible = TeacherMessagingBulkSelection.openThreadIds(_uiState.value.threads)
+        _uiState.update { current ->
+            current.copy(
+                selectedThreadIds = TeacherMessagingBulkSelection.toggleAllOpen(
+                    current.selectedThreadIds,
+                    eligible
+                ),
+                broadcastSummary = null
+            )
+        }
+    }
+
+    fun clearThreadSelection() {
+        _uiState.update { it.copy(selectedThreadIds = emptySet(), broadcastSummary = null) }
+    }
+
+    /**
+     * Sends a separate teacher-authorized reply into every selected open thread.
+     * Each reply keeps the repository's encrypted outbox and idempotency protections,
+     * so offline recipients are queued rather than reported as delivered.
+     */
+    fun sendBroadcast(body: String) {
+        val message = body.trim()
+        if (message.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "اكتب نص الرسالة الجماعية أولاً.") }
+            return
+        }
+        val current = _uiState.value
+        if (current.isBroadcasting) return
+        val targets = current.threads.filter { thread ->
+            thread.id in current.selectedThreadIds && thread.isOpen
+        }
+        if (targets.isEmpty()) {
+            _uiState.update { it.copy(errorMessage = "حدد محادثة مفتوحة واحدة على الأقل.") }
+            return
+        }
+
+        val generation = sessionGeneration
+        _uiState.update {
+            it.copy(
+                isBroadcasting = true,
+                broadcastProgress = 0,
+                broadcastTotal = targets.size,
+                broadcastSummary = null,
+                errorMessage = null
+            )
+        }
+
+        viewModelScope.launch {
+            var sentNow = 0
+            var queuedOffline = 0
+            var failed = 0
+            val failedIds = linkedSetOf<String>()
+            val nowMillis = System.currentTimeMillis()
+            val formattedNow = TeacherChatTimeFormatter.formatMessageTime(nowMillis, fallbackRaw = "الآن")
+
+            targets.forEachIndexed { index, thread ->
+                if (generation != sessionGeneration) return@launch
+                val result = repository.sendReply(thread.id, message)
+                result.onSuccess { messageId ->
+                    if (messageId.startsWith("queued:")) queuedOffline++ else sentNow++
+                    updateThread(thread.id) { latest ->
+                        latest.copy(
+                            lastMessagePreview = message,
+                            lastMessageAt = formattedNow,
+                            lastMessageAtEpochMillis = nowMillis
+                        )
+                    }
+                }.onFailure {
+                    failed++
+                    failedIds += thread.id
+                }
+                _uiState.update {
+                    it.copy(
+                        broadcastProgress = index + 1,
+                        selectedThreadIds = if (failedIds.isEmpty()) it.selectedThreadIds else failedIds
+                    )
+                }
+            }
+
+            if (generation != sessionGeneration) return@launch
+            val summary = buildString {
+                append("اكتملت الرسالة الجماعية: ")
+                append("تم إرسالها الآن إلى $sentNow محادثة")
+                if (queuedOffline > 0) append("، وحُفظت $queuedOffline للإرسال تلقائيًا عند رجوع الإنترنت")
+                if (failed > 0) append("، وفشل الإرسال إلى $failed محادثات (ما زالت محددة لإعادة المحاولة)")
+                append(".")
+            }
+            _uiState.update {
+                it.copy(
+                    isBroadcasting = false,
+                    broadcastProgress = targets.size,
+                    broadcastTotal = targets.size,
+                    selectedThreadIds = failedIds,
+                    broadcastSummary = summary,
+                    errorMessage = if (failed > 0) "بعض الرسائل لم تُرسل. راجع المحادثات المحددة ثم أعد المحاولة." else null
+                )
+            }
+        }
     }
 
     private fun List<TeacherMessageThread>.upsert(thread: TeacherMessageThread): List<TeacherMessageThread> {
