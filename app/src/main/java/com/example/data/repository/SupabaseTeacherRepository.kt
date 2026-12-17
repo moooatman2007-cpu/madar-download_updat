@@ -89,7 +89,7 @@ class PersistentTeacherProfileCache(
 
     /**
      * Migrate the legacy plaintext convenience cache to AES-GCM, then clear it.
-     * Room and Supabase remain the durable sources of truth; the release app never
+     * Supabase remains the durable source of truth; this convenience cache never
      * falls back to persisting teacher profile details in plaintext preferences.
      */
     private fun removeLegacyPlaintextCache() {
