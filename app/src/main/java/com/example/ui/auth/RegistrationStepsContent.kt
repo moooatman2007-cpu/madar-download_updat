@@ -766,11 +766,9 @@ internal fun CredentialsStep(
     palette: RegistrationPalette,
     onEmailChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
-    onConfirmPasswordChange: (String) -> Unit,
     onSubmitStep: () -> Unit
 ) {
     var isPasswordVisible by remember { mutableStateOf(false) }
-    var isConfirmPasswordVisible by remember { mutableStateOf(false) }
     val reqs = state.passwordRequirements
 
     Column(
@@ -779,7 +777,7 @@ internal fun CredentialsStep(
     ) {
         WizardStepTitleBlock(
             title = "أمّن حسابك",
-            subtitle = "أدخل بريدك الإلكتروني وكلمة مرور قوية لحماية حسابك وبيانات طلابك.",
+            subtitle = "أدخل بريدك الإلكتروني واختر كلمة مرور قوية. هتظهر لك شروط الأمان أثناء الكتابة، من غير ما تحتاج تعيد كتابتها مرة تانية.",
             palette = palette
         )
 
@@ -853,7 +851,7 @@ internal fun CredentialsStep(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "شروط أمان كلمة المرور:",
+                        text = "متطلبات كلمة المرور — تابع اكتمالها أثناء الكتابة:",
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                         color = palette.textSecondary
                     )
@@ -862,67 +860,16 @@ internal fun CredentialsStep(
                     WizardPasswordRuleRow("حرف إنجليزي صغير (a–z)", reqs.hasLowercase, palette)
                     WizardPasswordRuleRow("رقم واحد على الأقل (0–9)", reqs.hasDigit, palette)
                     WizardPasswordRuleRow("رمز خاص واحد على الأقل (!@#$%)", reqs.hasSpecialChar, palette)
-                }
-            }
-        }
-
-        Column {
-            WizardFieldLabel(
-                label = "تأكيد كلمة المرور",
-                icon = Icons.Outlined.Lock,
-                palette = palette
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            WizardInputField(
-                value = state.confirmPassword,
-                onValueChange = onConfirmPasswordChange,
-                placeholder = "أعد كتابة كلمة المرور",
-                palette = palette,
-                inputTestTag = "signup_confirm_password_input",
-                errorText = state.confirmPasswordError,
-                errorTestTag = "signup_confirm_password_error",
-                trailingIcon = {
-                    IconButton(
-                        onClick = { isConfirmPasswordVisible = !isConfirmPasswordVisible },
-                        modifier = Modifier.testTag("signup_confirm_password_toggle")
-                    ) {
-                        Icon(
-                            imageVector = if (isConfirmPasswordVisible) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                            contentDescription = if (isConfirmPasswordVisible) "إخفاء تأكيد كلمة المرور" else "إظهار تأكيد كلمة المرور",
-                            tint = palette.textMuted,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                },
-                visualTransformation = if (isConfirmPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(onDone = { onSubmitStep() })
-            )
-
-            if (state.confirmPassword.isNotEmpty() && state.confirmPasswordError == null) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = if (state.isPasswordMatching) Icons.Default.CheckCircle else Icons.Outlined.ErrorOutline,
-                        contentDescription = null,
-                        tint = if (state.isPasswordMatching) palette.emerald else palette.errorText,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = if (state.isPasswordMatching) "كلمتا المرور متطابقتان" else "كلمتا المرور غير متطابقتين",
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        color = if (state.isPasswordMatching) palette.emerald else palette.errorText
+                        text = "مش محتاج تكتب كلمة المرور مرتين. تأكد من اكتمال العلامات الخمس ثم تابع.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                        color = palette.textMuted
                     )
                 }
             }
         }
+
     }
 }
 
