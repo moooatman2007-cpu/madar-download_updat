@@ -208,7 +208,6 @@ class EmailSignupOtpTest {
         viewModel.submitRegistration {}
         advanceUntilIdle()
         val signOutCallsBeforeOtp = gateway.signOutCalls.get()
-        val offlineSessionStore = RecordingOfflineSessionStore()
 
         viewModel.onVerificationCodeChange("١٢٣٤٥٦٧٨")
         assertEquals("12345678", viewModel.verificationCode.value)
