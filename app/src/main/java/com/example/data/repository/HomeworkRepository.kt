@@ -25,4 +25,17 @@ interface HomeworkRepository {
     suspend fun updateHomework(homework: Homework): Result<Homework>
     suspend fun deleteHomework(homeworkId: String): Result<Unit>
     suspend fun getHomeworkById(homeworkId: String): Homework?
+    suspend fun fetchHomeworkSubmissionsForStudent(studentId: String): Result<List<com.example.core.model.HomeworkSubmission>> =
+        Result.success(emptyList())
+
+    suspend fun reviewHomeworkSubmission(
+        submissionId: String,
+        score: Double?,
+        maxScore: Double?,
+        feedback: String?,
+        returnToStudent: Boolean,
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("مراجعة تسليمات الواجب غير متاحة في هذا المستودع."))
+
+    suspend fun createSignedHomeworkSubmissionUrl(studentId: String, submissionId: String): Result<String> =
+        Result.failure(UnsupportedOperationException("فتح مرفقات التسليم غير متاح في هذا المستودع."))
 }
