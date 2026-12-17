@@ -526,10 +526,10 @@ class AuthViewModel @JvmOverloads constructor(
         _registrationState.update { state ->
             state.copy(
                 password = value,
+                // The confirmation field was removed; mirror internally for compatibility only.
+                confirmPassword = value,
                 passwordError = if (state.passwordError != null) RegistrationValidators.validatePassword(value) else null,
-                confirmPasswordError = if (state.confirmPassword.isNotEmpty() || state.confirmPasswordError != null) {
-                    RegistrationValidators.validateConfirmPassword(value, state.confirmPassword)
-                } else null
+                confirmPasswordError = null
             )
         }
     }
@@ -579,15 +579,15 @@ class AuthViewModel @JvmOverloads constructor(
             RegistrationStep.CREDENTIALS -> {
                 val emailErr = RegistrationValidators.validateEmail(current.email)
                 val passErr = RegistrationValidators.validatePassword(current.password)
-                val confirmErr = RegistrationValidators.validateConfirmPassword(current.password, current.confirmPassword)
                 _registrationState.update {
                     it.copy(
                         emailError = emailErr,
                         passwordError = passErr,
-                        confirmPasswordError = confirmErr
+                        confirmPassword = current.password,
+                        confirmPasswordError = null
                     )
                 }
-                emailErr == null && passErr == null && confirmErr == null
+                emailErr == null && passErr == null
             }
 
             RegistrationStep.REVIEW_AND_SUBMIT -> true
