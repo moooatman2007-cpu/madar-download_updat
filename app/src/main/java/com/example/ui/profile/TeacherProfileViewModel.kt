@@ -6,6 +6,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.model.Grade
 import com.example.core.model.Teacher
+import com.example.core.model.StageSubjectCatalog
+import com.example.core.model.parseTeacherSubjects
 import com.example.data.repository.GradeRepository
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.StudentRepository
@@ -26,8 +28,10 @@ data class TeacherProfileUiState(
     val email: String = "",
     val phoneNumber: String = "",
     val subject: String = "",
+    val selectedSubjectIds: Set<String> = emptySet(),
     val customSubject: String = "",
     val isCustomSubject: Boolean = false,
+    val subjectError: String? = null,
     val centerName: String = "",
     val educationalStage: String = "",
     val avatarUrl: String? = null,
@@ -100,8 +104,21 @@ class TeacherProfileViewModel(
                     val gradesRes = gradeRepository.refreshGradesResult(teacher.educationalStage)
                     val studentsRes = studentRepository.refreshStudents()
                     val subErr = gradesRes.exceptionOrNull() ?: studentsRes.exceptionOrNull()
-                    val isCustom = teacher.subject != null && !PREDEFINED_SUBJECTS.contains(teacher.subject) && teacher.subject != "أخرى"
-                    val selectedSubj = if (isCustom) "أخرى" else (teacher.subject ?: "")
+                    val stage = teacher.educationalStage.orEmpty()
+                    val savedSubjects = teacher.subjects
+                        .map(String::trim)
+                        .filter(String::isNotEmpty)
+                        .distinct()
+                        .ifEmpty { parseTeacherSubjects(teacher.subject) }
+                    val catalogIds = StageSubjectCatalog.getCatalogSubjectIds(stage).toSet()
+                    val knownSubjectIds = savedSubjects.filter { it in catalogIds }.toMutableSet()
+                    val customSubjectValues = savedSubjects.filter { it !in catalogIds && it != StageSubjectCatalog.CUSTOM_SUBJECT_ID }
+                    val hasLegacyOtherMarker = StageSubjectCatalog.CUSTOM_SUBJECT_ID in savedSubjects
+                    val selectedSubjectIds = knownSubjectIds.apply {
+                        if (customSubjectValues.isNotEmpty() || hasLegacyOtherMarker) {
+                            add(StageSubjectCatalog.CUSTOM_SUBJECT_ID)
+                        }
+                    }.toSet()
 
                     _uiState.update {
                         it.copy(
@@ -109,11 +126,13 @@ class TeacherProfileViewModel(
                             fullName = teacher.fullName,
                             email = teacher.email,
                             phoneNumber = teacher.phoneNumber ?: "",
-                            subject = selectedSubj,
-                            customSubject = if (isCustom) (teacher.subject ?: "") else "",
-                            isCustomSubject = isCustom || selectedSubj == "أخرى",
+                            subject = StageSubjectCatalog.formatSubjectsDisplay(savedSubjects),
+                            selectedSubjectIds = selectedSubjectIds,
+                            customSubject = customSubjectValues.joinToString("، "),
+                            isCustomSubject = StageSubjectCatalog.CUSTOM_SUBJECT_ID in selectedSubjectIds,
+                            subjectError = null,
                             centerName = teacher.centerName ?: "",
-                            educationalStage = teacher.educationalStage ?: "",
+                            educationalStage = stage,
                             avatarUrl = teacher.avatarUrl,
                             isLoading = false,
                             loadError = subErr?.toArabicErrorMessage(),
@@ -155,18 +174,73 @@ class TeacherProfileViewModel(
         _uiState.update { it.copy(phoneNumber = value) }
     }
 
-    fun onSubjectChange(value: String) {
-        val isCustom = value == "أخرى"
-        _uiState.update {
-            it.copy(
-                subject = value,
-                isCustomSubject = isCustom
+    fun onSubjectSelected(subjectId: String) {
+        val current = _uiState.value
+        if (!StageSubjectCatalog.isSubjectAllowedForStage(current.educationalStage, subjectId)) {
+            _uiState.update { it.copy(subjectError = "المادة المختارة غير متوافقة مع المرحلة التعليمية الحالية") }
+            return
+        }
+        _uiState.update { state ->
+            val nextIds = if (StageSubjectCatalog.isMultiSubjectStage(state.educationalStage)) {
+                if (subjectId in state.selectedSubjectIds) state.selectedSubjectIds - subjectId
+                else state.selectedSubjectIds + subjectId
+            } else {
+                setOf(subjectId)
+            }
+            val hasCustom = StageSubjectCatalog.CUSTOM_SUBJECT_ID in nextIds
+            val resolved = StageSubjectCatalog.resolveFinalSubjects(
+                stage = state.educationalStage,
+                selectedSubjectIds = nextIds,
+                customSubject = if (hasCustom) state.customSubject else ""
+            )
+            state.copy(
+                selectedSubjectIds = nextIds,
+                subject = StageSubjectCatalog.formatSubjectsDisplay(resolved),
+                isCustomSubject = hasCustom,
+                customSubject = if (hasCustom) state.customSubject else "",
+                subjectError = null
+            )
+        }
+    }
+
+    /** Backward-compatible entry point for existing callers. */
+    fun onSubjectChange(value: String) = onSubjectSelected(value)
+
+    fun onSelectAllPrimarySubjects() {
+        _uiState.update { state ->
+            if (!StageSubjectCatalog.isMultiSubjectStage(state.educationalStage)) return@update state
+            val selected = StageSubjectCatalog.getCatalogSubjectIds(state.educationalStage).toSet() +
+                (if (state.isCustomSubject) setOf(StageSubjectCatalog.CUSTOM_SUBJECT_ID) else emptySet())
+            state.copy(selectedSubjectIds = selected, subjectError = null)
+        }
+    }
+
+    fun onClearPrimarySubjects() {
+        _uiState.update { state ->
+            if (!StageSubjectCatalog.isMultiSubjectStage(state.educationalStage)) return@update state
+            state.copy(
+                selectedSubjectIds = emptySet(),
+                subject = "",
+                customSubject = "",
+                isCustomSubject = false,
+                subjectError = null
             )
         }
     }
 
     fun onCustomSubjectChange(value: String) {
-        _uiState.update { it.copy(customSubject = value) }
+        _uiState.update { state ->
+            val resolved = StageSubjectCatalog.resolveFinalSubjects(
+                stage = state.educationalStage,
+                selectedSubjectIds = state.selectedSubjectIds,
+                customSubject = value
+            )
+            state.copy(
+                customSubject = value,
+                subject = StageSubjectCatalog.formatSubjectsDisplay(resolved),
+                subjectError = null
+            )
+        }
     }
 
     fun onCenterNameChange(value: String) {
@@ -174,7 +248,18 @@ class TeacherProfileViewModel(
     }
 
     fun onEducationalStageChange(value: String) {
-        _uiState.update { it.copy(educationalStage = value) }
+        val canonical = StageSubjectCatalog.canonicalStageId(value) ?: value.trim()
+        _uiState.update { state ->
+            if (state.educationalStage == canonical) state
+            else state.copy(
+                educationalStage = canonical,
+                subject = "",
+                selectedSubjectIds = emptySet(),
+                customSubject = "",
+                isCustomSubject = false,
+                subjectError = null
+            )
+        }
     }
 
     private var avatarUploadJob: kotlinx.coroutines.Job? = null
@@ -288,15 +373,32 @@ class TeacherProfileViewModel(
             _uiState.update { it.copy(nameError = "اسم المدرس إجباري ولا يمكن ترك الحقل فارغاً") }
             return
         }
+        if (StageSubjectCatalog.canonicalStageId(state.educationalStage) == null) {
+            _uiState.update { it.copy(subjectError = "يرجى اختيار المرحلة التعليمية أولاً") }
+            return
+        }
+        if (state.selectedSubjectIds.isEmpty()) {
+            _uiState.update { it.copy(subjectError = "اختر مادة دراسية واحدة على الأقل") }
+            return
+        }
+        if (state.isCustomSubject && state.customSubject.trim().isEmpty()) {
+            _uiState.update { it.copy(subjectError = "اكتب اسم المادة الأخرى قبل الحفظ") }
+            return
+        }
+        val finalSubjects = StageSubjectCatalog.resolveFinalSubjects(
+            stage = state.educationalStage,
+            selectedSubjectIds = state.selectedSubjectIds,
+            customSubject = state.customSubject
+        )
+        if (finalSubjects.isEmpty()) {
+            _uiState.update { it.copy(subjectError = "لم يتم تحديد مادة صالحة للحفظ") }
+            return
+        }
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isSaving = true, errorMessage = null, successMessage = null) }
+            _uiState.update { it.copy(isSaving = true, errorMessage = null, successMessage = null, subjectError = null) }
 
-            val finalSubject = if (state.subject == "أخرى") {
-                state.customSubject.trim()
-            } else {
-                state.subject.trim()
-            }
+            val finalSubject = StageSubjectCatalog.formatSubjectsDisplay(finalSubjects)
 
             val result = teacherRepository.updateTeacherProfile(
                 fullName = state.fullName.trim(),
