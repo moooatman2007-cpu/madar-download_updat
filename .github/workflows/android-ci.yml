@@ -12,7 +12,7 @@ permissions:
 # Keep current validation jobs alive when another commit is pushed.
 concurrency:
   group: android-ci-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   verify:

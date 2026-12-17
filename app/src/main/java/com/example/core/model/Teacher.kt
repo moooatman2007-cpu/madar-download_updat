@@ -17,7 +17,9 @@ data class Teacher(
     @SerialName("account_status") val accountStatus: String = "pending",
     @SerialName("plan_id") val planId: String? = null,
     @SerialName("subscription_status") val subscriptionStatus: String? = null,
-    @SerialName("subscription_end_date") val subscriptionEndDate: String? = null
+    @SerialName("subscription_end_date") val subscriptionEndDate: String? = null,
+    // Structured list backed by public.teachers.subjects; subject remains the legacy display field.
+    @SerialName("subjects") val subjects: List<String> = emptyList()
 )
 
 @Serializable
@@ -49,3 +51,15 @@ data class TeacherStats(
     val whatsappEnabledCount: Int = 0,
     val hasAlternativePhoneCount: Int = 0
 )
+
+
+/**
+ * Reads the backward-compatible subject summary into a stable list.
+ * Arabic comma is the canonical separator; ASCII comma is accepted for legacy records.
+ */
+fun parseTeacherSubjects(subject: String?): List<String> =
+    subject.orEmpty()
+        .split(Regex("\\s*[،,]\\s*"))
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .distinct()
