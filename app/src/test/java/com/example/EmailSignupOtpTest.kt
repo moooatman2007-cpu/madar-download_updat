@@ -174,9 +174,11 @@ class EmailSignupOtpTest {
         assertEquals(0, teardownCalls.get())
         assertEquals(1, successCount)
         assertTrue(viewModel.emailVerificationVerified.value)
+        assertTrue(viewModel.otpActivationPending.value)
         assertEquals(AuthState.LoggedOut, viewModel.authState.value)
 
         viewModel.finishSignupEmailVerification()
+        assertFalse(viewModel.otpActivationPending.value)
         assertEquals(AuthState.LoggedIn("teacher-verified-id", "teacher@madar.app"), viewModel.authState.value)
     }
 
@@ -199,6 +201,7 @@ class EmailSignupOtpTest {
         assertEquals(1, gateway.activationCalls.get())
         assertEquals("12345678", viewModel.verificationCode.value)
         assertFalse(viewModel.emailVerificationVerified.value)
+        assertTrue(viewModel.otpActivationPending.value)
         assertTrue(viewModel.errorMessage.value.orEmpty().contains("تم تأكيد البريد بالفعل"))
 
         gateway.activationFailure = null
@@ -208,6 +211,7 @@ class EmailSignupOtpTest {
         assertEquals(1, gateway.verifyCalls.get())
         assertEquals(2, gateway.activationCalls.get())
         assertTrue(viewModel.emailVerificationVerified.value)
+        assertTrue(viewModel.otpActivationPending.value)
         assertEquals(0, teardownCalls.get())
     }
 
