@@ -190,10 +190,9 @@ fun AuthScreen(
                     },
                     onClearErrorCode = viewModel::clearVerificationCodeAfterError,
                     onAnimationFinished = {
+                        // The ViewModel transitions to LoggedIn after the verification seal.
+                        // AuthScreen's existing auth-state observer then opens the app directly.
                         viewModel.finishSignupEmailVerification()
-                        authMode = AuthMode.LOGIN
-                        emailOrIdentifier = otpEmail
-                        loginPassword = ""
                     }
                 )
             } else {
