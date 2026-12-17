@@ -40,6 +40,28 @@ class TeacherMessagingModelsTest {
     }
 
     @Test
+    fun recipientTypeIdentifiesTheIntendedConversationPartner() {
+        val parent = thread(parentId = "parent-1")
+        val student = thread(recipientType = "STUDENT", studentId = "student-1", allowStudentParticipation = true)
+        assertEquals("محادثة ولي الأمر", parent.recipientLabel)
+        assertEquals("محادثة الطالب", student.recipientLabel)
+        assertTrue(parent.canSendReply)
+        assertTrue(student.canSendReply)
+    }
+
+    @Test
+    fun studentChatRequiresLinkedStudentAndGuardianConsent() {
+        val unlinked = thread(recipientType = "STUDENT")
+        val waiting = thread(recipientType = "STUDENT", studentId = "student-1")
+        val approved = thread(recipientType = "STUDENT", studentId = "student-1", allowStudentParticipation = true)
+        assertFalse(unlinked.canSendReply)
+        assertEquals("لا يوجد حساب طالب مرتبط حتى الآن", unlinked.unavailableReason)
+        assertFalse(waiting.canSendReply)
+        assertEquals("بانتظار موافقة ولي الأمر على تواصل الطالب", waiting.unavailableReason)
+        assertTrue(approved.canSendReply)
+    }
+
+    @Test
     fun closedThreadsAreReadOnly() {
         val open = thread(status = "OPEN")
         val closed = thread(status = "closed")
@@ -80,7 +102,13 @@ class TeacherMessagingModelsTest {
         assertEquals(listOf("👍", "❤️", "😂", "😮", "😢", "👏"), TeacherChatMessage.REACTION_EMOJIS)
     }
 
-    private fun thread(status: String) = TeacherMessageThread(
+    private fun thread(
+        status: String = "open",
+        recipientType: String = "PARENT",
+        parentId: String? = null,
+        studentId: String? = null,
+        allowStudentParticipation: Boolean = false,
+    ) = TeacherMessageThread(
         id = "thread-1",
         familyStudentId = "family-1",
         teacherStudentId = "student-record-1",
@@ -89,5 +117,9 @@ class TeacherMessagingModelsTest {
         status = status,
         lastMessagePreview = "مرحبًا",
         lastMessageAt = "2026-12-12 10:00",
+        recipientType = recipientType,
+        parentParticipantId = parentId,
+        studentParticipantId = studentId,
+        allowStudentParticipation = allowStudentParticipation,
     )
 }

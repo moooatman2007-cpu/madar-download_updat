@@ -11,8 +11,9 @@ class TeacherMessagingBulkSelectionTest {
     @Test
     fun selectAllOnlyIncludesOpenThreadsAndCanBeCleared() {
         val threads = listOf(
-            thread("open-1", "OPEN"),
-            thread("open-2", "open"),
+            thread("open-1", "OPEN", parentId = "parent-1"),
+            thread("open-2", "open", parentId = "parent-2"),
+            thread("student-chat", "open", recipientType = "STUDENT", studentId = "student-1", allowStudentParticipation = true),
             thread("closed-1", "closed"),
             thread("archived-1", "archived"),
         )
@@ -54,6 +55,10 @@ class TeacherMessagingBulkSelectionTest {
         name: String = "طالب $id",
         subject: String = "الرياضيات",
         preview: String = "مرحبًا",
+        parentId: String? = null,
+        recipientType: String = "PARENT",
+        studentId: String? = null,
+        allowStudentParticipation: Boolean = false,
     ) = TeacherMessageThread(
         id = id,
         familyStudentId = "family-$id",
@@ -63,5 +68,9 @@ class TeacherMessagingBulkSelectionTest {
         status = status,
         lastMessagePreview = preview,
         lastMessageAt = "",
+        recipientType = recipientType,
+        parentParticipantId = parentId,
+        studentParticipantId = studentId,
+        allowStudentParticipation = allowStudentParticipation,
     )
 }

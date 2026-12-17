@@ -60,6 +60,10 @@ internal data class TeacherChatLocalThreadPayload(
     val lastMessagePreview: String,
     val lastMessageAt: String,
     val lastMessageAtEpochMillis: Long?,
+    val recipientType: String = "PARENT",
+    val parentParticipantId: String? = null,
+    val studentParticipantId: String? = null,
+    val allowStudentParticipation: Boolean = false,
 )
 
 @Serializable
@@ -113,6 +117,10 @@ object TeacherChatLocalStore {
                         lastMessagePreview = thread.lastMessagePreview,
                         lastMessageAt = thread.lastMessageAt,
                         lastMessageAtEpochMillis = thread.lastMessageAtEpochMillis,
+                        recipientType = thread.recipientType,
+                        parentParticipantId = thread.parentParticipantId,
+                        studentParticipantId = thread.studentParticipantId,
+                        allowStudentParticipation = thread.allowStudentParticipation,
                     )
                     val values = ContentValues().apply {
                         put("teacher_id", teacherId)
@@ -158,6 +166,10 @@ object TeacherChatLocalStore {
                                 lastMessagePreview = payload.lastMessagePreview,
                                 lastMessageAt = payload.lastMessageAt,
                                 lastMessageAtEpochMillis = payload.lastMessageAtEpochMillis,
+                                recipientType = payload.recipientType,
+                                parentParticipantId = payload.parentParticipantId,
+                                studentParticipantId = payload.studentParticipantId,
+                                allowStudentParticipation = payload.allowStudentParticipation,
                             ),
                         )
                     }

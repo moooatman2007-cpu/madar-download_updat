@@ -9,7 +9,7 @@ import com.example.core.model.TeacherMessageThread
 internal object TeacherMessagingBulkSelection {
     fun openThreadIds(threads: List<TeacherMessageThread>): Set<String> =
         threads.asSequence()
-            .filter { it.isOpen }
+            .filter { it.canSendReply && !it.isStudentConversation }
             .map { it.id }
             .filter { it.isNotBlank() }
             .toSet()

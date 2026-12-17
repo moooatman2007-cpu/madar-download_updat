@@ -33,6 +33,8 @@ import com.example.data.repository.NotificationEventCreationResult
 import com.example.data.repository.NotificationEventRepository
 import com.example.data.repository.SettingsRepository
 import com.example.data.repository.StudentRepository
+import com.example.data.repository.TeacherMessagingRepository
+import com.example.core.model.TeacherMessageThread
 import com.example.data.auth.AccountSessionManager
 import com.example.data.security.FinancialAuthorizationGrant
 import com.example.data.security.FinancialAuthorizationScope
@@ -88,6 +90,9 @@ data class StudentDetailUiState(
     val group: com.example.core.model.Group? = null,
     val availableGroups: List<com.example.core.model.Group> = emptyList(),
     val formattedCreatedAt: String = "",
+    val messageThreads: List<TeacherMessageThread> = emptyList(),
+    val isLoadingMessageThreads: Boolean = false,
+    val messageThreadsError: String? = null,
     val selectedTab: StudentDetailTab = StudentDetailTab.OVERVIEW,
     
     // Month/Year navigation for Attendance & Reports & Payments
@@ -183,7 +188,8 @@ class StudentDetailViewModel(
     private val groupRepository: GroupRepository = RepositoryProvider.groupRepository,
     private val notificationEventRepository: NotificationEventRepository = RepositoryProvider.notificationEventRepository,
     private val settingsRepository: SettingsRepository = RepositoryProvider.settingsRepository,
-    private val pinManager: FinancialPrivacyPinManager? = RepositoryProvider.financialPrivacyPinManager
+    private val pinManager: FinancialPrivacyPinManager? = RepositoryProvider.financialPrivacyPinManager,
+    private val messagingRepository: TeacherMessagingRepository = TeacherMessagingRepository()
 ) : ViewModel() {
 
     private val studentIdArg: String? = savedStateHandle?.get<String>("studentId")
@@ -208,6 +214,7 @@ class StudentDetailViewModel(
     private var paymentTransactionsJob: Job? = null
     private var settingsJob: Job? = null
     private var pendingRecitationsJob: Job? = null
+    private var messageThreadsJob: Job? = null
 
     init {
         updateMonthName()
@@ -438,6 +445,26 @@ class StudentDetailViewModel(
         refreshCurrentTabData()
     }
 
+    fun loadMessageThreads(teacherStudentId: String) {
+        messageThreadsJob?.cancel()
+        if (teacherStudentId.isBlank()) {
+            _uiState.update { it.copy(messageThreads = emptyList(), isLoadingMessageThreads = false) }
+            return
+        }
+        _uiState.update { it.copy(isLoadingMessageThreads = true, messageThreadsError = null) }
+        messageThreadsJob = viewModelScope.launch {
+            messagingRepository.getInbox()
+                .onSuccess { threads ->
+                    if (_uiState.value.student?.studentId != teacherStudentId) return@onSuccess
+                    _uiState.update { it.copy(messageThreads = threads.filter { it.teacherStudentId == teacherStudentId }, isLoadingMessageThreads = false, messageThreadsError = null) }
+                }
+                .onFailure { error ->
+                    if (_uiState.value.student?.studentId != teacherStudentId) return@onFailure
+                    _uiState.update { it.copy(isLoadingMessageThreads = false, messageThreadsError = error.message ?: "تعذر تحميل محادثات الطالب وولي الأمر.") }
+                }
+        }
+    }
+
     fun loadStudent(studentId: String) {
         loadStudentJob?.cancel()
         refreshJob?.cancel()
@@ -447,6 +474,7 @@ class StudentDetailViewModel(
         paymentTransactionsJob?.cancel()
         settingsJob?.cancel()
         pendingRecitationsJob?.cancel()
+        messageThreadsJob?.cancel()
 
         val isSwitchingStudent = _uiState.value.student?.studentId != null &&
             _uiState.value.student?.studentId != studentId
@@ -507,6 +535,9 @@ class StudentDetailViewModel(
                 _uiState.update {
                     it.copy(
                         student = student,
+                        messageThreads = emptyList(),
+                        isLoadingMessageThreads = true,
+                        messageThreadsError = null,
                         grade = grade,
                         group = group,
                         availableGroups = availableGroups,
@@ -516,6 +547,8 @@ class StudentDetailViewModel(
                     )
                 }
                 
+                loadMessageThreads(student.studentId)
+
                 // The student flows below read the local cache only, so pull the full history once.
                 refreshHistoryJob?.cancel()
                 refreshHistoryJob = launch { refreshFullHistory(studentId) }

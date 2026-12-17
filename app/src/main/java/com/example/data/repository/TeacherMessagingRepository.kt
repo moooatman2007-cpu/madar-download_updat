@@ -334,9 +334,14 @@ class TeacherMessagingRepository {
             studentName = studentName,
             subjectName = subject,
             status = status,
-            lastMessagePreview = lastMessagePreview?.takeIf { it.isNotBlank() } ?: "ابدأ المحادثة مع ولي الأمر",
+            lastMessagePreview = lastMessagePreview?.takeIf { it.isNotBlank() }
+                ?: if (recipientType.equals("STUDENT", ignoreCase = true)) "ابدأ المحادثة مع الطالب" else "ابدأ المحادثة مع ولي الأمر",
             lastMessageAt = formattedTime,
             lastMessageAtEpochMillis = epoch,
+            recipientType = recipientType,
+            parentParticipantId = parentParticipantId,
+            studentParticipantId = studentParticipantId,
+            allowStudentParticipation = allowStudentParticipation,
         )
     }
 
