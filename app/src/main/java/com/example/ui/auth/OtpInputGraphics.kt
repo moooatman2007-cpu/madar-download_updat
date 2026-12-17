@@ -70,7 +70,7 @@ internal fun StrandOtpInput(
     reduceMotion: Boolean,
     shakeKey: String?,
     modifier: Modifier = Modifier,
-    length: Int = 6
+    length: Int = SIGNUP_EMAIL_OTP_LENGTH
 ) {
     val colors = MaterialTheme.colorScheme
     val focusRequester = remember { FocusRequester() }
