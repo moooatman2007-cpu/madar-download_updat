@@ -391,6 +391,9 @@ class StudentDetailViewModel(
         if (tab == StudentDetailTab.RECITATIONS) {
             loadPendingRecitations()
         }
+        if (tab == StudentDetailTab.HOMEWORK) {
+            refreshHomeworkSubmissions()
+        }
     }
 
     fun navigateMonth(delta: Int) {
