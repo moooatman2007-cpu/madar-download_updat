@@ -1546,6 +1546,10 @@ GRANT EXECUTE ON FUNCTION public.send_family_message(uuid,text,text) TO authenti
 REVOKE ALL ON FUNCTION public.send_teacher_reply_idempotent(uuid,text,uuid,text) FROM PUBLIC,anon;
 GRANT EXECUTE ON FUNCTION public.send_teacher_reply_idempotent(uuid,text,uuid,text) TO authenticated;
 
+-- Trigger-only identity sync helpers must never be callable through the Data API.
+REVOKE ALL ON FUNCTION public.sync_family_message_thread_parent_participant() FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION public.sync_family_message_thread_student_participant() FROM PUBLIC,anon,authenticated;
+
 DROP POLICY IF EXISTS family_threads_select_participant ON public.family_message_threads;
 CREATE POLICY family_threads_select_participant ON public.family_message_threads
 FOR SELECT TO authenticated USING (public.can_access_family_message_thread(id));
