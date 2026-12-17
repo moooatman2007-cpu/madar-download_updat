@@ -40,15 +40,18 @@ class EmailSignupOtpTest {
         val verifyCalls = AtomicInteger()
         val resendCalls = AtomicInteger()
         val signOutCalls = AtomicInteger()
+        val activationCalls = AtomicInteger()
         var verifiedEmail: String? = null
         var verifiedToken: String? = null
         var resentEmail: String? = null
         var verifyFailure: Throwable? = null
+        var activationFailure: Throwable? = null
+        private var sessionCreated = false
 
         override suspend fun awaitInitialization(timeoutMs: Long) = Unit
-        override fun currentSessionExists(): Boolean = false
-        override fun currentUserId(): String? = null
-        override fun currentUserEmail(): String? = null
+        override fun currentSessionExists(): Boolean = sessionCreated
+        override fun currentUserId(): String? = if (sessionCreated) "teacher-verified-id" else null
+        override fun currentUserEmail(): String? = if (sessionCreated) verifiedEmail else null
         override suspend fun signInWithEmail(email: String, password: String) = Unit
         override suspend fun signInWithPhone(phone: String, password: String) = Unit
         override suspend fun signUpWithEmail(
@@ -140,7 +143,7 @@ class EmailSignupOtpTest {
     }
 
     @Test
-    fun `valid signup OTP is verified once then the session is torn down`() = runTest(dispatcher) {
+    fun `valid signup OTP activates teacher and keeps session for direct entry`() = runTest(dispatcher) {
         val gateway = RecordingAuthGateway()
         val teardownCalls = AtomicInteger()
         val viewModel = buildViewModel(gateway, teardownCalls)
@@ -160,10 +163,46 @@ class EmailSignupOtpTest {
         assertEquals(1, gateway.verifyCalls.get())
         assertEquals("teacher@madar.app", gateway.verifiedEmail)
         assertEquals("12345678", gateway.verifiedToken)
-        assertEquals(1, teardownCalls.get())
+        assertEquals(1, gateway.activationCalls.get())
+        assertEquals(0, gateway.signOutCalls.get())
+        assertEquals(0, teardownCalls.get())
         assertEquals(1, successCount)
         assertTrue(viewModel.emailVerificationVerified.value)
         assertEquals(AuthState.LoggedOut, viewModel.authState.value)
+
+        viewModel.finishSignupEmailVerification()
+        assertEquals(AuthState.LoggedIn("teacher-verified-id", "teacher@madar.app"), viewModel.authState.value)
+    }
+
+    @Test
+    fun `activation retry does not consume the already verified OTP again`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway().apply {
+            activationFailure = java.io.IOException("Unable to resolve host")
+        }
+        val teardownCalls = AtomicInteger()
+        val viewModel = buildViewModel(gateway, teardownCalls)
+        prepareSignup(viewModel)
+        viewModel.submitRegistration {}
+        advanceUntilIdle()
+
+        viewModel.onVerificationCodeChange("12345678")
+        viewModel.verifySignupEmail {}
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.verifyCalls.get())
+        assertEquals(1, gateway.activationCalls.get())
+        assertEquals("12345678", viewModel.verificationCode.value)
+        assertFalse(viewModel.emailVerificationVerified.value)
+        assertTrue(viewModel.errorMessage.value.orEmpty().contains("تم تأكيد البريد بالفعل"))
+
+        gateway.activationFailure = null
+        viewModel.verifySignupEmail {}
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.verifyCalls.get())
+        assertEquals(2, gateway.activationCalls.get())
+        assertTrue(viewModel.emailVerificationVerified.value)
+        assertEquals(0, teardownCalls.get())
     }
 
     @Test
@@ -289,6 +328,7 @@ class EmailSignupOtpTest {
         assertNull(viewModel.pendingVerificationEmail.value)
         assertEquals("", viewModel.verificationCode.value)
         assertFalse(viewModel.emailVerificationVerified.value)
-        assertTrue(viewModel.successMessage.value.orEmpty().contains("يمكنك الآن تسجيل الدخول"))
+        assertTrue(viewModel.successMessage.value.orEmpty().contains("تفعيل حسابك"))
+        assertEquals(AuthState.LoggedIn("teacher-verified-id", "teacher@madar.app"), viewModel.authState.value)
     }
 }
