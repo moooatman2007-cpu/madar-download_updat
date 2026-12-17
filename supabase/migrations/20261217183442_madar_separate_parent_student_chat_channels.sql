@@ -661,6 +661,8 @@ END;
 $function$
 
 
+DROP FUNCTION IF EXISTS public.get_teacher_message_threads(integer, integer);
+
 CREATE OR REPLACE FUNCTION public.get_teacher_message_threads(p_limit integer DEFAULT 30, p_offset integer DEFAULT 0)
  RETURNS TABLE(thread_id uuid, family_student_id uuid, teacher_student_id uuid, student_name text, status text, last_message_preview text, last_message_at timestamp with time zone, recipient_type text, parent_participant_id uuid, student_participant_id uuid, allow_student_participation boolean)
  LANGUAGE plpgsql
