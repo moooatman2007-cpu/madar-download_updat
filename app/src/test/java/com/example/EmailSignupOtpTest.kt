@@ -93,7 +93,7 @@ class EmailSignupOtpTest {
 
     private fun prepareSignup(viewModel: AuthViewModel, email: String = "teacher@madar.app") {
         viewModel.onRegFullNameChange("أ. محمود أحمد")
-        viewModel.onRegPhoneChange("0101234567878")
+        viewModel.onRegPhoneChange("01012345678")
         assertTrue(viewModel.nextRegistrationStep())
 
         viewModel.onRegStageSelected(EducationalStages.SECONDARY)
