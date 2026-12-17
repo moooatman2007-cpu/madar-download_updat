@@ -339,7 +339,7 @@ class TeacherRegistrationWizardScreenshotTest {
 
         composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed()
         composeRule.onNodeWithTag("signup_email_input").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("signup_confirm_password_input").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("signup_password_rules").performScrollTo().assertIsDisplayed()
         assertLayoutIntegrity()
 
         composeRule.onRoot().captureRoboImage("src/test/screenshots/wizard_step4_keyboard_light.png")
