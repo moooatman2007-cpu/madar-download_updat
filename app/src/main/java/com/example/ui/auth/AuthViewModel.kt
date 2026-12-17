@@ -22,6 +22,7 @@ import io.github.jan.supabase.auth.OtpType
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.providers.builtin.Phone
+import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -137,6 +138,9 @@ interface AuthGateway {
     suspend fun verifySignupEmailOtp(email: String, token: String) {
         throw UnsupportedOperationException("Signup email OTP verification is not implemented by this gateway")
     }
+    suspend fun activateTeacherAfterEmailConfirmation() {
+        throw UnsupportedOperationException("Teacher activation after email confirmation is not implemented by this gateway")
+    }
     suspend fun resendSignupEmailOtp(email: String) {
         throw UnsupportedOperationException("Signup email OTP resend is not implemented by this gateway")
     }
@@ -204,6 +208,12 @@ class SupabaseAuthGateway : AuthGateway {
         )
     }
 
+    override suspend fun activateTeacherAfterEmailConfirmation() {
+        // The RPC independently checks auth.uid() and email_confirmed_at, then activates
+        // the verified teacher on the 20-student FREE plan and prepares the organization.
+        SupabaseClientProvider.client.postgrest.rpc("activate_teacher_after_email_confirmation")
+    }
+
     override suspend fun resendSignupEmailOtp(email: String) {
         SupabaseClientProvider.client.auth.resendEmail(OtpType.Email.SIGNUP, email)
     }
@@ -252,6 +262,12 @@ class AuthViewModel @JvmOverloads constructor(
 
     private val _emailVerificationVerified = MutableStateFlow(false)
     val emailVerificationVerified: StateFlow<Boolean> = _emailVerificationVerified.asStateFlow()
+
+    // Successful OTP verification creates a Supabase session. Keep it alive while the
+    // activation RPC is retried, then route into the app after the success animation.
+    private var otpAcceptedPendingActivation: Boolean = false
+    private var verifiedSignupUserId: String? = null
+    private var verifiedSignupEmail: String? = null
 
     private val _otpFeedbackKind = MutableStateFlow(OtpFeedbackKind.NONE)
     internal val otpFeedbackKind: StateFlow<OtpFeedbackKind> = _otpFeedbackKind.asStateFlow()
@@ -921,10 +937,11 @@ class AuthViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Verifies the 8-digit signup code against Supabase Auth. Successful verification creates a
-     * short-lived auth session, which is immediately torn down to preserve Madar's
-     * explicit-login-after-registration policy and ensure the success seal animation finishes
-     * before navigating back to Login.
+     * Verifies the 8-digit signup code, activates the verified teacher on the server's
+     * 20-student FREE plan, and keeps the resulting Supabase session for immediate entry.
+     *
+     * If the OTP succeeds but the activation RPC has a temporary failure, the authenticated
+     * session is retained and a retry repeats activation without consuming the OTP again.
      */
     fun verifySignupEmail(onSuccess: () -> Unit) {
         if (_isLoading.value || _emailVerificationVerified.value) return
@@ -935,7 +952,9 @@ class AuthViewModel @JvmOverloads constructor(
             _errorMessage.value = "انتهت جلسة تأكيد البريد. أعد إنشاء الحساب أو اطلب رمزًا جديدًا."
             return
         }
-        if (!OtpInputState.isComplete(token, length = OtpInputState.DEFAULT_LENGTH)) {
+        if (!otpAcceptedPendingActivation &&
+            !OtpInputState.isComplete(token, length = OtpInputState.DEFAULT_LENGTH)
+        ) {
             _errorMessage.value = "أدخل رمز التحقق المكوّن من ${OtpInputState.DEFAULT_LENGTH} أرقام."
             return
         }
@@ -944,46 +963,65 @@ class AuthViewModel @JvmOverloads constructor(
         _errorMessage.value = null
         _otpFeedbackKind.value = OtpFeedbackKind.NONE
         viewModelScope.launch {
+            val otpWasAlreadyAccepted = otpAcceptedPendingActivation
             try {
-                authGateway.verifySignupEmailOtp(email, token)
-
-                // Do not turn verification into an automatic login. Clear both the remote
-                // verification session and Madar's tenant-scoped local session state.
-                val cleanup = runCatching { onSignOutSession() }.getOrNull()
-                if (cleanup?.isFailure == true) {
-                    runCatching { authGateway.signOut() }
-                        .onFailure { SafeAuthLogger.logAuthError("AuthViewModel", "otpSignOutFallback", it) }
+                if (!otpAcceptedPendingActivation) {
+                    authGateway.verifySignupEmailOtp(email, token)
+                    otpAcceptedPendingActivation = true
                 }
 
-                _authState.value = AuthState.LoggedOut
+                authGateway.activateTeacherAfterEmailConfirmation()
+
+                val userId = authGateway.currentUserId()?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("تم تأكيد البريد لكن جلسة الحساب لم تكتمل. أعد المحاولة.")
+                val verifiedEmail = authGateway.currentUserEmail()?.takeIf { it.isNotBlank() } ?: email
+
+                onActiveTeacherBound(userId)
+                offlineSessionStore.saveAuthenticatedSessionDurable(
+                    teacherId = userId,
+                    email = verifiedEmail,
+                    accountStatus = "active"
+                )
+                MadarPushTokenManager.scheduleSyncForCurrentSession()
+
+                verifiedSignupUserId = userId
+                verifiedSignupEmail = verifiedEmail
                 _errorMessage.value = null
+                _successMessage.value = "تم تأكيد بريدك وتفعيل حسابك. جارٍ فتح مدار..."
                 _otpFeedbackKind.value = OtpFeedbackKind.NONE
                 _emailVerificationVerified.value = true
                 onSuccess()
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                SafeAuthLogger.logAuthError("AuthViewModel", "verifySignupEmailOtp", e)
-                when (OtpInputState.classifyError(e)) {
-                    OtpFeedbackKind.OFFLINE -> {
-                        // Preserve entered digits on network failure; wait for manual retry.
-                        _otpFeedbackKind.value = OtpFeedbackKind.OFFLINE
-                        _errorMessage.value = "انقطع الاتصال بالإنترنت. تحقق من الشبكة واضغط «إعادة المحاولة»."
+                SafeAuthLogger.logAuthError("AuthViewModel", "verifySignupEmailOtpOrActivate", e)
+                if (otpAcceptedPendingActivation || otpWasAlreadyAccepted) {
+                    // The email is already verified and the session must stay alive for retry.
+                    _otpFeedbackKind.value = if (OtpInputState.classifyError(e) == OtpFeedbackKind.OFFLINE) {
+                        OtpFeedbackKind.OFFLINE
+                    } else {
+                        OtpFeedbackKind.NONE
                     }
-                    OtpFeedbackKind.RATE_LIMITED -> {
-                        // Keep digits and enforce cooldown; do not treat rate-limit as wrong code.
-                        _otpFeedbackKind.value = OtpFeedbackKind.RATE_LIMITED
-                        val cooldownUntil = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
-                        if (cooldownUntil > _resendAvailableAtMs.value) {
-                            _resendAvailableAtMs.value = cooldownUntil
+                    _errorMessage.value = "تم تأكيد البريد بالفعل، لكن تعذر تجهيز حسابك الآن. اضغط «إعادة المحاولة» لإكمال الدخول دون إعادة إدخال الرمز."
+                } else {
+                    when (OtpInputState.classifyError(e)) {
+                        OtpFeedbackKind.OFFLINE -> {
+                            _otpFeedbackKind.value = OtpFeedbackKind.OFFLINE
+                            _errorMessage.value = "انقطع الاتصال بالإنترنت. تحقق من الشبكة واضغط «إعادة المحاولة»."
                         }
-                        _errorMessage.value = "تم تجاوز عدد المحاولات. انتظر قليلًا ثم حاول مرة أخرى."
-                    }
-                    OtpFeedbackKind.INVALID_OR_EXPIRED,
-                    OtpFeedbackKind.NONE -> {
-                        // Supabase often returns otp_expired for both wrong and expired codes.
-                        _otpFeedbackKind.value = OtpFeedbackKind.INVALID_OR_EXPIRED
-                        _otpErrorGeneration.value += 1
-                        _errorMessage.value = "الكود غير صحيح أو انتهت صلاحيته. تحقق من الرمز أو أعد إرسال رمز جديد."
+                        OtpFeedbackKind.RATE_LIMITED -> {
+                            _otpFeedbackKind.value = OtpFeedbackKind.RATE_LIMITED
+                            val cooldownUntil = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                            if (cooldownUntil > _resendAvailableAtMs.value) {
+                                _resendAvailableAtMs.value = cooldownUntil
+                            }
+                            _errorMessage.value = "تم تجاوز عدد المحاولات. انتظر قليلًا ثم حاول مرة أخرى."
+                        }
+                        OtpFeedbackKind.INVALID_OR_EXPIRED,
+                        OtpFeedbackKind.NONE -> {
+                            _otpFeedbackKind.value = OtpFeedbackKind.INVALID_OR_EXPIRED
+                            _otpErrorGeneration.value += 1
+                            _errorMessage.value = "الكود غير صحيح أو انتهت صلاحيته. تحقق من الرمز أو أعد إرسال رمز جديد."
+                        }
                     }
                 }
             } finally {
@@ -993,7 +1031,7 @@ class AuthViewModel @JvmOverloads constructor(
     }
 
     fun resendSignupVerificationCode() {
-        if (_isLoading.value || _emailVerificationVerified.value) return
+        if (_isLoading.value || _emailVerificationVerified.value || otpAcceptedPendingActivation) return
         val now = System.currentTimeMillis()
         if (now < _resendAvailableAtMs.value) {
             return
@@ -1037,12 +1075,24 @@ class AuthViewModel @JvmOverloads constructor(
 
     fun finishSignupEmailVerification() {
         if (!_emailVerificationVerified.value) return
+        val userId = verifiedSignupUserId
+        val email = verifiedSignupEmail
         _emailVerificationVerified.value = false
         _pendingVerificationEmail.value = null
         _verificationCode.value = ""
         _otpFeedbackKind.value = OtpFeedbackKind.NONE
         _resendAvailableAtMs.value = 0L
-        _successMessage.value = "تم تأكيد البريد الإلكتروني بنجاح. يمكنك الآن تسجيل الدخول."
+        otpAcceptedPendingActivation = false
+        verifiedSignupUserId = null
+        verifiedSignupEmail = null
+
+        if (!userId.isNullOrBlank()) {
+            _authState.value = AuthState.LoggedIn(userId = userId, email = email)
+            _successMessage.value = "تم تفعيل حسابك بنجاح."
+        } else {
+            _authState.value = AuthState.LoggedOut
+            _errorMessage.value = "تم التحقق من البريد لكن لم تكتمل جلسة الدخول. سجّل الدخول مرة أخرى."
+        }
     }
 
     fun resetPassword(emailInput: String, onSuccess: (() -> Unit)? = null) {
