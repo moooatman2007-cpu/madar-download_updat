@@ -120,9 +120,9 @@ fun TeacherMessagingListScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("محادثات الطلاب والأسر", fontWeight = FontWeight.Bold)
+                        Text("محادثات الطالب وولي الأمر", fontWeight = FontWeight.Bold)
                         Text(
-                            "محادثات فردية ورسائل جماعية للأهالي",
+                            "قناتان منفصلتان لكل طالب — من غير خلط للرسائل",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -273,7 +273,7 @@ fun TeacherMessagingListScreen(
                         Text("لا توجد محادثات بعد", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "عندما يفتح ولي الأمر قناة تواصل معك من مدار فاملي ستظهر هنا، ويمكن للطالب المشاركة إذا سمح ولي الأمر بذلك.",
+                            "ستظهر هنا قنوات مستقلة للطالب وولي الأمر. القنوات غير المرتبطة أو التي لم تحصل على موافقة ولي الأمر تكون للعرض فقط.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium,
                         )
@@ -314,7 +314,7 @@ fun TeacherMessagingListScreen(
                                     Checkbox(
                                         checked = selected,
                                         onCheckedChange = { viewModel.toggleThreadSelection(thread.id) },
-                                        enabled = thread.isOpen && !state.isBroadcasting,
+                                        enabled = thread.canSendReply && !thread.isStudentConversation && !state.isBroadcasting,
                                         modifier = Modifier.testTag("teacher_message_select_${thread.id}"),
                                     )
                                     Surface(
@@ -351,6 +351,10 @@ fun TeacherMessagingListScreen(
                                             )
                                         }
                                         Spacer(Modifier.height(4.dp))
+                                        Surface(shape = RoundedCornerShape(50), color = if (thread.isStudentConversation) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.secondaryContainer) {
+                                            Text(thread.recipientLabel, modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        Spacer(Modifier.height(5.dp))
                                         Text(
                                             thread.subjectName,
                                             style = MaterialTheme.typography.labelSmall,
@@ -364,9 +368,9 @@ fun TeacherMessagingListScreen(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        if (!thread.isOpen) {
+                                        if (thread.unavailableReason != null) {
                                             Text(
-                                                "محادثة مغلقة",
+                                                thread.unavailableReason!!,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.error,
                                             )
@@ -545,6 +549,7 @@ fun TeacherMessageThreadScreen(
                 title = {
                     Column {
                         Text(thread?.studentName ?: "محادثة ولي الأمر", fontWeight = FontWeight.Bold)
+                        Text(thread?.recipientLabel ?: "محادثة مستقلة", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary)
                         Text(
                             thread?.subjectName ?: "رسائل خاصة بالطالب",
                             style = MaterialTheme.typography.labelSmall,
@@ -598,14 +603,14 @@ fun TeacherMessageThreadScreen(
                     ) {
                         IconButton(
                             onClick = { picker.launch(arrayOf("image/jpeg", "image/png", "image/webp", "application/pdf", "audio/*", "video/mp4", "video/webm")) },
-                            enabled = !state.isSending && thread?.isOpen == true,
+                            enabled = !state.isSending && thread?.canSendReply == true,
                             modifier = Modifier.testTag("teacher_message_attachment"),
                         ) {
                             Icon(Icons.Default.AttachFile, contentDescription = "إرفاق صورة أو ملف")
                         }
                         IconButton(
                             onClick = toggleVoiceRecording,
-                            enabled = !state.isSending && thread?.isOpen == true,
+                            enabled = !state.isSending && thread?.canSendReply == true,
                             modifier = Modifier.testTag("teacher_message_voice"),
                         ) {
                             Icon(
@@ -618,8 +623,8 @@ fun TeacherMessageThreadScreen(
                             value = draft,
                             onValueChange = { draft = it },
                             modifier = Modifier.weight(1f).testTag("teacher_message_draft"),
-                            placeholder = { Text("اكتب ردك للأسرة أو الطالب...") },
-                            enabled = !state.isSending && thread?.isOpen == true,
+                            placeholder = { Text(if (thread?.isStudentConversation == true) "اكتب رسالة للطالب..." else "اكتب رسالة لولي الأمر...") },
+                            enabled = !state.isSending && thread?.canSendReply == true,
                             maxLines = 4,
                         )
                         IconButton(
@@ -645,6 +650,11 @@ fun TeacherMessageThreadScreen(
             )
             else -> {
                 Column(Modifier.fillMaxSize().padding(padding)) {
+                    if (thread.unavailableReason != null) {
+                        Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), shape = RoundedCornerShape(10.dp)) {
+                            Text(thread.unavailableReason!!, color = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     if (!thread.isOpen) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -674,7 +684,7 @@ fun TeacherMessageThreadScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                "لا توجد رسائل حتى الآن. اكتب أول رد للأسرة.",
+                                if (thread.isStudentConversation) "لا توجد رسائل حتى الآن. ابدأ محادثة الطالب." else "لا توجد رسائل حتى الآن. ابدأ محادثة ولي الأمر.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium,
                             )
