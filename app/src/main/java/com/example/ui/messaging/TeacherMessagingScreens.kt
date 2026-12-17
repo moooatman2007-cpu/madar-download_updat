@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,6 +44,10 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -91,6 +96,16 @@ fun TeacherMessagingListScreen(
     viewModel: TeacherMessagingViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var searchQuery by remember { mutableStateOf("") }
+    var showBroadcastDialog by remember { mutableStateOf(false) }
+    var broadcastDraft by remember { mutableStateOf("") }
+
+    val openThreadIds = state.threads.filter { it.isOpen }.map { it.id }.toSet()
+    val selectedCount = state.selectedThreadIds.intersect(openThreadIds).size
+    val allOpenSelected = openThreadIds.isNotEmpty() && openThreadIds.all { it in state.selectedThreadIds }
+    val visibleThreads = remember(state.threads, searchQuery) {
+        TeacherMessagingBulkSelection.filter(state.threads, searchQuery)
+    }
 
     LaunchedEffect(Unit) {
         viewModel.loadInbox()
@@ -107,7 +122,7 @@ fun TeacherMessagingListScreen(
                     Column {
                         Text("محادثات الطلاب والأسر", fontWeight = FontWeight.Bold)
                         Text(
-                            "تواصل مباشر مع ولي الأمر والطالب المصرّح له",
+                            "محادثات فردية ورسائل جماعية للأهالي",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -119,7 +134,11 @@ fun TeacherMessagingListScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = viewModel::loadInbox, modifier = Modifier.testTag("teacher_messages_refresh")) {
+                    IconButton(
+                        onClick = viewModel::loadInbox,
+                        enabled = !state.isBroadcasting,
+                        modifier = Modifier.testTag("teacher_messages_refresh")
+                    ) {
                         Icon(Icons.Default.Refresh, contentDescription = "تحديث المحادثات")
                     }
                 },
@@ -132,10 +151,97 @@ fun TeacherMessagingListScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .testTag("teacher_messages_search"),
+                singleLine = true,
+                label = { Text("بحث سريع") },
+                placeholder = { Text("اسم الطالب أو المادة أو آخر رسالة") },
+            )
+
+            if (state.threads.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = allOpenSelected,
+                                    onCheckedChange = { viewModel.toggleSelectAllOpenThreads() },
+                                    enabled = openThreadIds.isNotEmpty() && !state.isBroadcasting,
+                                    modifier = Modifier.testTag("teacher_messages_select_all"),
+                                )
+                                Column {
+                                    Text("تحديد كل المحادثات المفتوحة", fontWeight = FontWeight.SemiBold)
+                                    Text(
+                                        "$selectedCount محددة من أصل ${openThreadIds.size} محادثة مفتوحة",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            if (selectedCount > 0) {
+                                TextButton(
+                                    onClick = viewModel::clearThreadSelection,
+                                    enabled = !state.isBroadcasting,
+                                ) { Text("إلغاء التحديد") }
+                            }
+                        }
+                        Button(
+                            onClick = {
+                                broadcastDraft = ""
+                                showBroadcastDialog = true
+                            },
+                            enabled = selectedCount > 0 && !state.isBroadcasting,
+                            modifier = Modifier.fillMaxWidth().testTag("teacher_messages_broadcast"),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("إرسال رسالة جماعية إلى $selectedCount")
+                        }
+                        if (state.isBroadcasting && state.broadcastTotal > 0) {
+                            Spacer(Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = state.broadcastProgress.toFloat() / state.broadcastTotal.toFloat(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "جاري الإرسال: ${state.broadcastProgress} من ${state.broadcastTotal}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+
+            state.broadcastSummary?.let { summary ->
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                ) {
+                    Text(summary, modifier = Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+
             state.errorMessage?.let { error ->
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
                     Text(
@@ -173,34 +279,50 @@ fun TeacherMessagingListScreen(
                         )
                     }
                 }
+                visibleThreads.isEmpty() -> {
+                    BoxPlaceholder("لا توجد محادثات تطابق البحث.")
+                }
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(state.threads, key = { it.id }) { thread ->
+                        items(visibleThreads, key = { it.id }) { thread ->
+                            val selected = thread.id in state.selectedThreadIds
                             Card(
                                 onClick = { onOpenThread(thread.id) },
                                 modifier = Modifier.fillMaxWidth().testTag("teacher_message_thread_${thread.id}"),
                                 shape = RoundedCornerShape(18.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (selected) {
+                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    }
+                                ),
+                                border = BorderStroke(
+                                    if (selected) 1.5.dp else 1.dp,
+                                    if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                ),
                             ) {
                                 Row(
-                                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    Checkbox(
+                                        checked = selected,
+                                        onCheckedChange = { viewModel.toggleThreadSelection(thread.id) },
+                                        enabled = thread.isOpen && !state.isBroadcasting,
+                                        modifier = Modifier.testTag("teacher_message_select_${thread.id}"),
+                                    )
                                     Surface(
                                         shape = RoundedCornerShape(15.dp),
                                         color = MaterialTheme.colorScheme.primaryContainer,
-                                        modifier = Modifier.size(48.dp),
+                                        modifier = Modifier.size(46.dp),
                                     ) {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
+                                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                             Text(
                                                 thread.studentName.take(1).ifBlank { "ط" },
                                                 fontWeight = FontWeight.Bold,
@@ -242,6 +364,13 @@ fun TeacherMessagingListScreen(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
+                                        if (!thread.isOpen) {
+                                            Text(
+                                                "محادثة مغلقة",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -252,8 +381,63 @@ fun TeacherMessagingListScreen(
         }
     }
 
-    state.errorMessage?.let { error ->
-        // Inline errors remain visible; no modal that blocks the inbox.
+    if (showBroadcastDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!state.isBroadcasting) showBroadcastDialog = false },
+            title = { Text("رسالة جماعية للأهالي", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "ستُرسل رسالة مستقلة إلى $selectedCount محادثة مفتوحة. المحادثات المغلقة مستبعدة، والرسائل التي يتعذر إرسالها الآن تُحفظ مشفّرة للإرسال عند رجوع الإنترنت.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text("رسائل سريعة", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                    TextButton(
+                        onClick = {
+                            broadcastDraft = "السلام عليكم، لا توجد حصة اليوم. سنبلغكم بموعد الحصة القادمة بإذن الله. شكرًا لتفهمكم."
+                        },
+                        modifier = Modifier.testTag("teacher_broadcast_no_lesson_template"),
+                    ) {
+                        Text("لا توجد حصة اليوم")
+                    }
+                    TextButton(
+                        onClick = {
+                            broadcastDraft = "السلام عليكم، نذكّركم بمتابعة الواجب المطلوب قبل الحصة القادمة. شكرًا لكم."
+                        },
+                    ) {
+                        Text("تذكير بالواجب")
+                    }
+                    OutlinedTextField(
+                        value = broadcastDraft,
+                        onValueChange = { broadcastDraft = it },
+                        modifier = Modifier.fillMaxWidth().testTag("teacher_broadcast_draft"),
+                        label = { Text("نص الرسالة") },
+                        placeholder = { Text("اكتب الرسالة التي ستصل لكل المحادثات المحددة...") },
+                        minLines = 3,
+                        maxLines = 6,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.sendBroadcast(broadcastDraft)
+                        showBroadcastDialog = false
+                    },
+                    enabled = broadcastDraft.isNotBlank() && selectedCount > 0 && !state.isBroadcasting,
+                    modifier = Modifier.testTag("teacher_broadcast_send_confirm"),
+                ) {
+                    Text("إرسال إلى $selectedCount")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showBroadcastDialog = false },
+                    enabled = !state.isBroadcasting,
+                ) { Text("إلغاء") }
+            },
+        )
     }
 }
 

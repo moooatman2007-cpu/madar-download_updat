@@ -209,7 +209,7 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
         composeRule.onNodeWithText("أمّن حسابك").assertIsDisplayed()
         composeRule.onNodeWithTag("signup_email_input").performTextInput("mahmoud@madar.edu.eg")
         composeRule.onNodeWithTag("signup_password_input").performTextInput("Strong@2026")
-        composeRule.onNodeWithTag("signup_confirm_password_input").performScrollTo().performTextInput("Strong@2026")
+        composeRule.onNodeWithTag("signup_password_rules").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -405,7 +405,7 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
     // =========================================================================
 
     @Test
-    fun `test 07 - password confirmation mismatch blocks advancing from credentials step`() {
+    fun `test 07 - one strong password and visible rules are enough to advance without a duplicate field`() {
         val viewModel = buildViewModel()
         viewModel.onRegFullNameChange("أ. كريم")
         viewModel.onRegPhoneChange("01012345678")
@@ -416,16 +416,15 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
         assertTrue(viewModel.nextRegistrationStep())
 
         viewModel.onRegEmailChange("kareem@madar.app")
-        viewModel.onRegPasswordChange("Strong@2026")
-        viewModel.onRegConfirmPasswordChange("Different@2026")
-
+        viewModel.onRegPasswordChange("weak")
         assertFalse(viewModel.nextRegistrationStep())
         assertEquals(RegistrationStep.CREDENTIALS, viewModel.registrationState.value.currentStep)
-        assertNotNull(viewModel.registrationState.value.confirmPasswordError)
+        assertNotNull(viewModel.registrationState.value.passwordError)
 
-        viewModel.onRegConfirmPasswordChange("Strong@2026")
+        viewModel.onRegPasswordChange("Strong@2026")
         assertTrue(viewModel.nextRegistrationStep())
         assertEquals(RegistrationStep.REVIEW_AND_SUBMIT, viewModel.registrationState.value.currentStep)
+        assertEquals("Strong@2026", viewModel.registrationState.value.confirmPassword)
     }
 
     // =========================================================================
@@ -602,7 +601,7 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
         // Credentials
         composeRule.onNodeWithTag("signup_email_input").performTextInput("youssef@madar.app")
         composeRule.onNodeWithTag("signup_password_input").performTextInput("Youssef@2026")
-        composeRule.onNodeWithTag("signup_confirm_password_input").performScrollTo().performTextInput("Youssef@2026")
+        composeRule.onNodeWithTag("signup_password_rules").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 

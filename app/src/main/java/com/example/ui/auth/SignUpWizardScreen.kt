@@ -353,7 +353,6 @@ fun SignUpWizardScreen(
                                         palette = palette,
                                         onEmailChange = onEmailChange,
                                         onPasswordChange = onPasswordChange,
-                                        onConfirmPasswordChange = onConfirmPasswordChange,
                                         onSubmitStep = {
                                             focusManager.clearFocus()
                                             onNextStep()

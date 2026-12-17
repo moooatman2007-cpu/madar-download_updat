@@ -56,6 +56,7 @@ fun AuthScreen(
     val pendingVerificationEmail by viewModel.pendingVerificationEmail.collectAsState()
     val verificationCode by viewModel.verificationCode.collectAsState()
     val emailVerificationVerified by viewModel.emailVerificationVerified.collectAsState()
+    val otpActivationPending by viewModel.otpActivationPending.collectAsState()
     val otpFeedbackKind by viewModel.otpFeedbackKind.collectAsState()
     val otpErrorGeneration by viewModel.otpErrorGeneration.collectAsState()
     val resendAvailableAtMs by viewModel.resendAvailableAtMs.collectAsState()
@@ -178,6 +179,7 @@ fun AuthScreen(
                     errorMessage = errorMessage,
                     noticeMessage = successMessage,
                     verified = emailVerificationVerified,
+                    activationPending = otpActivationPending,
                     feedbackKind = otpFeedbackKind,
                     errorGeneration = otpErrorGeneration,
                     resendAvailableAtMs = resendAvailableAtMs,
@@ -185,15 +187,16 @@ fun AuthScreen(
                     onVerify = { viewModel.verifySignupEmail {} },
                     onResend = viewModel::resendSignupVerificationCode,
                     onChangeEmail = {
-                        viewModel.clearMessages()
-                        authMode = AuthMode.SIGNUP
+                        if (!otpActivationPending) {
+                            viewModel.clearMessages()
+                            authMode = AuthMode.SIGNUP
+                        }
                     },
                     onClearErrorCode = viewModel::clearVerificationCodeAfterError,
                     onAnimationFinished = {
+                        // The ViewModel transitions to LoggedIn after the verification seal.
+                        // AuthScreen's existing auth-state observer then opens the app directly.
                         viewModel.finishSignupEmailVerification()
-                        authMode = AuthMode.LOGIN
-                        emailOrIdentifier = otpEmail
-                        loginPassword = ""
                     }
                 )
             } else {
