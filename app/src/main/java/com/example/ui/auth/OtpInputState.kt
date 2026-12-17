@@ -4,8 +4,10 @@ package com.example.ui.auth
  * Pure input normalization shared by the OTP field and its tests.
  * Supabase expects ASCII digits; Arabic and Persian numerals are normalized here.
  */
+internal const val SIGNUP_EMAIL_OTP_LENGTH = 8
+
 internal object OtpInputState {
-    fun normalize(raw: String, maxLength: Int = 6): String = buildString {
+    fun normalize(raw: String, maxLength: Int = SIGNUP_EMAIL_OTP_LENGTH): String = buildString {
         raw.forEach { char ->
             val digit = when (char) {
                 in '0'..'9' -> char
@@ -17,6 +19,6 @@ internal object OtpInputState {
         }
     }
 
-    fun isComplete(value: String, length: Int = 6): Boolean =
+    fun isComplete(value: String, length: Int = SIGNUP_EMAIL_OTP_LENGTH): Boolean =
         value.length == length && value.all { it in '0'..'9' }
 }
