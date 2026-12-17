@@ -30,7 +30,7 @@ class OtpInputUiTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun `strand field exposes six digit semantics and accepts pasted Arabic numerals`() {
+    fun `strand field exposes eight digit semantics and accepts pasted Arabic numerals`() {
         var value by mutableStateOf("")
         composeRule.setContent {
             StudentManagerTheme {
@@ -46,30 +46,30 @@ class OtpInputUiTest {
         }
 
         composeRule.onNodeWithTag("signup_otp_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("signup_otp_input").performTextInput("١٢٣٤٥٦")
+        composeRule.onNodeWithTag("signup_otp_input").performTextInput("١٢٣٤٥٦٧٨")
         composeRule.waitForIdle()
 
-        assertEquals("123456", value)
+        assertEquals("12345678", value)
         composeRule.onNodeWithTag("signup_otp_input")
-            .assertContentDescriptionEquals("رمز التحقق، 6 من 6 أرقام")
+            .assertContentDescriptionEquals("رمز التحقق، 8 من 8 أرقام")
     }
 
     @Test
     fun `reduced motion snaps the light path without a comet pulse`() = runTest {
         val controller = OtpMotionController()
-        controller.update(count = 4, length = 6, reduceMotion = true)
+        controller.update(count = 4, length = 8, reduceMotion = true)
 
-        assertEquals(0.6f, controller.lineProgress.value, 0.001f)
-        assertEquals(0.6f, controller.cometProgress.value, 0.001f)
+        assertEquals((3f / 7f), controller.lineProgress.value, 0.001f)
+        assertEquals((3f / 7f), controller.cometProgress.value, 0.001f)
         assertEquals(1f, controller.pulseProgress.value, 0.001f)
         assertEquals(0f, controller.headOvershootDp.value, 0.001f)
     }
 
     @Test
-    fun `otp normalization rejects non digits and caps length at six`() {
-        assertEquals("123456", OtpInputState.normalize("1a2 3-4٥678"))
-        assertTrue(OtpInputState.isComplete("123456"))
-        assertFalse(OtpInputState.isComplete("12345"))
-        assertFalse(OtpInputState.isComplete("12345a"))
+    fun `otp normalization rejects non digits and caps length at eight`() {
+        assertEquals("12345678", OtpInputState.normalize("1a2 3-4٥678"))
+        assertTrue(OtpInputState.isComplete("12345678"))
+        assertFalse(OtpInputState.isComplete("1234567"))
+        assertFalse(OtpInputState.isComplete("1234567a"))
     }
 }
