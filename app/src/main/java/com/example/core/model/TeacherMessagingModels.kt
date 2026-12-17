@@ -20,6 +20,10 @@ data class TeacherMessageThreadDto(
     val status: String = "open",
     @SerialName("last_message_preview") val lastMessagePreview: String? = null,
     @SerialName("last_message_at") val lastMessageAt: String? = null,
+    @SerialName("recipient_type") val recipientType: String = "PARENT",
+    @SerialName("parent_participant_id") val parentParticipantId: String? = null,
+    @SerialName("student_participant_id") val studentParticipantId: String? = null,
+    @SerialName("allow_student_participation") val allowStudentParticipation: Boolean = false,
 )
 
 @Serializable
@@ -56,8 +60,24 @@ data class TeacherMessageThread(
     val lastMessageAt: String,
     val messages: List<TeacherChatMessage> = emptyList(),
     val lastMessageAtEpochMillis: Long? = null,
+    val recipientType: String = "PARENT",
+    val parentParticipantId: String? = null,
+    val studentParticipantId: String? = null,
+    val allowStudentParticipation: Boolean = false,
 ) {
     val isOpen: Boolean get() = status.equals("open", ignoreCase = true)
+    val isStudentConversation: Boolean get() = recipientType.equals("STUDENT", ignoreCase = true)
+    val recipientLabel: String get() = if (isStudentConversation) "محادثة الطالب" else "محادثة ولي الأمر"
+    val hasLinkedRecipient: Boolean get() = if (isStudentConversation) !studentParticipantId.isNullOrBlank() else !parentParticipantId.isNullOrBlank()
+    val canSendReply: Boolean get() = isOpen && hasLinkedRecipient && (!isStudentConversation || allowStudentParticipation)
+    val unavailableReason: String?
+        get() = when {
+            !hasLinkedRecipient && isStudentConversation -> "لا يوجد حساب طالب مرتبط حتى الآن"
+            !hasLinkedRecipient -> "لا يوجد حساب ولي أمر مرتبط حتى الآن"
+            isStudentConversation && !allowStudentParticipation -> "بانتظار موافقة ولي الأمر على تواصل الطالب"
+            !isOpen -> "هذه المحادثة مغلقة"
+            else -> null
+        }
 }
 
 data class TeacherMessageReaction(
