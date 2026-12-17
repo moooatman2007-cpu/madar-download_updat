@@ -738,6 +738,52 @@ class SupabaseHomeworkRepository(
         }
     }
 
+    override suspend fun publishLearningMaterial(
+        studentId: String,
+        title: String,
+        content: String?,
+        resourceUrl: String?,
+        shareWithGroup: Boolean,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        val teacherId = resolveActiveTeacherId()
+            ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
+        val cleanTitle = title.trim()
+        val cleanContent = content?.trim()?.takeIf { it.isNotBlank() }
+        val cleanUrl = resourceUrl?.trim()?.takeIf { it.isNotBlank() }
+        if (cleanTitle.isEmpty() || cleanTitle.length > 160) {
+            return@withContext Result.failure(IllegalArgumentException("عنوان المادة مطلوب وبحد أقصى 160 حرفًا."))
+        }
+        if (cleanContent == null && cleanUrl == null) {
+            return@withContext Result.failure(IllegalArgumentException("أضف شرحًا أو رابطًا للمادة."))
+        }
+        if ((cleanContent?.length ?: 0) > 5000 ||
+            (cleanUrl != null && (!cleanUrl.startsWith("https://", true) || cleanUrl.length > 2000))
+        ) {
+            return@withContext Result.failure(IllegalArgumentException("تحقق من طول المحتوى أو صحة رابط HTTPS."))
+        }
+        try {
+            SupabaseClientProvider.client.postgrest.rpc(
+                function = "create_teacher_learning_material",
+                parameters = buildJsonObject {
+                    put("p_teacher_student_id", studentId)
+                    put("p_title", cleanTitle)
+                    put("p_subject_name", JsonNull)
+                    put("p_content", cleanContent?.let(::JsonPrimitive) ?: JsonNull)
+                    put("p_resource_url", cleanUrl?.let(::JsonPrimitive) ?: JsonNull)
+                    put("p_target_type", if (shareWithGroup) "GROUP" else "STUDENT")
+                },
+            ).decodeAs<String>()
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء نشر المادة."))
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     override suspend fun createSignedHomeworkSubmissionUrl(
         studentId: String,
         submissionId: String,
