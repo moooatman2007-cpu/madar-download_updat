@@ -18,11 +18,14 @@ object TeacherProfileSubjects {
         structuredSubjects: List<String>,
         legacySubject: String?
     ): TeacherProfileSubjectSelection {
-        val saved = structuredSubjects
+        val rawSaved = structuredSubjects
             .map(String::trim)
             .filter(String::isNotEmpty)
             .distinct()
             .ifEmpty { parseTeacherSubjects(legacySubject) }
+        val saved = rawSaved.map { subject ->
+            StageSubjectCatalog.canonicalSubjectId(educationalStage, subject) ?: subject
+        }.distinct()
 
         val catalogIds = StageSubjectCatalog.getCatalogSubjectIds(educationalStage).toSet()
         if (saved.isEmpty()) {
