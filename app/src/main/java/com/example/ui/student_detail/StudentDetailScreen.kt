@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -81,6 +84,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.auth.AccountSessionManager
+import com.example.core.model.TeacherMessageThread
 import com.example.data.security.SupabaseTeacherReauthenticator
 import com.example.ui.components.DeleteConfirmationBottomSheet
 import com.example.ui.components.OnlineStatusStateView
@@ -114,6 +118,7 @@ fun StudentDetailScreen(
     studentId: String,
     onNavigateBack: () -> Unit,
     onNavigateToEdit: (String) -> Unit,
+    onNavigateToMessageThread: (String) -> Unit = {},
     viewModel: StudentDetailViewModel = viewModel(),
     modifier: Modifier = Modifier
 ) {
@@ -365,6 +370,10 @@ fun StudentDetailScreen(
                             onAssignGroup = viewModel::assignGroup,
                             onNavigateToEdit = onNavigateToEdit
                         )
+                    }
+
+                    item(key = "student_contact_channels") {
+                        StudentMessagingChannelsCard(threads = uiState.messageThreads, isLoading = uiState.isLoadingMessageThreads, error = uiState.messageThreadsError, onOpenThread = onNavigateToMessageThread, onRetry = { viewModel.loadMessageThreads(student.studentId) })
                     }
 
                     stickyHeader(key = "detail_tabs_sticky") {
@@ -1008,6 +1017,42 @@ fun StudentDetailScreen(
                 TextButton(onClick = { viewModel.dismissStudentRegistrationInvitation() }) { Text("إغلاق") }
             },
         )
+    }
+}
+
+@Composable
+private fun StudentMessagingChannelsCard(threads: List<TeacherMessageThread>, isLoading: Boolean, error: String?, onOpenThread: (String) -> Unit, onRetry: () -> Unit) {
+    val parentThread = threads.firstOrNull { !it.isStudentConversation }
+    val studentThread = threads.firstOrNull { it.isStudentConversation }
+    Surface(modifier = Modifier.fillMaxWidth().testTag("student_messaging_channels"), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)), tonalElevation = 1.dp) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("التواصل", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("محادثتان منفصلتان: مع الطالب ومع ولي الأمر", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (isLoading) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else TextButton(onClick = onRetry) { Text("تحديث") }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            StudentMessagingChannelRow("محادثة ولي الأمر", parentThread?.let { it.unavailableReason ?: it.lastMessagePreview } ?: "لا توجد قناة ولي أمر مرتبطة بمدار فاملي", parentThread != null, { parentThread?.let { onOpenThread(it.id) } }, "student_parent_chat")
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            StudentMessagingChannelRow("محادثة الطالب", studentThread?.let { it.unavailableReason ?: it.lastMessagePreview } ?: "لا يوجد حساب طالب مرتبط بمدار فاملي", studentThread != null, { studentThread?.let { onOpenThread(it.id) } }, "student_direct_chat")
+        }
+    }
+}
+
+@Composable
+private fun StudentMessagingChannelRow(title: String, subtitle: String, isAvailable: Boolean, onClick: () -> Unit, tag: String) {
+    Row(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(enabled = isAvailable, onClick = onClick).testTag(tag).padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.size(42.dp)) {
+            Box(contentAlignment = Alignment.Center) { Icon(Icons.Default.ChatBubbleOutline, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer) }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = if (isAvailable) "فتح $title" else "غير متاح", tint = if (isAvailable) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
     }
 }
 
