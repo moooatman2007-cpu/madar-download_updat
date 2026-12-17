@@ -93,7 +93,7 @@ class EmailSignupOtpTest {
 
     private fun prepareSignup(viewModel: AuthViewModel, email: String = "teacher@madar.app") {
         viewModel.onRegFullNameChange("أ. محمود أحمد")
-        viewModel.onRegPhoneChange("01012345678")
+        viewModel.onRegPhoneChange("0101234567878")
         assertTrue(viewModel.nextRegistrationStep())
 
         viewModel.onRegStageSelected(EducationalStages.SECONDARY)
@@ -135,7 +135,7 @@ class EmailSignupOtpTest {
         assertEquals("teacher@madar.app", viewModel.pendingVerificationEmail.value)
         assertEquals("", viewModel.verificationCode.value)
         assertEquals(AuthState.LoggedOut, viewModel.authState.value)
-        assertTrue(viewModel.successMessage.value.orEmpty().contains("6 أرقام"))
+        assertTrue(viewModel.successMessage.value.orEmpty().contains("8 أرقام"))
     }
 
     @Test
@@ -147,8 +147,8 @@ class EmailSignupOtpTest {
         viewModel.submitRegistration {}
         advanceUntilIdle()
 
-        viewModel.onVerificationCodeChange("١٢٣٤٥٦")
-        assertEquals("123456", viewModel.verificationCode.value)
+        viewModel.onVerificationCodeChange("١٢٣٤٥٦٧٨")
+        assertEquals("12345678", viewModel.verificationCode.value)
 
         var successCount = 0
         viewModel.verifySignupEmail { successCount++ }
@@ -158,7 +158,7 @@ class EmailSignupOtpTest {
 
         assertEquals(1, gateway.verifyCalls.get())
         assertEquals("teacher@madar.app", gateway.verifiedEmail)
-        assertEquals("123456", gateway.verifiedToken)
+        assertEquals("12345678", gateway.verifiedToken)
         assertEquals(1, teardownCalls.get())
         assertEquals(1, successCount)
         assertTrue(viewModel.emailVerificationVerified.value)
@@ -192,7 +192,7 @@ class EmailSignupOtpTest {
         viewModel.submitRegistration {}
         advanceUntilIdle()
 
-        viewModel.onVerificationCodeChange("123456")
+        viewModel.onVerificationCodeChange("12345678")
         viewModel.verifySignupEmail {}
         advanceUntilIdle()
 
@@ -220,12 +220,12 @@ class EmailSignupOtpTest {
     }
 
     @Test
-    fun `OTP normalization accepts Arabic and Persian digits and caps at six`() {
-        assertEquals("012345", OtpInputState.normalize("٠١۲۳۴۵xyz6789"))
-        assertEquals("123456", OtpInputState.normalize("123456789", maxLength = 6))
-        assertTrue(OtpInputState.isComplete("123456"))
-        assertFalse(OtpInputState.isComplete("12345"))
-        assertFalse(OtpInputState.isComplete("12345x"))
+    fun `OTP normalization accepts Arabic and Persian digits and caps at eight`() {
+        assertEquals("01234567", OtpInputState.normalize("٠١۲۳۴۵xyz6789"))
+        assertEquals("12345678", OtpInputState.normalize("12345678789", maxLength = SIGNUP_EMAIL_OTP_LENGTH))
+        assertTrue(OtpInputState.isComplete("12345678"))
+        assertFalse(OtpInputState.isComplete("1234567"))
+        assertFalse(OtpInputState.isComplete("1234567x"))
     }
 
     @Test
@@ -235,7 +235,7 @@ class EmailSignupOtpTest {
         prepareSignup(viewModel)
         viewModel.submitRegistration {}
         advanceUntilIdle()
-        viewModel.onVerificationCodeChange("123456")
+        viewModel.onVerificationCodeChange("12345678")
         viewModel.verifySignupEmail {}
         advanceUntilIdle()
 
