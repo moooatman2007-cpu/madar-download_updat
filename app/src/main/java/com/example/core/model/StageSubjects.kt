@@ -282,6 +282,36 @@ object StageSubjectCatalog {
         return getSubjectsForStage(stage, includeOtherOption = false).map { it.id }
     }
 
+    /**
+     * Maps labels saved by older Madar versions to the current stage catalog.
+     * Unknown or stage-incompatible values remain custom; they are never guessed.
+     */
+    fun canonicalSubjectId(stage: String?, subject: String?): String? {
+        if (subject.isNullOrBlank()) return null
+        val catalogIds = getCatalogSubjectIds(stage)
+        val normalized = EducationalStages.normalizeArabic(subject)
+        catalogIds.firstOrNull {
+            EducationalStages.normalizeArabic(it) == normalized
+        }?.let { return it }
+
+        val alias = when (normalized) {
+            EducationalStages.normalizeArabic("قرآن كريم") -> "التربية الدينية والقرآن الكريم"
+            EducationalStages.normalizeArabic("لغة عربية") -> "اللغة العربية"
+            EducationalStages.normalizeArabic("رياضيات") -> "الرياضيات"
+            EducationalStages.normalizeArabic("علوم") -> "العلوم"
+            EducationalStages.normalizeArabic("دراسات اجتماعية") -> "الدراسات الاجتماعية"
+            EducationalStages.normalizeArabic("لغة إنجليزية") -> {
+                if (canonicalStageId(stage) == EducationalStages.SECONDARY) {
+                    "اللغة الأجنبية الأولى"
+                } else {
+                    "اللغة الإنجليزية"
+                }
+            }
+            else -> return null
+        }
+        return alias.takeIf { it in catalogIds }
+    }
+
     fun isSubjectAllowedForStage(stage: String?, subjectId: String?): Boolean {
         if (subjectId.isNullOrBlank()) return false
         return getSubjectsForStage(stage, includeOtherOption = true)
