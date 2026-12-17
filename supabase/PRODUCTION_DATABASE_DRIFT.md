@@ -1,4 +1,4 @@
-# Production Database Drift and Baseline Strategy
+# Production Database Drift and Baseline Strategy\n\n## Follow-up inventory — 17 December 2026\n\nA read-only inventory after the teacher subject work found **167 registered migrations**, with the latest production version `20261217033242` for `20261217032600_teacher_structured_subjects`. The repository now contains 24 active SQL source files; this remains an incomplete rebuild chain, so the existing production safety restrictions still apply.\n\nThe structured-subject migration is applied. It adds `public.teachers.subjects text[]`, preserves `public.teachers.subject`, adds synchronization triggers, and backfills only from recorded teacher/Auth subject metadata. Post-migration counts: 7 teacher rows, 1 with a structured subject, 6 still missing a reliable subject source, and 0 remaining backfill candidates. The six incomplete records are not auto-filled with guessed data; the updated profile screen prompts those teachers to select their subjects.\n
 
 **Supabase project:** `oknpfsvmopdsgsfbbdcs` (TeacherHub)
 
