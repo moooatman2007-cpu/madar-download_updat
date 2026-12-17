@@ -266,6 +266,8 @@ class AuthViewModel @JvmOverloads constructor(
     // Successful OTP verification creates a Supabase session. Keep it alive while the
     // activation RPC is retried, then route into the app after the success animation.
     private var otpAcceptedPendingActivation: Boolean = false
+    private val _otpActivationPending = MutableStateFlow(false)
+    val otpActivationPending: StateFlow<Boolean> = _otpActivationPending.asStateFlow()
     private var verifiedSignupUserId: String? = null
     private var verifiedSignupEmail: String? = null
 
@@ -920,7 +922,7 @@ class AuthViewModel @JvmOverloads constructor(
     }
 
     fun onVerificationCodeChange(value: String) {
-        if (_emailVerificationVerified.value || _isLoading.value) return
+        if (_emailVerificationVerified.value || _isLoading.value || otpAcceptedPendingActivation) return
         val normalized = OtpInputState.normalize(value, maxLength = OtpInputState.DEFAULT_LENGTH)
         val changed = normalized != _verificationCode.value
         _verificationCode.value = normalized
@@ -968,6 +970,7 @@ class AuthViewModel @JvmOverloads constructor(
                 if (!otpAcceptedPendingActivation) {
                     authGateway.verifySignupEmailOtp(email, token)
                     otpAcceptedPendingActivation = true
+                    _otpActivationPending.value = true
                 }
 
                 authGateway.activateTeacherAfterEmailConfirmation()
@@ -1083,6 +1086,7 @@ class AuthViewModel @JvmOverloads constructor(
         _otpFeedbackKind.value = OtpFeedbackKind.NONE
         _resendAvailableAtMs.value = 0L
         otpAcceptedPendingActivation = false
+        _otpActivationPending.value = false
         verifiedSignupUserId = null
         verifiedSignupEmail = null
 
