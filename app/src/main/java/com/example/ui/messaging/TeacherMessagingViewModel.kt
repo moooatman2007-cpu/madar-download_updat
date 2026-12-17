@@ -2,25 +2,46 @@ package com.example.ui.messaging
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.Grade
+import com.example.core.model.Group
+import com.example.core.model.Student
 import com.example.core.model.TeacherChatMessage
 import com.example.core.model.TeacherChatTimeFormatter
+import com.example.core.model.TeacherMessageAttachment
 import com.example.core.model.TeacherMessageThread
 import com.example.data.SupabaseClientProvider
 import com.example.data.TeacherChatRealtimeObserver
+import com.example.data.auth.AccountSessionManager
+import com.example.data.repository.GradeRepository
+import com.example.data.repository.GroupRepository
+import com.example.data.repository.RepositoryProvider
+import com.example.data.repository.StudentRepository
+import com.example.data.repository.TeacherMessagingDataSource
 import com.example.data.repository.TeacherMessagingRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 import java.util.UUID
 
 data class TeacherMessagingUiState(
     val threads: List<TeacherMessageThread> = emptyList(),
+    val visibleThreads: List<TeacherMessageThread> = emptyList(),
     val selectedThread: TeacherMessageThread? = null,
+    val grades: List<Grade> = emptyList(),
+    val groups: List<Group> = emptyList(),
+    val filteredGroups: List<Group> = emptyList(),
+    val students: List<Student> = emptyList(),
+    val searchQuery: String = "",
+    val filterMode: MessagingFilterMode = MessagingFilterMode.ALL,
+    val selectedGradeId: String? = null,
+    val selectedGroupId: String? = null,
+    val activeFilterLabel: String = "الكل",
+    val activeFilterTotalStudents: Int = 0,
     val isLoading: Boolean = false,
     val isSending: Boolean = false,
     val selectedAttachment: TeacherMessageAttachment? = null,
@@ -34,37 +55,146 @@ data class TeacherMessagingUiState(
     val broadcastSummary: String? = null,
 )
 
-class TeacherMessagingViewModel(
-    private val repository: TeacherMessagingRepository = TeacherMessagingRepository(),
+class TeacherMessagingViewModel @JvmOverloads constructor(
+    private val repository: TeacherMessagingDataSource = TeacherMessagingRepository(),
+    private val studentRepository: StudentRepository = RepositoryProvider.studentRepository,
+    private val gradeRepository: GradeRepository = RepositoryProvider.gradeRepository,
+    private val groupRepository: GroupRepository = RepositoryProvider.groupRepository,
+    private val teacherIdProvider: suspend () -> String? = {
+        AccountSessionManager.getActiveTeacherId()?.takeIf { it.isNotBlank() }
+            ?: runCatching { RepositoryProvider.teacherRepository.fetchCurrentTeacher()?.id }
+                .getOrNull()?.takeIf { it.isNotBlank() }
+            ?: SupabaseClientProvider.mockTeacherId?.takeIf { it.isNotBlank() }
+    },
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(TeacherMessagingUiState())
     val uiState: StateFlow<TeacherMessagingUiState> = _uiState.asStateFlow()
+
     private var sessionGeneration: Long = 0L
+    private var rawThreads: List<TeacherMessageThread> = emptyList()
+    private var rawStudents: List<Student> = emptyList()
+    private var rawGrades: List<Grade> = emptyList()
+    private var rawGroups: List<Group> = emptyList()
+    private var observedTeacherId: String? = null
+    private var catalogJob: Job? = null
+    private var groupObserveJob: Job? = null
+    private var catalogRefreshedOnce: Boolean = false
+
+    private var realtimeThreadId: String? = null
+    private var realtimeJob: Job? = null
+    private var threadRefreshJob: Job? = null
 
     fun clearSession() {
         sessionGeneration += 1L
+        catalogJob?.cancel()
+        catalogJob = null
+        groupObserveJob?.cancel()
+        groupObserveJob = null
+        realtimeJob?.cancel()
+        realtimeJob = null
+        threadRefreshJob?.cancel()
+        threadRefreshJob = null
+        realtimeThreadId = null
+        observedTeacherId = null
+        catalogRefreshedOnce = false
+        rawThreads = emptyList()
+        rawStudents = emptyList()
+        rawGrades = emptyList()
+        rawGroups = emptyList()
         _uiState.value = TeacherMessagingUiState()
     }
 
+    private fun startCatalogObservationIfNeeded(forceRefresh: Boolean = false) {
+        val generation = sessionGeneration
+        if (catalogJob == null || catalogJob?.isActive != true) {
+            catalogJob = viewModelScope.launch {
+                launch {
+                    studentRepository.getStudents()
+                        .catch { emit(emptyList()) }
+                        .collect { students ->
+                            if (generation != sessionGeneration) return@collect
+                            rawStudents = students
+                            _uiState.update { reconcileState(it) }
+                        }
+                }
+                launch {
+                    gradeRepository.getGrades()
+                        .catch { emit(emptyList()) }
+                        .collect { grades ->
+                            if (generation != sessionGeneration) return@collect
+                            rawGrades = grades
+                            _uiState.update { reconcileState(it) }
+                        }
+                }
+                launch {
+                    ensureGroupObservation(generation, forceRefresh = forceRefresh || !catalogRefreshedOnce)
+                }
+            }
+        } else if (forceRefresh || !catalogRefreshedOnce) {
+            viewModelScope.launch {
+                ensureGroupObservation(generation, forceRefresh = true)
+            }
+        }
+
+        if (forceRefresh || !catalogRefreshedOnce) {
+            catalogRefreshedOnce = true
+            viewModelScope.launch {
+                runCatching { gradeRepository.refreshGradesResult() }
+            }
+            viewModelScope.launch {
+                runCatching { studentRepository.refreshStudents() }
+            }
+        }
+    }
+
+    private suspend fun ensureGroupObservation(generation: Long, forceRefresh: Boolean) {
+        val teacherId = runCatching { teacherIdProvider() }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        if (generation != sessionGeneration) return
+        if (observedTeacherId != teacherId || groupObserveJob == null || groupObserveJob?.isActive != true) {
+            observedTeacherId = teacherId
+            groupObserveJob?.cancel()
+            groupObserveJob = viewModelScope.launch {
+                groupRepository.observeGroups(teacherId)
+                    .catch { emit(emptyList()) }
+                    .collect { groups ->
+                        if (generation != sessionGeneration) return@collect
+                        rawGroups = groups
+                        _uiState.update { reconcileState(it) }
+                    }
+            }
+        }
+        if (forceRefresh) {
+            viewModelScope.launch {
+                runCatching { groupRepository.refreshGroups(teacherId) }
+            }
+        }
+    }
+
     fun loadInbox() {
-        if (_uiState.value.isLoading) return
+        loadInboxInternal(forceCatalogRefresh = false)
+    }
+
+    fun refreshInbox() {
+        loadInboxInternal(forceCatalogRefresh = true)
+    }
+
+    private fun loadInboxInternal(forceCatalogRefresh: Boolean) {
+        val currentState = _uiState.value
+        if (currentState.isLoading || currentState.isBroadcasting) return
+        startCatalogObservationIfNeeded(forceRefresh = forceCatalogRefresh)
         val generation = sessionGeneration
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
         viewModelScope.launch {
             repository.getInbox()
                 .onSuccess { threads ->
                     if (generation != sessionGeneration) return@launch
+                    if (_uiState.value.isBroadcasting) {
+                        _uiState.update { it.copy(isLoading = false) }
+                        return@launch
+                    }
+                    rawThreads = threads
                     _uiState.update { current ->
-                        val selectedId = current.selectedThread?.id
-                        current.copy(
-                            threads = threads,
-                            selectedThread = selectedId?.let { id -> threads.firstOrNull { it.id == id } }
-                                ?: current.selectedThread,
-                            selectedThreadIds = current.selectedThreadIds.intersect(
-                                TeacherMessagingBulkSelection.openThreadIds(threads)
-                            ),
-                            isLoading = false,
-                        )
+                        reconcileState(current.copy(isLoading = false))
                     }
                 }
                 .onFailure { error ->
@@ -79,18 +209,108 @@ class TeacherMessagingViewModel(
         }
     }
 
+    fun onSearchQueryChange(query: String) {
+        if (_uiState.value.isBroadcasting) return
+        _uiState.update { current ->
+            reconcileState(
+                current.copy(
+                    searchQuery = query,
+                    broadcastSummary = null,
+                )
+            )
+        }
+    }
+
+    fun onFilterModeSelected(mode: MessagingFilterMode) {
+        if (_uiState.value.isBroadcasting) return
+        _uiState.update { current ->
+            val updated = when (mode) {
+                MessagingFilterMode.ALL -> current.copy(
+                    filterMode = MessagingFilterMode.ALL,
+                    selectedGradeId = null,
+                    selectedGroupId = null,
+                    broadcastSummary = null,
+                )
+                MessagingFilterMode.GRADE -> {
+                    val sortedGrades = sortedGrades()
+                    val resolvedGradeId = current.selectedGradeId
+                        ?.takeIf { id -> sortedGrades.any { it.id == id } }
+                        ?: sortedGrades.firstOrNull()?.id
+                    current.copy(
+                        filterMode = MessagingFilterMode.GRADE,
+                        selectedGradeId = resolvedGradeId,
+                        selectedGroupId = null,
+                        broadcastSummary = null,
+                    )
+                }
+                MessagingFilterMode.GROUP -> {
+                    val sortedGrades = sortedGrades()
+                    val resolvedGradeId = current.selectedGradeId
+                        ?.takeIf { id -> sortedGrades.any { it.id == id } }
+                    val candidateGroups = groupsForGrade(resolvedGradeId)
+                    val resolvedGroupId = current.selectedGroupId
+                        ?.takeIf { id -> candidateGroups.any { it.id == id } }
+                        ?: candidateGroups.firstOrNull()?.id
+                    current.copy(
+                        filterMode = MessagingFilterMode.GROUP,
+                        selectedGradeId = resolvedGradeId,
+                        selectedGroupId = resolvedGroupId,
+                        broadcastSummary = null,
+                    )
+                }
+            }
+            reconcileState(updated)
+        }
+    }
+
+    fun onGradeSelected(gradeId: String?) {
+        if (_uiState.value.isBroadcasting) return
+        _uiState.update { current ->
+            val candidateGroups = groupsForGrade(gradeId)
+            val resolvedGroupId = if (current.filterMode == MessagingFilterMode.GROUP) {
+                current.selectedGroupId?.takeIf { id -> candidateGroups.any { it.id == id } }
+                    ?: candidateGroups.firstOrNull()?.id
+            } else {
+                null
+            }
+            reconcileState(
+                current.copy(
+                    selectedGradeId = gradeId,
+                    selectedGroupId = resolvedGroupId,
+                    broadcastSummary = null,
+                )
+            )
+        }
+    }
+
+    fun onGroupSelected(groupId: String) {
+        if (_uiState.value.isBroadcasting) return
+        _uiState.update { current ->
+            reconcileState(
+                current.copy(
+                    filterMode = MessagingFilterMode.GROUP,
+                    selectedGroupId = groupId,
+                    broadcastSummary = null,
+                )
+            )
+        }
+    }
+
     fun openThread(threadId: String) {
+        startCatalogObservationIfNeeded(forceRefresh = false)
         val generation = sessionGeneration
         _uiState.update { it.copy(isLoading = true, errorMessage = null) }
         viewModelScope.launch {
             repository.getThread(threadId)
                 .onSuccess { thread ->
                     if (generation != sessionGeneration) return@launch
+                    rawThreads = rawThreads.upsert(thread)
                     _uiState.update { current ->
-                        current.copy(
-                            threads = current.threads.upsert(thread),
-                            selectedThread = thread,
-                            isLoading = false,
+                        reconcileState(
+                            current.copy(
+                                selectedThread = thread,
+                                isLoading = false,
+                            )
                         )
                     }
                 }
@@ -106,19 +326,18 @@ class TeacherMessagingViewModel(
         }
     }
 
-    private var realtimeThreadId: String? = null
-    private var realtimeJob: Job? = null
-    private var threadRefreshJob: Job? = null
-
     private fun updateThread(threadId: String, transform: (TeacherMessageThread) -> TeacherMessageThread) {
         _uiState.update { current ->
             val thread = current.selectedThread?.takeIf { it.id == threadId }
+                ?: rawThreads.firstOrNull { it.id == threadId }
                 ?: current.threads.firstOrNull { it.id == threadId }
                 ?: return@update current
             val updated = transform(thread)
-            current.copy(
-                threads = current.threads.upsert(updated),
-                selectedThread = if (current.selectedThread?.id == threadId) updated else current.selectedThread,
+            rawThreads = rawThreads.upsert(updated)
+            reconcileState(
+                current.copy(
+                    selectedThread = if (current.selectedThread?.id == threadId) updated else current.selectedThread,
+                )
             )
         }
     }
@@ -144,7 +363,7 @@ class TeacherMessagingViewModel(
     }
 
     fun refreshThread(threadId: String) {
-        val currentThread = _uiState.value.selectedThread?.takeIf { it.id == threadId }
+        _uiState.value.selectedThread?.takeIf { it.id == threadId }
             ?: _uiState.value.threads.firstOrNull { it.id == threadId }
             ?: return
         threadRefreshJob?.cancel()
@@ -183,7 +402,6 @@ class TeacherMessagingViewModel(
                         _uiState.update { it.copy(errorMessage = error.message ?: "تعذر حفظ التفاعل.") }
                     }
                 }
-            // Realtime updates the current thread after the RPC; avoid a second history read.
         }
     }
 
@@ -324,40 +542,44 @@ class TeacherMessagingViewModel(
     }
 
     fun toggleThreadSelection(threadId: String) {
-        val eligible = TeacherMessagingBulkSelection.openThreadIds(_uiState.value.threads)
-        _uiState.update { current ->
-            current.copy(
+        val current = _uiState.value
+        if (current.isBroadcasting) return
+        val eligible = TeacherMessagingBulkSelection.openThreadIds(current.visibleThreads)
+        _uiState.update { state ->
+            state.copy(
                 selectedThreadIds = TeacherMessagingBulkSelection.toggle(
-                    current.selectedThreadIds,
+                    state.selectedThreadIds,
                     threadId,
-                    eligible
+                    eligible,
                 ),
-                broadcastSummary = null
+                broadcastSummary = null,
             )
         }
     }
 
     fun toggleSelectAllOpenThreads() {
-        val eligible = TeacherMessagingBulkSelection.openThreadIds(_uiState.value.threads)
-        _uiState.update { current ->
-            current.copy(
+        val current = _uiState.value
+        if (current.isBroadcasting) return
+        val eligible = TeacherMessagingBulkSelection.openThreadIds(current.visibleThreads)
+        _uiState.update { state ->
+            state.copy(
                 selectedThreadIds = TeacherMessagingBulkSelection.toggleAllOpen(
-                    current.selectedThreadIds,
-                    eligible
+                    state.selectedThreadIds,
+                    eligible,
                 ),
-                broadcastSummary = null
+                broadcastSummary = null,
             )
         }
     }
 
     fun clearThreadSelection() {
+        if (_uiState.value.isBroadcasting) return
         _uiState.update { it.copy(selectedThreadIds = emptySet(), broadcastSummary = null) }
     }
 
     /**
-     * Sends a separate teacher-authorized reply into every selected open thread.
-     * Each reply keeps the repository's encrypted outbox and idempotency protections,
-     * so offline recipients are queued rather than reported as delivered.
+     * Sends a separate teacher-authorized reply into every selected, visible, open thread.
+     * Hidden threads are never targeted; failed threads stay selected for retry.
      */
     fun sendBroadcast(body: String) {
         val message = body.trim()
@@ -367,7 +589,7 @@ class TeacherMessagingViewModel(
         }
         val current = _uiState.value
         if (current.isBroadcasting) return
-        val targets = current.threads.filter { thread ->
+        val targets = current.visibleThreads.filter { thread ->
             thread.id in current.selectedThreadIds && thread.isOpen
         }
         if (targets.isEmpty()) {
@@ -382,7 +604,7 @@ class TeacherMessagingViewModel(
                 broadcastProgress = 0,
                 broadcastTotal = targets.size,
                 broadcastSummary = null,
-                errorMessage = null
+                errorMessage = null,
             )
         }
 
@@ -391,6 +613,7 @@ class TeacherMessagingViewModel(
             var queuedOffline = 0
             var failed = 0
             val failedIds = linkedSetOf<String>()
+            val remainingSelected = targets.map { it.id }.toMutableSet()
             val nowMillis = System.currentTimeMillis()
             val formattedNow = TeacherChatTimeFormatter.formatMessageTime(nowMillis, fallbackRaw = "الآن")
 
@@ -399,11 +622,12 @@ class TeacherMessagingViewModel(
                 val result = repository.sendReply(thread.id, message)
                 result.onSuccess { messageId ->
                     if (messageId.startsWith("queued:")) queuedOffline++ else sentNow++
+                    remainingSelected.remove(thread.id)
                     updateThread(thread.id) { latest ->
                         latest.copy(
                             lastMessagePreview = message,
                             lastMessageAt = formattedNow,
-                            lastMessageAtEpochMillis = nowMillis
+                            lastMessageAtEpochMillis = nowMillis,
                         )
                     }
                 }.onFailure {
@@ -413,7 +637,7 @@ class TeacherMessagingViewModel(
                 _uiState.update {
                     it.copy(
                         broadcastProgress = index + 1,
-                        selectedThreadIds = if (failedIds.isEmpty()) it.selectedThreadIds else failedIds
+                        selectedThreadIds = remainingSelected.toSet(),
                     )
                 }
             }
@@ -426,17 +650,124 @@ class TeacherMessagingViewModel(
                 if (failed > 0) append("، وفشل الإرسال إلى $failed محادثات (ما زالت محددة لإعادة المحاولة)")
                 append(".")
             }
-            _uiState.update {
-                it.copy(
-                    isBroadcasting = false,
-                    broadcastProgress = targets.size,
-                    broadcastTotal = targets.size,
-                    selectedThreadIds = failedIds,
-                    broadcastSummary = summary,
-                    errorMessage = if (failed > 0) "بعض الرسائل لم تُرسل. راجع المحادثات المحددة ثم أعد المحاولة." else null
+            _uiState.update { state ->
+                reconcileState(
+                    state.copy(
+                        isBroadcasting = false,
+                        broadcastProgress = targets.size,
+                        broadcastTotal = targets.size,
+                        selectedThreadIds = failedIds,
+                        broadcastSummary = summary,
+                        errorMessage = if (failed > 0) {
+                            "بعض الرسائل لم تُرسل. راجع المحادثات المحددة ثم أعد المحاولة."
+                        } else null,
+                    )
                 )
             }
         }
+    }
+
+    private fun activeStudents(): List<Student> =
+        rawStudents.filter { it.deletedAt.isNullOrBlank() }
+
+    private fun sortedGrades(): List<Grade> =
+        rawGrades.sortedWith(compareBy<Grade> { it.displayOrder }.thenBy { it.name })
+
+    private fun sortedGroups(activeStudents: List<Student>): List<Group> =
+        rawGroups
+            .filter { group -> group.active || activeStudents.any { it.groupId == group.id } }
+            .sortedBy { it.name }
+
+    private fun groupsForGrade(gradeId: String?): List<Group> {
+        val groups = sortedGroups(activeStudents())
+        return if (gradeId.isNullOrBlank()) groups else groups.filter { it.gradeId == gradeId }
+    }
+
+    private fun reconcileState(current: TeacherMessagingUiState): TeacherMessagingUiState {
+        val activeStudents = activeStudents()
+        val grades = sortedGrades()
+        val allGroups = sortedGroups(activeStudents)
+
+        val enrichedThreads = TeacherMessagingBulkSelection.enrichThreads(
+            threads = rawThreads,
+            students = activeStudents,
+            grades = grades,
+            groups = allGroups,
+        )
+
+        val resolvedGradeId = when (current.filterMode) {
+            MessagingFilterMode.ALL -> null
+            MessagingFilterMode.GRADE -> {
+                current.selectedGradeId?.takeIf { id -> grades.any { it.id == id } }
+                    ?: grades.firstOrNull()?.id
+            }
+            MessagingFilterMode.GROUP -> {
+                current.selectedGradeId?.takeIf { id -> grades.any { it.id == id } }
+            }
+        }
+
+        val filteredGroups = if (resolvedGradeId != null) {
+            allGroups.filter { it.gradeId == resolvedGradeId }
+        } else {
+            allGroups
+        }
+
+        val resolvedGroupId = when (current.filterMode) {
+            MessagingFilterMode.GROUP -> {
+                current.selectedGroupId?.takeIf { id -> filteredGroups.any { it.id == id } }
+                    ?: filteredGroups.firstOrNull()?.id
+            }
+            else -> null
+        }
+
+        val visibleThreads = TeacherMessagingBulkSelection.filterThreads(
+            threads = enrichedThreads,
+            filterMode = current.filterMode,
+            selectedGradeId = resolvedGradeId,
+            selectedGroupId = resolvedGroupId,
+            query = current.searchQuery,
+        )
+
+        val nextSelectedThreadIds = if (current.isBroadcasting) {
+            current.selectedThreadIds
+        } else {
+            TeacherMessagingBulkSelection.pruneSelection(current.selectedThreadIds, visibleThreads)
+        }
+
+        val activeFilterLabel = when (current.filterMode) {
+            MessagingFilterMode.ALL -> "الكل"
+            MessagingFilterMode.GRADE -> grades.firstOrNull { it.id == resolvedGradeId }?.name ?: "الصف"
+            MessagingFilterMode.GROUP -> filteredGroups.firstOrNull { it.id == resolvedGroupId }?.name ?: "المجموعة"
+        }
+
+        val activeFilterTotalStudents = when (current.filterMode) {
+            MessagingFilterMode.ALL -> activeStudents.size
+            MessagingFilterMode.GRADE -> {
+                if (resolvedGradeId == null) 0 else activeStudents.count { it.gradeId == resolvedGradeId }
+            }
+            MessagingFilterMode.GROUP -> {
+                if (resolvedGroupId == null) 0 else activeStudents.count { it.groupId == resolvedGroupId }
+            }
+        }
+
+        val updatedSelectedThread = current.selectedThread?.let { selected ->
+            enrichedThreads.firstOrNull { it.id == selected.id }?.copy(messages = selected.messages) ?: selected
+        }
+
+        return current.copy(
+            threads = enrichedThreads,
+            visibleThreads = visibleThreads,
+            selectedThread = updatedSelectedThread,
+            grades = grades,
+            groups = allGroups,
+            filteredGroups = filteredGroups,
+            students = activeStudents,
+            selectedGradeId = resolvedGradeId,
+            selectedGroupId = resolvedGroupId,
+            activeFilterLabel = activeFilterLabel,
+            activeFilterTotalStudents = activeFilterTotalStudents,
+            selectedThreadIds = nextSelectedThreadIds,
+        )
     }
 
     private fun List<TeacherMessageThread>.upsert(thread: TeacherMessageThread): List<TeacherMessageThread> {

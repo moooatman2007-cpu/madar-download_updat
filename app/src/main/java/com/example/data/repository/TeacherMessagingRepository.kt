@@ -27,7 +27,20 @@ import kotlin.time.Duration.Companion.minutes
  * All inbox/thread permissions are rechecked by SECURITY DEFINER RPCs on the server.
  * This repository never accepts a family/student identity from the caller to widen access.
  */
-class TeacherMessagingRepository {
+interface TeacherMessagingDataSource {
+    suspend fun getInbox(): Result<List<TeacherMessageThread>>
+    suspend fun getThread(threadId: String): Result<TeacherMessageThread>
+    suspend fun getThreadMessages(threadId: String): Result<List<TeacherChatMessage>>
+    suspend fun toggleReaction(messageId: String, reaction: String): Result<Unit>
+    suspend fun sendReply(
+        threadId: String,
+        body: String,
+        attachment: TeacherMessageAttachment? = null,
+    ): Result<String>
+    suspend fun createSignedAttachmentUrl(storagePath: String): Result<String>
+}
+
+class TeacherMessagingRepository : TeacherMessagingDataSource {
     private val client get() = SupabaseClientProvider.client
 
     private suspend fun activeTeacherId(): String? {
@@ -41,7 +54,7 @@ class TeacherMessagingRepository {
         return teacher?.subject?.takeIf { it.isNotBlank() } ?: "التواصل مع الأسرة"
     }
 
-    suspend fun getInbox(): Result<List<TeacherMessageThread>> = runCatching {
+    override suspend fun getInbox(): Result<List<TeacherMessageThread>> = runCatching {
         val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
         if (TeacherChatLocalStore.getPending(teacherId).isNotEmpty()) {
             TeacherChatSyncScheduler.schedule()
@@ -69,7 +82,7 @@ class TeacherMessagingRepository {
         cached
     }
 
-    suspend fun getThread(threadId: String): Result<TeacherMessageThread> = runCatching {
+    override suspend fun getThread(threadId: String): Result<TeacherMessageThread> = runCatching {
         require(threadId.isNotBlank()) { "معرّف المحادثة غير صالح." }
         val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
 
@@ -143,7 +156,7 @@ class TeacherMessagingRepository {
     }
 
     /** Fetch only the active thread's messages/reactions; never reload the entire teacher inbox on Realtime. */
-    suspend fun getThreadMessages(threadId: String): Result<List<TeacherChatMessage>> = runCatching {
+    override suspend fun getThreadMessages(threadId: String): Result<List<TeacherChatMessage>> = runCatching {
         require(threadId.isNotBlank()) { "معرّف المحادثة غير صالح." }
         val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
         val (messages, reactionRows) = coroutineScope {
@@ -184,7 +197,7 @@ class TeacherMessagingRepository {
         cached
     }
 
-    suspend fun toggleReaction(messageId: String, reaction: String): Result<Unit> = runCatching {
+    override suspend fun toggleReaction(messageId: String, reaction: String): Result<Unit> = runCatching {
         require(messageId.isNotBlank()) { "معرّف الرسالة غير صالح." }
         val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
         client.postgrest.rpc(
@@ -198,10 +211,10 @@ class TeacherMessagingRepository {
         Unit
     }
 
-    suspend fun sendReply(
+    override suspend fun sendReply(
         threadId: String,
         body: String,
-        attachment: TeacherMessageAttachment? = null,
+        attachment: TeacherMessageAttachment?,
     ): Result<String> {
         if (body.isBlank() && attachment == null) {
             return Result.failure(IllegalArgumentException("اكتب رسالة أو أرفق ملفًا أولاً."))
@@ -312,7 +325,7 @@ class TeacherMessagingRepository {
                 }
         }
 
-    suspend fun createSignedAttachmentUrl(storagePath: String): Result<String> = runCatching {
+    override suspend fun createSignedAttachmentUrl(storagePath: String): Result<String> = runCatching {
         require(storagePath.isNotBlank() && !storagePath.contains("..")) { "مسار المرفق غير صالح." }
         activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
         client.storage.from("family-message-attachments").createSignedUrl(
