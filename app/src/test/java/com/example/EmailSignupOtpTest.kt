@@ -72,6 +72,12 @@ class EmailSignupOtpTest {
             verifiedEmail = email
             verifiedToken = token
             verifyFailure?.let { throw it }
+            sessionCreated = true
+        }
+
+        override suspend fun activateTeacherAfterEmailConfirmation() {
+            activationCalls.incrementAndGet()
+            activationFailure?.let { throw it }
         }
 
         override suspend fun resendSignupEmailOtp(email: String) {
