@@ -723,7 +723,7 @@ class SupabaseHomeworkRepository(
         ) {
             return@withContext Result.failure(IllegalArgumentException("تحقق من الدرجة والدرجة النهائية."))
         }
-        if (feedback?.length ?: 0 > 2000) {
+        if ((feedback?.length ?: 0) > 2000) {
             return@withContext Result.failure(IllegalArgumentException("ملاحظة التصحيح أطول من الحد المسموح."))
         }
         try {
