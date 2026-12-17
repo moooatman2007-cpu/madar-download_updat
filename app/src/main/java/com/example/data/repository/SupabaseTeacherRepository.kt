@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.util.Log
 import com.example.core.model.Teacher
+import com.example.core.model.parseTeacherSubjects
 import com.example.core.model.UpdateTeacherRequest
 import com.example.core.model.UpsertTeacherRequest
 import com.example.data.SupabaseClientProvider
@@ -318,7 +319,8 @@ class SupabaseTeacherRepository(
                 accountStatus = existing?.accountStatus ?: "pending",
                 planId = existing?.planId,
                 subscriptionStatus = existing?.subscriptionStatus,
-                subscriptionEndDate = existing?.subscriptionEndDate
+                subscriptionEndDate = existing?.subscriptionEndDate,
+                subjects = parseTeacherSubjects(subject)
             )
 
             localCache?.save(updated)
