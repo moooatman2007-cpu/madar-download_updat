@@ -209,7 +209,7 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
         composeRule.onNodeWithText("أمّن حسابك").assertIsDisplayed()
         composeRule.onNodeWithTag("signup_email_input").performTextInput("mahmoud@madar.edu.eg")
         composeRule.onNodeWithTag("signup_password_input").performTextInput("Strong@2026")
-        composeRule.onNodeWithTag("signup_confirm_password_input").performScrollTo().performTextInput("Strong@2026")
+        composeRule.onNodeWithTag("signup_password_rules").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
@@ -601,7 +601,7 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
         // Credentials
         composeRule.onNodeWithTag("signup_email_input").performTextInput("youssef@madar.app")
         composeRule.onNodeWithTag("signup_password_input").performTextInput("Youssef@2026")
-        composeRule.onNodeWithTag("signup_confirm_password_input").performScrollTo().performTextInput("Youssef@2026")
+        composeRule.onNodeWithTag("signup_password_rules").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("wizard_next_button").assertIsDisplayed().performClick()
         composeRule.waitForIdle()
 
