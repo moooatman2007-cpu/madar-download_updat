@@ -17,7 +17,9 @@ data class Teacher(
     @SerialName("account_status") val accountStatus: String = "pending",
     @SerialName("plan_id") val planId: String? = null,
     @SerialName("subscription_status") val subscriptionStatus: String? = null,
-    @SerialName("subscription_end_date") val subscriptionEndDate: String? = null
+    @SerialName("subscription_end_date") val subscriptionEndDate: String? = null,
+    // Structured list backed by public.teachers.subjects; subject remains the legacy display field.
+    @SerialName("subjects") val subjects: List<String> = emptyList()
 )
 
 @Serializable
