@@ -1,11 +1,28 @@
 package com.example.ui.auth
 
+import com.example.util.isOfflineOrNetworkError
+
 /**
- * Pure input normalization shared by the OTP field and its tests.
+ * High-level OTP verification outcome used by the UI and motion controller.
+ * Supabase frequently returns `otp_expired` for both wrong and expired codes,
+ * so wrong/expired are intentionally grouped into [INVALID_OR_EXPIRED].
+ */
+internal enum class OtpFeedbackKind {
+    NONE,
+    INVALID_OR_EXPIRED,
+    RATE_LIMITED,
+    OFFLINE
+}
+
+/**
+ * Pure input normalization and formatting shared by the 8-digit OTP flow and its tests.
  * Supabase expects ASCII digits; Arabic and Persian numerals are normalized here.
  */
 internal object OtpInputState {
-    fun normalize(raw: String, maxLength: Int = 6): String = buildString {
+    const val DEFAULT_LENGTH: Int = 8
+    const val RESEND_COOLDOWN_MS: Long = 60_000L
+
+    fun normalize(raw: String, maxLength: Int = DEFAULT_LENGTH): String = buildString {
         raw.forEach { char ->
             val digit = when (char) {
                 in '0'..'9' -> char
@@ -17,6 +34,36 @@ internal object OtpInputState {
         }
     }
 
-    fun isComplete(value: String, length: Int = 6): Boolean =
+    fun isComplete(value: String, length: Int = DEFAULT_LENGTH): Boolean =
         value.length == length && value.all { it in '0'..'9' }
+
+    fun maskEmail(email: String): String {
+        val trimmed = email.trim()
+        val atIndex = trimmed.indexOf('@')
+        if (atIndex <= 0 || atIndex == trimmed.lastIndex) return trimmed
+        val local = trimmed.substring(0, atIndex)
+        val domain = trimmed.substring(atIndex + 1)
+        val maskedLocal = when {
+            local.length <= 1 -> "*"
+            local.length == 2 -> "${local.first()}*"
+            else -> "${local.take(2)}${"*".repeat((local.length - 2).coerceAtMost(4))}"
+        }
+        return "$maskedLocal@$domain"
+    }
+
+    fun classifyError(error: Throwable): OtpFeedbackKind {
+        if (error.isOfflineOrNetworkError()) return OtpFeedbackKind.OFFLINE
+        val message = error.message.orEmpty().lowercase()
+        return if (
+            message.contains("rate limit") ||
+            message.contains("over_email_send_rate_limit") ||
+            message.contains("over_request_rate_limit") ||
+            message.contains("too many requests") ||
+            message.contains("429")
+        ) {
+            OtpFeedbackKind.RATE_LIMITED
+        } else {
+            OtpFeedbackKind.INVALID_OR_EXPIRED
+        }
+    }
 }

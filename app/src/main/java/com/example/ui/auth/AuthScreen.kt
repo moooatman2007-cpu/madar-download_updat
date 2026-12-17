@@ -56,6 +56,9 @@ fun AuthScreen(
     val pendingVerificationEmail by viewModel.pendingVerificationEmail.collectAsState()
     val verificationCode by viewModel.verificationCode.collectAsState()
     val emailVerificationVerified by viewModel.emailVerificationVerified.collectAsState()
+    val otpFeedbackKind by viewModel.otpFeedbackKind.collectAsState()
+    val otpErrorGeneration by viewModel.otpErrorGeneration.collectAsState()
+    val resendAvailableAtMs by viewModel.resendAvailableAtMs.collectAsState()
 
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
@@ -175,9 +178,17 @@ fun AuthScreen(
                     errorMessage = errorMessage,
                     noticeMessage = successMessage,
                     verified = emailVerificationVerified,
+                    feedbackKind = otpFeedbackKind,
+                    errorGeneration = otpErrorGeneration,
+                    resendAvailableAtMs = resendAvailableAtMs,
                     onCodeChange = viewModel::onVerificationCodeChange,
                     onVerify = { viewModel.verifySignupEmail {} },
                     onResend = viewModel::resendSignupVerificationCode,
+                    onChangeEmail = {
+                        viewModel.clearMessages()
+                        authMode = AuthMode.SIGNUP
+                    },
+                    onClearErrorCode = viewModel::clearVerificationCodeAfterError,
                     onAnimationFinished = {
                         viewModel.finishSignupEmailVerification()
                         authMode = AuthMode.LOGIN

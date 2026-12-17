@@ -253,6 +253,15 @@ class AuthViewModel @JvmOverloads constructor(
     private val _emailVerificationVerified = MutableStateFlow(false)
     val emailVerificationVerified: StateFlow<Boolean> = _emailVerificationVerified.asStateFlow()
 
+    private val _otpFeedbackKind = MutableStateFlow(OtpFeedbackKind.NONE)
+    internal val otpFeedbackKind: StateFlow<OtpFeedbackKind> = _otpFeedbackKind.asStateFlow()
+
+    private val _otpErrorGeneration = MutableStateFlow(0)
+    val otpErrorGeneration: StateFlow<Int> = _otpErrorGeneration.asStateFlow()
+
+    private val _resendAvailableAtMs = MutableStateFlow(0L)
+    val resendAvailableAtMs: StateFlow<Long> = _resendAvailableAtMs.asStateFlow()
+
     init {
         if (checkSessionOnInit) {
             checkSession()
@@ -881,7 +890,9 @@ class AuthViewModel @JvmOverloads constructor(
                 _pendingVerificationEmail.value = trimmedEmail
                 _verificationCode.value = ""
                 _emailVerificationVerified.value = false
-                _successMessage.value = "أرسلنا رمز تحقق من 6 أرقام إلى بريدك الإلكتروني. أدخله داخل مدار لتأكيد الحساب."
+                _otpFeedbackKind.value = OtpFeedbackKind.NONE
+                _resendAvailableAtMs.value = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                _successMessage.value = "أرسلنا رمز تحقق من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى بريدك الإلكتروني. أدخله داخل مدار لتأكيد الحساب."
                 onSignUpSuccess()
             } catch (e: Exception) {
                 SafeAuthLogger.logAuthError("AuthViewModel", "signUp", e)
@@ -893,15 +904,27 @@ class AuthViewModel @JvmOverloads constructor(
     }
 
     fun onVerificationCodeChange(value: String) {
-        if (_emailVerificationVerified.value) return
-        _verificationCode.value = OtpInputState.normalize(value, maxLength = 6)
-        _errorMessage.value = null
+        if (_emailVerificationVerified.value || _isLoading.value) return
+        val normalized = OtpInputState.normalize(value, maxLength = OtpInputState.DEFAULT_LENGTH)
+        val changed = normalized != _verificationCode.value
+        _verificationCode.value = normalized
+        if (changed) {
+            _errorMessage.value = null
+            _otpFeedbackKind.value = OtpFeedbackKind.NONE
+        }
+    }
+
+    fun clearVerificationCodeAfterError() {
+        if (_otpFeedbackKind.value == OtpFeedbackKind.INVALID_OR_EXPIRED) {
+            _verificationCode.value = ""
+        }
     }
 
     /**
-     * Verifies the signup code against Supabase Auth. Successful verification creates a
+     * Verifies the 8-digit signup code against Supabase Auth. Successful verification creates a
      * short-lived auth session, which is immediately torn down to preserve Madar's
-     * existing explicit-login-after-registration policy.
+     * explicit-login-after-registration policy and ensure the success seal animation finishes
+     * before navigating back to Login.
      */
     fun verifySignupEmail(onSuccess: () -> Unit) {
         if (_isLoading.value || _emailVerificationVerified.value) return
@@ -912,13 +935,14 @@ class AuthViewModel @JvmOverloads constructor(
             _errorMessage.value = "انتهت جلسة تأكيد البريد. أعد إنشاء الحساب أو اطلب رمزًا جديدًا."
             return
         }
-        if (!OtpInputState.isComplete(token, length = 6)) {
-            _errorMessage.value = "أدخل رمز التحقق المكوّن من 6 أرقام."
+        if (!OtpInputState.isComplete(token, length = OtpInputState.DEFAULT_LENGTH)) {
+            _errorMessage.value = "أدخل رمز التحقق المكوّن من ${OtpInputState.DEFAULT_LENGTH} أرقام."
             return
         }
 
         _isLoading.value = true
         _errorMessage.value = null
+        _otpFeedbackKind.value = OtpFeedbackKind.NONE
         viewModelScope.launch {
             try {
                 authGateway.verifySignupEmailOtp(email, token)
@@ -933,16 +957,35 @@ class AuthViewModel @JvmOverloads constructor(
 
                 _authState.value = AuthState.LoggedOut
                 _errorMessage.value = null
+                _otpFeedbackKind.value = OtpFeedbackKind.NONE
                 _emailVerificationVerified.value = true
                 onSuccess()
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 SafeAuthLogger.logAuthError("AuthViewModel", "verifySignupEmailOtp", e)
-                _verificationCode.value = ""
-                _errorMessage.value = SafeAuthErrorMapper.getArabicErrorMessage(
-                    e,
-                    AuthActionContext.EMAIL_CONFIRM
-                )
+                when (OtpInputState.classifyError(e)) {
+                    OtpFeedbackKind.OFFLINE -> {
+                        // Preserve entered digits on network failure; wait for manual retry.
+                        _otpFeedbackKind.value = OtpFeedbackKind.OFFLINE
+                        _errorMessage.value = "انقطع الاتصال بالإنترنت. تحقق من الشبكة واضغط «إعادة المحاولة»."
+                    }
+                    OtpFeedbackKind.RATE_LIMITED -> {
+                        // Keep digits and enforce cooldown; do not treat rate-limit as wrong code.
+                        _otpFeedbackKind.value = OtpFeedbackKind.RATE_LIMITED
+                        val cooldownUntil = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                        if (cooldownUntil > _resendAvailableAtMs.value) {
+                            _resendAvailableAtMs.value = cooldownUntil
+                        }
+                        _errorMessage.value = "تم تجاوز عدد المحاولات. انتظر قليلًا ثم حاول مرة أخرى."
+                    }
+                    OtpFeedbackKind.INVALID_OR_EXPIRED,
+                    OtpFeedbackKind.NONE -> {
+                        // Supabase often returns otp_expired for both wrong and expired codes.
+                        _otpFeedbackKind.value = OtpFeedbackKind.INVALID_OR_EXPIRED
+                        _otpErrorGeneration.value += 1
+                        _errorMessage.value = "الكود غير صحيح أو انتهت صلاحيته. تحقق من الرمز أو أعد إرسال رمز جديد."
+                    }
+                }
             } finally {
                 _isLoading.value = false
             }
@@ -951,6 +994,10 @@ class AuthViewModel @JvmOverloads constructor(
 
     fun resendSignupVerificationCode() {
         if (_isLoading.value || _emailVerificationVerified.value) return
+        val now = System.currentTimeMillis()
+        if (now < _resendAvailableAtMs.value) {
+            return
+        }
         val email = _pendingVerificationEmail.value?.trim().orEmpty()
         if (email.isBlank()) {
             _errorMessage.value = "لا يوجد بريد إلكتروني ينتظر التأكيد."
@@ -959,18 +1006,29 @@ class AuthViewModel @JvmOverloads constructor(
 
         _isLoading.value = true
         _errorMessage.value = null
+        _otpFeedbackKind.value = OtpFeedbackKind.NONE
         viewModelScope.launch {
             try {
                 authGateway.resendSignupEmailOtp(email)
                 _verificationCode.value = ""
+                _resendAvailableAtMs.value = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
                 _successMessage.value = "أرسلنا رمز تحقق جديدًا إلى بريدك الإلكتروني."
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 SafeAuthLogger.logAuthError("AuthViewModel", "resendSignupEmailOtp", e)
-                _errorMessage.value = SafeAuthErrorMapper.getArabicErrorMessage(
-                    e,
-                    AuthActionContext.EMAIL_CONFIRM
-                )
+                if (OtpInputState.classifyError(e) == OtpFeedbackKind.RATE_LIMITED) {
+                    _otpFeedbackKind.value = OtpFeedbackKind.RATE_LIMITED
+                    val cooldownUntil = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                    if (cooldownUntil > _resendAvailableAtMs.value) {
+                        _resendAvailableAtMs.value = cooldownUntil
+                    }
+                    _errorMessage.value = "تم تجاوز عدد محاولات الإرسال. انتظر قليلًا ثم حاول مرة أخرى."
+                } else {
+                    _errorMessage.value = SafeAuthErrorMapper.getArabicErrorMessage(
+                        e,
+                        AuthActionContext.EMAIL_CONFIRM
+                    )
+                }
             } finally {
                 _isLoading.value = false
             }
@@ -982,6 +1040,8 @@ class AuthViewModel @JvmOverloads constructor(
         _emailVerificationVerified.value = false
         _pendingVerificationEmail.value = null
         _verificationCode.value = ""
+        _otpFeedbackKind.value = OtpFeedbackKind.NONE
+        _resendAvailableAtMs.value = 0L
         _successMessage.value = "تم تأكيد البريد الإلكتروني بنجاح. يمكنك الآن تسجيل الدخول."
     }
 

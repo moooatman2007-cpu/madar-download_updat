@@ -135,7 +135,8 @@ class EmailSignupOtpTest {
         assertEquals("teacher@madar.app", viewModel.pendingVerificationEmail.value)
         assertEquals("", viewModel.verificationCode.value)
         assertEquals(AuthState.LoggedOut, viewModel.authState.value)
-        assertTrue(viewModel.successMessage.value.orEmpty().contains("6 أرقام"))
+        assertTrue(viewModel.successMessage.value.orEmpty().contains("8 أرقام"))
+        assertTrue(viewModel.resendAvailableAtMs.value > System.currentTimeMillis())
     }
 
     @Test
@@ -147,8 +148,8 @@ class EmailSignupOtpTest {
         viewModel.submitRegistration {}
         advanceUntilIdle()
 
-        viewModel.onVerificationCodeChange("١٢٣٤٥٦")
-        assertEquals("123456", viewModel.verificationCode.value)
+        viewModel.onVerificationCodeChange("١٢٣٤٥٦٧٨")
+        assertEquals("12345678", viewModel.verificationCode.value)
 
         var successCount = 0
         viewModel.verifySignupEmail { successCount++ }
@@ -158,7 +159,7 @@ class EmailSignupOtpTest {
 
         assertEquals(1, gateway.verifyCalls.get())
         assertEquals("teacher@madar.app", gateway.verifiedEmail)
-        assertEquals("123456", gateway.verifiedToken)
+        assertEquals("12345678", gateway.verifiedToken)
         assertEquals(1, teardownCalls.get())
         assertEquals(1, successCount)
         assertTrue(viewModel.emailVerificationVerified.value)
@@ -173,7 +174,7 @@ class EmailSignupOtpTest {
         viewModel.submitRegistration {}
         advanceUntilIdle()
 
-        viewModel.onVerificationCodeChange("123")
+        viewModel.onVerificationCodeChange("123456")
         viewModel.verifySignupEmail {}
         advanceUntilIdle()
 
@@ -183,28 +184,74 @@ class EmailSignupOtpTest {
     }
 
     @Test
-    fun `rejected signup OTP clears code and keeps account unverified`() = runTest(dispatcher) {
+    fun `rejected signup OTP increments errorGeneration every time even with identical error`() = runTest(dispatcher) {
         val gateway = RecordingAuthGateway().apply {
-            verifyFailure = IllegalArgumentException("invalid token")
+            verifyFailure = IllegalArgumentException("otp_expired")
         }
         val viewModel = buildViewModel(gateway)
         prepareSignup(viewModel)
         viewModel.submitRegistration {}
         advanceUntilIdle()
 
-        viewModel.onVerificationCodeChange("123456")
+        viewModel.onVerificationCodeChange("12345678")
         viewModel.verifySignupEmail {}
         advanceUntilIdle()
-
-        assertEquals(1, gateway.verifyCalls.get())
+        assertEquals(1, viewModel.otpErrorGeneration.value)
+        assertEquals(com.example.ui.auth.OtpFeedbackKind.INVALID_OR_EXPIRED, viewModel.otpFeedbackKind.value)
+        assertTrue(viewModel.errorMessage.value.orEmpty().contains("الكود غير صحيح أو انتهت صلاحيته"))
+        viewModel.clearVerificationCodeAfterError()
         assertEquals("", viewModel.verificationCode.value)
+
+        // Second identical failure must bump errorGeneration so the animation replays.
+        viewModel.onVerificationCodeChange("87654321")
+        viewModel.verifySignupEmail {}
+        advanceUntilIdle()
+        assertEquals(2, viewModel.otpErrorGeneration.value)
         assertFalse(viewModel.emailVerificationVerified.value)
-        assertNotNull(viewModel.errorMessage.value)
-        assertEquals("teacher@madar.app", viewModel.pendingVerificationEmail.value)
     }
 
     @Test
-    fun `resend calls Supabase signup resend for the pending email`() = runTest(dispatcher) {
+    fun `offline OTP verification preserves entered digits and marks offline kind`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway().apply {
+            verifyFailure = java.io.IOException("Unable to resolve host")
+        }
+        val viewModel = buildViewModel(gateway)
+        prepareSignup(viewModel)
+        viewModel.submitRegistration {}
+        advanceUntilIdle()
+
+        viewModel.onVerificationCodeChange("12345678")
+        viewModel.verifySignupEmail {}
+        advanceUntilIdle()
+
+        assertEquals("12345678", viewModel.verificationCode.value)
+        assertEquals(com.example.ui.auth.OtpFeedbackKind.OFFLINE, viewModel.otpFeedbackKind.value)
+        assertEquals(0, viewModel.otpErrorGeneration.value)
+        assertTrue(viewModel.errorMessage.value.orEmpty().contains("إعادة المحاولة"))
+    }
+
+    @Test
+    fun `rate limited OTP verification keeps digits and enforces cooldown`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway().apply {
+            verifyFailure = IllegalStateException("over_request_rate_limit")
+        }
+        val viewModel = buildViewModel(gateway)
+        prepareSignup(viewModel)
+        viewModel.submitRegistration {}
+        advanceUntilIdle()
+
+        viewModel.onVerificationCodeChange("12345678")
+        viewModel.verifySignupEmail {}
+        advanceUntilIdle()
+
+        assertEquals("12345678", viewModel.verificationCode.value)
+        assertEquals(com.example.ui.auth.OtpFeedbackKind.RATE_LIMITED, viewModel.otpFeedbackKind.value)
+        assertEquals(0, viewModel.otpErrorGeneration.value)
+        assertTrue(viewModel.resendAvailableAtMs.value > System.currentTimeMillis())
+    }
+
+    @Test
+    fun `resend is blocked during active 60 second cooldown`() = runTest(dispatcher) {
         val gateway = RecordingAuthGateway()
         val viewModel = buildViewModel(gateway)
         prepareSignup(viewModel, email = "resend@madar.app")
@@ -214,18 +261,16 @@ class EmailSignupOtpTest {
         viewModel.resendSignupVerificationCode()
         advanceUntilIdle()
 
-        assertEquals(1, gateway.resendCalls.get())
-        assertEquals("resend@madar.app", gateway.resentEmail)
-        assertTrue(viewModel.successMessage.value.orEmpty().contains("رمز تحقق جديد"))
+        assertEquals(0, gateway.resendCalls.get())
     }
 
     @Test
-    fun `OTP normalization accepts Arabic and Persian digits and caps at six`() {
-        assertEquals("012345", OtpInputState.normalize("٠١۲۳۴۵xyz6789"))
-        assertEquals("123456", OtpInputState.normalize("123456789", maxLength = 6))
-        assertTrue(OtpInputState.isComplete("123456"))
-        assertFalse(OtpInputState.isComplete("12345"))
-        assertFalse(OtpInputState.isComplete("12345x"))
+    fun `OTP normalization accepts Arabic and Persian digits and caps at eight`() {
+        assertEquals("01234567", OtpInputState.normalize("٠١۲۳۴۵xyz6789"))
+        assertEquals("12345678", OtpInputState.normalize("1234567890", maxLength = 8))
+        assertTrue(OtpInputState.isComplete("12345678"))
+        assertFalse(OtpInputState.isComplete("1234567"))
+        assertFalse(OtpInputState.isComplete("1234567x"))
     }
 
     @Test
@@ -235,7 +280,7 @@ class EmailSignupOtpTest {
         prepareSignup(viewModel)
         viewModel.submitRegistration {}
         advanceUntilIdle()
-        viewModel.onVerificationCodeChange("123456")
+        viewModel.onVerificationCodeChange("12345678")
         viewModel.verifySignupEmail {}
         advanceUntilIdle()
 
