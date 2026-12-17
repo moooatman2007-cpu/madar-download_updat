@@ -373,10 +373,6 @@ fun StudentDetailScreen(
                         )
                     }
 
-                    item(key = "student_contact_channels") {
-                        StudentMessagingChannelsCard(threads = uiState.messageThreads, isLoading = uiState.isLoadingMessageThreads, error = uiState.messageThreadsError, onOpenThread = onNavigateToMessageThread, onRetry = { viewModel.loadMessageThreads(student.studentId) })
-                    }
-
                     stickyHeader(key = "detail_tabs_sticky") {
                         Surface(
                             color = MaterialTheme.colorScheme.background,
@@ -449,6 +445,15 @@ fun StudentDetailScreen(
                                 )
                             }
                         }
+                    }
+                    item(key = "student_contact_channels") {
+                        StudentMessagingChannelsCard(
+                            threads = uiState.messageThreads,
+                            isLoading = uiState.isLoadingMessageThreads,
+                            error = uiState.messageThreadsError,
+                            onOpenThread = onNavigateToMessageThread,
+                            onRetry = { viewModel.loadMessageThreads(student.studentId) },
+                        )
                     }
                     when (uiState.selectedTab) {
                         StudentDetailTab.OVERVIEW -> {
