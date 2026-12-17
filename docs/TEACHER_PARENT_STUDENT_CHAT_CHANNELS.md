@@ -2,9 +2,11 @@
 
 Each active teacher/student link has two independent channels:
 
-- `PARENT`: teacher ↔ the linked parent account. Existing history remains here.
-- `STUDENT`: teacher ↔ the verified student account. The channel starts empty and is available as soon as the student redeems the teacher's invitation code and the link becomes active; no guardian or teacher approval is required.
+- `PARENT`: teacher ↔ the linked parent account. Existing parent history remains here.
+- `STUDENT`: teacher ↔ the verified student account. It starts empty and is available immediately after the student redeems the teacher's active invitation code; no parent or teacher approval is required.
 
-The teacher opens both channels from the student record. The inbox labels the recipient. Bulk parent broadcasts only target eligible parent channels. Account linking never guesses an identity: the student must be registered and verified before the channel can be used.
+The student channel is tied to the authenticated student identity and the exact active teacher/student link. It cannot be opened for another student or an unrelated teacher. Explicit safety blocks and closed conversations remain enforced.
 
-Migration: `20261217183442_madar_separate_parent_student_chat_channels.sql`.
+The teacher opens both channels from the student record. The inbox labels the recipient. Bulk parent broadcasts target only eligible parent channels. Parent and student histories remain separate.
+
+Migration: `20261217202939_madar_student_chat_no_guardian_approval.sql`.
