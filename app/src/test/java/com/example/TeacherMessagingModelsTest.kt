@@ -50,15 +50,13 @@ class TeacherMessagingModelsTest {
     }
 
     @Test
-    fun studentChatRequiresLinkedStudentAndGuardianConsent() {
+    fun studentChatRequiresLinkedStudentButNotGuardianConsent() {
         val unlinked = thread(recipientType = "STUDENT")
-        val waiting = thread(recipientType = "STUDENT", studentId = "student-1")
-        val approved = thread(recipientType = "STUDENT", studentId = "student-1", allowStudentParticipation = true)
+        val linked = thread(recipientType = "STUDENT", studentId = "student-1", allowStudentParticipation = false)
         assertFalse(unlinked.canSendReply)
         assertEquals("لا يوجد حساب طالب مرتبط حتى الآن", unlinked.unavailableReason)
-        assertFalse(waiting.canSendReply)
-        assertEquals("بانتظار موافقة ولي الأمر على تواصل الطالب", waiting.unavailableReason)
-        assertTrue(approved.canSendReply)
+        assertTrue(linked.canSendReply)
+        assertEquals(null, linked.unavailableReason)
     }
 
     @Test
