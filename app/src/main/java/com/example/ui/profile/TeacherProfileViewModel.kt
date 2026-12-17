@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.model.Grade
 import com.example.core.model.Teacher
 import com.example.core.model.StageSubjectCatalog
-import com.example.core.model.parseTeacherSubjects
 import com.example.data.repository.GradeRepository
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.StudentRepository
@@ -105,20 +104,16 @@ class TeacherProfileViewModel(
                     val studentsRes = studentRepository.refreshStudents()
                     val subErr = gradesRes.exceptionOrNull() ?: studentsRes.exceptionOrNull()
                     val stage = teacher.educationalStage.orEmpty()
-                    val savedSubjects = teacher.subjects
-                        .map(String::trim)
-                        .filter(String::isNotEmpty)
-                        .distinct()
-                        .ifEmpty { parseTeacherSubjects(teacher.subject) }
-                    val catalogIds = StageSubjectCatalog.getCatalogSubjectIds(stage).toSet()
-                    val knownSubjectIds = savedSubjects.filter { it in catalogIds }.toMutableSet()
-                    val customSubjectValues = savedSubjects.filter { it !in catalogIds && it != StageSubjectCatalog.CUSTOM_SUBJECT_ID }
-                    val hasLegacyOtherMarker = StageSubjectCatalog.CUSTOM_SUBJECT_ID in savedSubjects
-                    val selectedSubjectIds = knownSubjectIds.apply {
-                        if (customSubjectValues.isNotEmpty() || hasLegacyOtherMarker) {
-                            add(StageSubjectCatalog.CUSTOM_SUBJECT_ID)
-                        }
-                    }.toSet()
+                    val subjectSelection = TeacherProfileSubjects.restore(
+                        educationalStage = stage,
+                        structuredSubjects = teacher.subjects,
+                        legacySubject = teacher.subject
+                    )
+                    val restoredSubjects = TeacherProfileSubjects.resolve(
+                        educationalStage = stage,
+                        selectedSubjectIds = subjectSelection.selectedSubjectIds,
+                        customSubject = subjectSelection.customSubject
+                    )
 
                     _uiState.update {
                         it.copy(
@@ -126,10 +121,10 @@ class TeacherProfileViewModel(
                             fullName = teacher.fullName,
                             email = teacher.email,
                             phoneNumber = teacher.phoneNumber ?: "",
-                            subject = StageSubjectCatalog.formatSubjectsDisplay(savedSubjects),
-                            selectedSubjectIds = selectedSubjectIds,
-                            customSubject = customSubjectValues.joinToString("، "),
-                            isCustomSubject = StageSubjectCatalog.CUSTOM_SUBJECT_ID in selectedSubjectIds,
+                            subject = StageSubjectCatalog.formatSubjectsDisplay(restoredSubjects),
+                            selectedSubjectIds = subjectSelection.selectedSubjectIds,
+                            customSubject = subjectSelection.customSubject,
+                            isCustomSubject = StageSubjectCatalog.CUSTOM_SUBJECT_ID in subjectSelection.selectedSubjectIds,
                             subjectError = null,
                             centerName = teacher.centerName ?: "",
                             educationalStage = stage,
