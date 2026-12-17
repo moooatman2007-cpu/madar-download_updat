@@ -686,7 +686,6 @@ class SupabaseHomeworkRepository(
             homeworkDaoProvider()?.getHomeworkByIdSync(teacherId, homeworkId)?.toDomain()
         }
     }
-}
 
     override suspend fun fetchHomeworkSubmissionsForStudent(studentId: String): Result<List<HomeworkSubmission>> =
         withContext(ioDispatcher) {
@@ -768,4 +767,4 @@ class SupabaseHomeworkRepository(
             Result.failure(e)
         }
     }
-
+}
