@@ -848,7 +848,8 @@ fun MainAppNavigation(
                     onNavigateBack = { navController.popBackStack() },
                     onNavigateToEdit = { id ->
                         navController.navigate(Screen.EditStudent.createRoute(id))
-                    }
+                    },
+                    onNavigateToMessageThread = { threadId -> navController.navigate(Screen.MessageThread.createRoute(threadId)) }
                 )
             }
         }
