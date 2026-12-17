@@ -59,6 +59,7 @@ internal fun EmailOtpVerificationScreen(
     errorMessage: String?,
     noticeMessage: String?,
     verified: Boolean,
+    activationPending: Boolean = false,
     feedbackKind: OtpFeedbackKind = OtpFeedbackKind.NONE,
     errorGeneration: Int = 0,
     resendAvailableAtMs: Long = 0L,
@@ -203,7 +204,7 @@ internal fun EmailOtpVerificationScreen(
                     )
                     TextButton(
                         onClick = onChangeEmail,
-                        enabled = !isLoading && !verified
+                        enabled = !isLoading && !verified && !activationPending
                     ) {
                         Text(
                             text = "تغيير البريد الإلكتروني",
@@ -216,7 +217,7 @@ internal fun EmailOtpVerificationScreen(
                     VerificationSealOtpInput(
                         value = code,
                         onValueChange = onCodeChange,
-                        enabled = !isLoading && !verified,
+                        enabled = !isLoading && !verified && !activationPending,
                         isVerifying = isLoading,
                         isSuccess = verified,
                         errorGeneration = errorGeneration,
@@ -276,6 +277,17 @@ internal fun EmailOtpVerificationScreen(
                                         .semantics { liveRegion = LiveRegionMode.Polite }
                                 )
                             }
+                            activationPending -> {
+                                Text(
+                                    text = "تم قبول رمز التحقق بالفعل. لا تحتاج لإدخاله مرة أخرى؛ أكمل تفعيل الحساب من الزر بالأسفل.",
+                                    color = colors.secondary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .semantics { liveRegion = LiveRegionMode.Polite }
+                                )
+                            }
                             else -> {
                                 Text(
                                     text = "اكتب الرمز كما وصلك في رسالة البريد",
@@ -290,14 +302,14 @@ internal fun EmailOtpVerificationScreen(
 
                         Button(
                             onClick = {
-                                if (!isLoading && OtpInputState.isComplete(code, OtpInputState.DEFAULT_LENGTH)) {
+                                if (!isLoading && (activationPending || OtpInputState.isComplete(code, OtpInputState.DEFAULT_LENGTH))) {
                                     lastAutoSubmittedCode = code
                                     onVerify()
                                 }
                             },
                             enabled = !isLoading &&
-                                !isRateLimited &&
-                                OtpInputState.isComplete(code, OtpInputState.DEFAULT_LENGTH),
+                                (!isRateLimited || activationPending) &&
+                                (activationPending || OtpInputState.isComplete(code, OtpInputState.DEFAULT_LENGTH)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(52.dp),
@@ -316,7 +328,11 @@ internal fun EmailOtpVerificationScreen(
                                 )
                             } else {
                                 Text(
-                                    text = if (isOffline) "إعادة المحاولة" else "تأكيد البريد",
+                                    text = when {
+                                        activationPending -> "إكمال تفعيل الحساب"
+                                        isOffline -> "إعادة المحاولة"
+                                        else -> "تأكيد البريد"
+                                    },
                                     fontWeight = FontWeight.Bold
                                 )
                             }
