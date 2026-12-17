@@ -881,7 +881,7 @@ class AuthViewModel @JvmOverloads constructor(
                 _pendingVerificationEmail.value = trimmedEmail
                 _verificationCode.value = ""
                 _emailVerificationVerified.value = false
-                _successMessage.value = "أرسلنا رمز تحقق من 6 أرقام إلى بريدك الإلكتروني. أدخله داخل مدار لتأكيد الحساب."
+                _successMessage.value = "أرسلنا رمز تحقق من 8 أرقام إلى بريدك الإلكتروني. أدخله داخل مدار لتأكيد الحساب."
                 onSignUpSuccess()
             } catch (e: Exception) {
                 SafeAuthLogger.logAuthError("AuthViewModel", "signUp", e)
@@ -894,7 +894,7 @@ class AuthViewModel @JvmOverloads constructor(
 
     fun onVerificationCodeChange(value: String) {
         if (_emailVerificationVerified.value) return
-        _verificationCode.value = OtpInputState.normalize(value, maxLength = 6)
+        _verificationCode.value = OtpInputState.normalize(value, maxLength = SIGNUP_EMAIL_OTP_LENGTH)
         _errorMessage.value = null
     }
 
@@ -912,8 +912,8 @@ class AuthViewModel @JvmOverloads constructor(
             _errorMessage.value = "انتهت جلسة تأكيد البريد. أعد إنشاء الحساب أو اطلب رمزًا جديدًا."
             return
         }
-        if (!OtpInputState.isComplete(token, length = 6)) {
-            _errorMessage.value = "أدخل رمز التحقق المكوّن من 6 أرقام."
+        if (!OtpInputState.isComplete(token, length = SIGNUP_EMAIL_OTP_LENGTH)) {
+            _errorMessage.value = "أدخل رمز التحقق المكوّن من 8 أرقام."
             return
         }
 
