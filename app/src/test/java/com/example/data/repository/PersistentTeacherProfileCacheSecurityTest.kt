@@ -25,7 +25,7 @@ class PersistentTeacherProfileCacheSecurityTest {
     private val json = Json { encodeDefaults = true }
 
     private fun testKeyProvider() = KeystoreEncryptedSettings.SecretKeyProvider {
-        SecretKeySpec(ByteArray(32) { 0x2A }, "AES")
+        SecretKeySpec(ByteArray(32) { 0x2A.toByte() }, "AES")
     }
 
     @Test
@@ -63,7 +63,6 @@ class PersistentTeacherProfileCacheSecurityTest {
     fun unavailableKeystoreClearsLegacyPlaintextAndNeverCreatesPlaintextFallback() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val legacy = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
-        val fallback = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
         val encrypted = context.getSharedPreferences(ENCRYPTED_PREFS, Context.MODE_PRIVATE)
         legacy.edit().clear().commit()
         encrypted.edit().clear().commit()
@@ -86,7 +85,7 @@ class PersistentTeacherProfileCacheSecurityTest {
         cache.save(teacher)
 
         assertNull(encrypted.getString(legacyKey, null))
-        assertFalse(fallback.contains(legacyKey))
+        assertFalse(legacy.contains(legacyKey))
 
         cache.clear(teacher.id)
         legacy.edit().clear().commit()
