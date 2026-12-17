@@ -629,7 +629,7 @@ fun TeacherMessageThreadScreen(
                         )
                         IconButton(
                             onClick = { viewModel.sendReply(draft) },
-                            enabled = !state.isSending && !isRecording && thread?.isOpen == true &&
+                            enabled = !state.isSending && !isRecording && thread?.canSendReply == true &&
                                 (draft.isNotBlank() || state.selectedAttachment != null),
                             modifier = Modifier.testTag("teacher_message_send"),
                         ) {
@@ -650,7 +650,7 @@ fun TeacherMessageThreadScreen(
             )
             else -> {
                 Column(Modifier.fillMaxSize().padding(padding)) {
-                    if (thread.unavailableReason != null) {
+                    if (thread.unavailableReason != null && thread.isOpen) {
                         Surface(color = MaterialTheme.colorScheme.tertiaryContainer, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), shape = RoundedCornerShape(10.dp)) {
                             Text(thread.unavailableReason!!, color = MaterialTheme.colorScheme.onTertiaryContainer, modifier = Modifier.padding(10.dp), style = MaterialTheme.typography.bodySmall)
                         }
