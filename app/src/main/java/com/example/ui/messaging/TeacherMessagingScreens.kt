@@ -273,7 +273,7 @@ fun TeacherMessagingListScreen(
                         Text("لا توجد محادثات بعد", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "ستظهر هنا قنوات مستقلة للطالب وولي الأمر. القنوات غير المرتبطة أو التي لم تحصل على موافقة ولي الأمر تكون للعرض فقط.",
+                            "ستظهر هنا قنوات مستقلة للطالب وولي الأمر. القناة غير المرتبطة أو المغلقة أو الموقوفة لأسباب تتعلق بالسلامة تكون للعرض فقط.",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium,
                         )
