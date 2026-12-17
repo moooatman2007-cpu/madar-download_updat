@@ -2,6 +2,8 @@ package com.example
 
 import com.example.core.model.EducationalStages
 import com.example.data.auth.AuthFeedbackBus
+import com.example.data.auth.LocalOfflineSessionStoreContract
+import com.example.data.auth.LocalSessionSnapshot
 import com.example.data.repository.MockTeacherRepository
 import com.example.ui.auth.AuthGateway
 import com.example.ui.auth.AuthState
@@ -86,9 +88,56 @@ class EmailSignupOtpTest {
         }
     }
 
+    private class RecordingOfflineSessionStore : LocalOfflineSessionStoreContract {
+        private var snapshot: LocalSessionSnapshot? = null
+
+        override fun saveAuthenticatedSession(
+            teacherId: String,
+            email: String?,
+            accountStatus: String,
+            verifiedAtMs: Long
+        ) {
+            snapshot = LocalSessionSnapshot(
+                teacherId = teacherId,
+                email = email,
+                accountStatus = accountStatus,
+                lastVerifiedAtMs = verifiedAtMs
+            )
+        }
+
+        override suspend fun saveAuthenticatedSessionDurable(
+            teacherId: String,
+            email: String?,
+            accountStatus: String,
+            verifiedAtMs: Long
+        ): Boolean {
+            saveAuthenticatedSession(teacherId, email, accountStatus, verifiedAtMs)
+            return true
+        }
+
+        override fun updateAccountStatus(teacherId: String, accountStatus: String, verifiedAtMs: Long) {
+            val current = snapshot?.takeIf { it.teacherId == teacherId } ?: LocalSessionSnapshot(teacherId = teacherId)
+            snapshot = current.copy(accountStatus = accountStatus, lastVerifiedAtMs = verifiedAtMs)
+        }
+
+        override fun loadRestorableSession(): LocalSessionSnapshot? = snapshot
+
+        override fun clear() {
+            snapshot = null
+        }
+
+        override suspend fun clearDurable(): Boolean {
+            clear()
+            return true
+        }
+
+        fun savedSnapshot(): LocalSessionSnapshot? = snapshot
+    }
+
     private fun buildViewModel(
         gateway: RecordingAuthGateway,
-        teardownCalls: AtomicInteger = AtomicInteger()
+        teardownCalls: AtomicInteger = AtomicInteger(),
+        offlineSessionStore: RecordingOfflineSessionStore = RecordingOfflineSessionStore()
     ): AuthViewModel = AuthViewModel(
         teacherRepository = MockTeacherRepository(),
         authGateway = gateway,
@@ -97,7 +146,8 @@ class EmailSignupOtpTest {
             teardownCalls.incrementAndGet()
             Result.success(Unit)
         },
-        checkSessionOnInit = false
+        checkSessionOnInit = false,
+        offlineSessionStore = offlineSessionStore
     )
 
     private fun prepareSignup(viewModel: AuthViewModel, email: String = "teacher@madar.app") {
@@ -152,10 +202,13 @@ class EmailSignupOtpTest {
     fun `valid signup OTP activates teacher and keeps session for direct entry`() = runTest(dispatcher) {
         val gateway = RecordingAuthGateway()
         val teardownCalls = AtomicInteger()
-        val viewModel = buildViewModel(gateway, teardownCalls)
+        val offlineSessionStore = RecordingOfflineSessionStore()
+        val viewModel = buildViewModel(gateway, teardownCalls, offlineSessionStore)
         prepareSignup(viewModel)
         viewModel.submitRegistration {}
         advanceUntilIdle()
+        val signOutCallsBeforeOtp = gateway.signOutCalls.get()
+        val offlineSessionStore = RecordingOfflineSessionStore()
 
         viewModel.onVerificationCodeChange("١٢٣٤٥٦٧٨")
         assertEquals("12345678", viewModel.verificationCode.value)
@@ -170,12 +223,16 @@ class EmailSignupOtpTest {
         assertEquals("teacher@madar.app", gateway.verifiedEmail)
         assertEquals("12345678", gateway.verifiedToken)
         assertEquals(1, gateway.activationCalls.get())
-        assertEquals(0, gateway.signOutCalls.get())
+        // signUp intentionally clears any previous session before and after creating the account;
+        // OTP verification itself must not issue another sign-out or tear down the accepted session.
+        assertEquals(signOutCallsBeforeOtp, gateway.signOutCalls.get())
         assertEquals(0, teardownCalls.get())
         assertEquals(1, successCount)
         assertTrue(viewModel.emailVerificationVerified.value)
         assertTrue(viewModel.otpActivationPending.value)
         assertEquals(AuthState.LoggedOut, viewModel.authState.value)
+        assertEquals("teacher-verified-id", offlineSessionStore.savedSnapshot()?.teacherId)
+        assertEquals("active", offlineSessionStore.savedSnapshot()?.accountStatus)
 
         viewModel.finishSignupEmailVerification()
         assertFalse(viewModel.otpActivationPending.value)
@@ -188,7 +245,8 @@ class EmailSignupOtpTest {
             activationFailure = java.io.IOException("Unable to resolve host")
         }
         val teardownCalls = AtomicInteger()
-        val viewModel = buildViewModel(gateway, teardownCalls)
+        val offlineSessionStore = RecordingOfflineSessionStore()
+        val viewModel = buildViewModel(gateway, teardownCalls, offlineSessionStore)
         prepareSignup(viewModel)
         viewModel.submitRegistration {}
         advanceUntilIdle()
