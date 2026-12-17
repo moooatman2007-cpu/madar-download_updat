@@ -191,8 +191,8 @@ class TeacherMessagingViewModel(
         val current = _uiState.value
         val thread = current.selectedThread ?: return
         if (current.isSending || (body.isBlank() && current.selectedAttachment == null)) return
-        if (!thread.isOpen) {
-            _uiState.update { it.copy(errorMessage = "هذه المحادثة مغلقة ولا يمكن إرسال رد جديد.") }
+        if (!thread.canSendReply) {
+            _uiState.update { it.copy(errorMessage = thread.unavailableReason ?: "لا يمكن الإرسال في هذه المحادثة حاليًا.") }
             return
         }
 
