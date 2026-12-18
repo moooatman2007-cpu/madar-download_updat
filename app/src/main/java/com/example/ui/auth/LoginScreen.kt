@@ -497,7 +497,7 @@ fun LoginScreen(
                                         .testTag("login_open_email_otp_button")
                                 ) {
                                     Text(
-                                        text = "لديك رمز تحقق؟ أدخله لتأكيد البريد",
+                                        text = "لديك رمز واتساب؟ أدخله لتأكيد حسابك",
                                         color = palette.accentBlue,
                                         fontWeight = FontWeight.SemiBold
                                     )
