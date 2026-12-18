@@ -12,7 +12,7 @@ on:
         description: "User-visible versionName"
         required: true
         type: string
-        default: "1.0.1"
+        default: "1.0.8"
   push:
     branches: [main]
 
@@ -125,11 +125,42 @@ jobs:
           chmod +x ./gradlew
           ./gradlew bundleRelease assembleRelease -PrequireSupabaseConfig=true --stacktrace
 
+      - name: Prepare stable APK and update manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-output
+          apk_path="$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)"
+          aab_path="$(find app/build/outputs/bundle/release -maxdepth 1 -type f -name '*.aab' -print -quit)"
+          test -n "$apk_path"
+          test -n "$aab_path"
+          cp "$apk_path" release-output/Madar-Teacher.apk
+          cp "$aab_path" release-output/Madar-Teacher.aab
+          apk_sha256="$(sha256sum release-output/Madar-Teacher.apk | awk '{print $1}')"
+          python3 - "$VERSION_CODE" "$VERSION_NAME" "$apk_sha256" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          manifest = {
+              "schemaVersion": 1,
+              "packageName": "com.aistudio.studentmanager.xpseeg",
+              "versionCode": int(sys.argv[1]),
+              "versionName": sys.argv[2],
+              "apkUrl": "https://github.com/moooatman2007-cpu/madar-download_updat/releases/latest/download/Madar-Teacher.apk",
+              "sha256": sys.argv[3],
+              "releaseNotes": "تحديث جديد لتطبيق مدار يتضمن تحسينات وإصلاحات."
+          }
+          Path("release-output/madar-update.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2),
+              encoding="utf-8"
+          )
+          print("Stable APK and update manifest prepared.")
+          PY
+
       - name: Upload signed production Android package
         uses: actions/upload-artifact@v4
         with:
           name: madar-production-android
-          path: |
-            app/build/outputs/bundle/release/*.aab
-            app/build/outputs/apk/release/*.apk
+          path: release-output/*
           if-no-files-found: error

@@ -21,6 +21,7 @@ import com.example.data.auth.DeepLinkAuthHandler
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.ThemeMode
 import com.example.ui.navigation.MainAppNavigation
+import com.example.ui.more.AppUpdateStartupPrompt
 import kotlinx.coroutines.flow.MutableSharedFlow
 import com.example.ui.theme.StudentManagerTheme
 
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
             StudentManagerTheme(themeMode = themeMode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     MainAppNavigation(incomingNotificationIntents = notificationNavigationIntents)
+                    AppUpdateStartupPrompt()
                 }
             }
         }

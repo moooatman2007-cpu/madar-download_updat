@@ -383,6 +383,11 @@ fun MoreScreen(
                 }
             }
 
+            // فحص تحديث التطبيق وتنزيله بأمان
+            item {
+                AppUpdateSection()
+            }
+
             // معلومات التطبيق والحساب
             item {
                 SettingsSectionCard(title = "عن مدار") {

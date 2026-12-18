@@ -1,6 +1,7 @@
 ## Madar Teacher APK
 
-- **[Download the latest APK directly](https://github.com/moooatman2007-cpu/madar-download_updat/releases/download/madar-teacher-build-2026-12-09/Madar-Teacher.apk)**
+- **[Download the latest APK directly](https://github.com/moooatman2007-cpu/madar-download_updat/releases/latest/download/Madar-Teacher.apk)**
+- In-app update feed: `https://github.com/moooatman2007-cpu/madar-download_updat/releases/latest/download/madar-update.json`
 - **[Upload a new APK / create a new release](https://github.com/moooatman2007-cpu/madar-download_updat/releases/new)**
 
 ### Upload a new version
