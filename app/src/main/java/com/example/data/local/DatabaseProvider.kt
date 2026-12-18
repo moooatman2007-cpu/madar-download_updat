@@ -17,6 +17,9 @@ object DatabaseProvider {
         appContext = context.applicationContext
     }
 
+    fun getApplicationContext(): Context = appContext
+        ?: throw IllegalStateException("DatabaseProvider not initialized.")
+
     fun getDatabase(): AppDatabase {
         instance?.let { return it }
         synchronized(this) {

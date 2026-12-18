@@ -105,19 +105,37 @@ class TeacherMessagingRepository : TeacherMessagingDataSource {
                 async {
                     semaphore.withPermit {
                         runCatching {
-                            val rows = client.postgrest.rpc(
-                                function = "get_family_thread_messages",
-                                parameters = buildJsonObject {
-                                    put("p_thread_id", thread.id)
-                                    put("p_limit", 100)
-                                    put("p_offset", 0)
-                                },
-                            ).decodeList<TeacherFamilyMessageDto>()
+                            val (rows, reactionRows) = coroutineScope {
+                                val messagesRequest = async {
+                                    client.postgrest.rpc(
+                                        function = "get_family_thread_messages",
+                                        parameters = buildJsonObject {
+                                            put("p_thread_id", thread.id)
+                                            put("p_limit", 100)
+                                            put("p_offset", 0)
+                                        },
+                                    ).decodeList<TeacherFamilyMessageDto>()
+                                }
+                                val reactionsRequest = async {
+                                    runCatching {
+                                        client.postgrest.rpc(
+                                            function = "get_family_thread_message_reactions",
+                                            parameters = buildJsonObject { put("p_thread_id", thread.id) },
+                                        ).decodeList<TeacherMessageReactionDto>()
+                                    }.getOrDefault(emptyList())
+                                }
+                                messagesRequest.await() to reactionsRequest.await()
+                            }
                             if (activeTeacherId() == teacherId) {
+                                val reactionsByMessage = reactionRows.groupBy { it.messageId }.mapValues { (_, values) ->
+                                    values.map { TeacherMessageReaction(it.reaction, it.reactionCount, it.reactedByMe) }
+                                }
                                 TeacherChatLocalStore.cacheRemoteMessages(
                                     teacherId,
                                     thread.id,
-                                    rows.reversed().map { it.toDomain() },
+                                    rows.reversed().map { dto ->
+                                        dto.toDomain().copy(reactions = reactionsByMessage[dto.messageId].orEmpty())
+                                    },
                                 )
                             }
                         }

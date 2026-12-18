@@ -6,7 +6,6 @@ import com.example.core.model.UpsertTeacherRequest
 import com.example.data.SupabaseClientProvider
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.postgrest.postgrest
-import io.github.jan.supabase.postgrest.query.filter.eq
 
 interface TeacherProfileOutboxRemoteDataSource {
     suspend fun upsertProfile(teacher: Teacher)
@@ -24,6 +23,7 @@ class SupabaseTeacherProfileOutboxRemoteDataSource(
             centerName = teacher.centerName,
             educationalStage = teacher.educationalStage,
             avatarUrl = teacher.avatarUrl,
+            subjects = teacher.subjects,
         )
         try {
             client.postgrest["teachers"].update(update) {
@@ -39,6 +39,7 @@ class SupabaseTeacherProfileOutboxRemoteDataSource(
                 centerName = teacher.centerName,
                 educationalStage = teacher.educationalStage,
                 avatarUrl = teacher.avatarUrl,
+                subjects = teacher.subjects,
             )
             client.postgrest["teachers"].upsert(insert)
         }

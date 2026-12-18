@@ -101,6 +101,30 @@ class OfflineHomeworkActionsTest {
     }
 
     @Test
+    fun refreshingSubmissionsPreservesPreviouslyDownloadedAttachmentBytes() = runBlocking {
+        val initial = sampleSubmission()
+        db.homeworkSubmissionDao().upsert(
+            HomeworkSubmissionEntity(
+                submissionId = initial.id,
+                teacherId = initial.teacherId,
+                studentId = initial.teacherStudentId,
+                payload = Json.encodeToString(initial),
+                cachedAt = 100L,
+                attachmentBytesBase64 = "encrypted-by-sqlcipher-cache",
+            )
+        )
+        remote.teacherSubmissions = listOf(initial)
+
+        val result = repository().refreshHomeworkSubmissionsForTeacher()
+
+        assertTrue(result.isSuccess)
+        assertEquals(
+            "encrypted-by-sqlcipher-cache",
+            db.homeworkSubmissionDao().getById("teacher_A", initial.id)?.attachmentBytesBase64,
+        )
+    }
+
+    @Test
     fun offlineReviewUpdatesEncryptedRoomCacheAndEnqueuesOneScopedOperation() = runBlocking {
         val initial = sampleSubmission()
         db.homeworkSubmissionDao().upsert(
@@ -179,10 +203,6 @@ class OfflineHomeworkActionsTest {
         override suspend fun fetchHomeworkSubmissionsForStudent(teacherId: String, studentId: String): List<HomeworkSubmission> {
             if (failSubmissionFetch) throw IOException("offline")
             return teacherSubmissions.filter { it.teacherStudentId == studentId && it.teacherId == teacherId }
-        }
-        override suspend fun fetchHomeworkSubmissionsForTeacher(teacherId: String): List<HomeworkSubmission> {
-            if (failSubmissionFetch) throw IOException("offline")
-            return teacherSubmissions.filter { it.teacherId == teacherId }
         }
         override suspend fun reviewHomeworkSubmission(
             submissionId: String, score: Double?, maxScore: Double?, feedback: String?, returnToStudent: Boolean

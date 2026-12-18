@@ -10,6 +10,8 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -219,7 +221,21 @@ fun TeacherMessageThreadScreen(
 
     LaunchedEffect(state.attachmentUrlToOpen) {
         state.attachmentUrlToOpen?.let { url ->
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            runCatching {
+                val parsed = Uri.parse(url)
+                val shareable = if (parsed.scheme.equals("file", ignoreCase = true)) {
+                    val file = File(requireNotNull(parsed.path))
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        file,
+                    )
+                } else parsed
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, shareable)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                )
+            }
             viewModel.clearAttachmentUrl()
         }
     }

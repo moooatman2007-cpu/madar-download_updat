@@ -46,6 +46,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
+import java.io.File
+import java.security.MessageDigest
+import android.util.Base64
+import java.net.URL
 import kotlin.time.Duration.Companion.minutes
 
 interface HomeworkRemoteDataSource {
@@ -727,17 +731,82 @@ class SupabaseHomeworkRepository(
         }
     }
 
-    private fun HomeworkSubmission.toLocalEntity(cachedAt: Long = System.currentTimeMillis()): HomeworkSubmissionEntity =
+    private fun HomeworkSubmission.toLocalEntity(
+        cachedAt: Long = System.currentTimeMillis(),
+        attachmentBytesBase64: String? = null,
+    ): HomeworkSubmissionEntity =
         HomeworkSubmissionEntity(
             submissionId = id,
             teacherId = teacherId,
             studentId = teacherStudentId,
             payload = Json.encodeToString(this),
             cachedAt = cachedAt,
+            attachmentBytesBase64 = attachmentBytesBase64,
         )
 
     private fun HomeworkSubmissionEntity.toLocalDomain(): HomeworkSubmission =
         Json.decodeFromString<HomeworkSubmission>(payload)
+
+    private suspend fun cacheSubmissionRows(
+        dao: HomeworkSubmissionDao,
+        rows: List<HomeworkSubmission>,
+    ) {
+        rows.forEach { submission ->
+            val existingAttachment = dao.getById(submission.teacherId, submission.id)?.attachmentBytesBase64
+            dao.upsert(submission.toLocalEntity(attachmentBytesBase64 = existingAttachment))
+        }
+    }
+
+    private suspend fun cachedSubmissionFileUri(entity: HomeworkSubmissionEntity): String? {
+        val encoded = entity.attachmentBytesBase64 ?: return null
+        val bytes = runCatching { Base64.decode(encoded, Base64.NO_WRAP) }.getOrNull() ?: return null
+        if (bytes.isEmpty() || bytes.size > 25 * 1024 * 1024) return null
+        val context = DatabaseProvider.getApplicationContext()
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(entity.submissionId.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+            .take(32)
+        val extension = entity.toLocalDomain().fileName.substringAfterLast('.', "")
+            .lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "bin"
+        val directory = File(context.cacheDir, "homework_submission_attachments").apply { mkdirs() }
+        val file = File(directory, "$digest.$extension")
+        if (!file.exists() || file.length() != bytes.size.toLong()) file.writeBytes(bytes)
+        return android.net.Uri.fromFile(file).toString()
+    }
+
+    private suspend fun cacheSubmissionAttachment(
+        dao: HomeworkSubmissionDao,
+        entity: HomeworkSubmissionEntity,
+        signedUrl: String,
+    ) {
+        runCatching {
+            val connection = URL(signedUrl).openConnection().apply {
+                connectTimeout = 15_000
+                readTimeout = 30_000
+            }
+            connection.getInputStream().use { input ->
+                val maxBytes = 25 * 1024 * 1024
+                val declared = connection.contentLengthLong
+                require(declared < 0 || declared <= maxBytes) { "Attachment exceeds offline cache limit." }
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    require(total <= maxBytes) { "Attachment exceeds offline cache limit." }
+                    output.write(buffer, 0, count)
+                }
+                dao.upsert(
+                    entity.copy(
+                        attachmentBytesBase64 = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP),
+                        cachedAt = System.currentTimeMillis(),
+                    )
+                )
+            }
+        }
+    }
 
     override suspend fun refreshHomeworkSubmissionsForTeacher(): Result<List<HomeworkSubmission>> =
         withContext(ioDispatcher) {
@@ -755,7 +824,7 @@ class SupabaseHomeworkRepository(
                     ?.filter { it.entityType.equals("HOMEWORK_SUBMISSION", true) }
                     ?.map { it.entityId }?.toSet().orEmpty()
                 val safeRows = rows.filterNot { it.id in pendingIds }
-                if (safeRows.isNotEmpty()) dao.upsertAll(safeRows.map { it.toLocalEntity() })
+                if (safeRows.isNotEmpty()) cacheSubmissionRows(dao, safeRows)
                 val localPending = dao.getForTeacher(teacherId)
                     .filter { it.submissionId in pendingIds }
                     .map { it.toLocalDomain() }
@@ -787,7 +856,7 @@ class SupabaseHomeworkRepository(
                     ?.filter { it.entityType.equals("HOMEWORK_SUBMISSION", true) }
                     ?.map { it.entityId }?.toSet().orEmpty()
                 val safeRows = rows.filterNot { it.id in pendingIds }
-                if (safeRows.isNotEmpty()) dao?.upsertAll(safeRows.map { it.toLocalEntity() })
+                if (safeRows.isNotEmpty() && dao != null) cacheSubmissionRows(dao, safeRows)
                 val localPending = dao?.getForStudent(teacherId, studentId).orEmpty()
                     .filter { it.submissionId in pendingIds }
                     .map { it.toLocalDomain() }
@@ -849,7 +918,7 @@ class SupabaseHomeworkRepository(
                 returnToStudent = returnToStudent,
             )
             transactionRunner {
-                dao.upsert(reviewed.toLocalEntity(now))
+                dao.upsert(reviewed.toLocalEntity(now, existingEntity.attachmentBytesBase64))
                 outbox.insertOperation(
                     OutboxEntity(
                         id = "HOMEWORK_SUBMISSION_REVIEW_${teacherId}_$submissionId",
@@ -940,21 +1009,29 @@ class SupabaseHomeworkRepository(
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
         try {
-            val row = remoteDataSource.fetchHomeworkSubmissionsForStudent(teacherId, studentId)
-                .firstOrNull { it.id == submissionId && it.teacherId == teacherId && it.teacherStudentId == studentId }
-                ?: return@withContext Result.failure(SecurityException("التسليم غير موجود ضمن سجلات هذا الطالب."))
-            if (row.storageBucket != "family-homework-submissions" ||
+            val dao = submissionDaoProvider()
+                ?: return@withContext Result.failure(IllegalStateException("ذاكرة تسليمات الواجب غير متاحة."))
+            val cachedEntity = dao.getById(teacherId, submissionId)
+            val row = cachedEntity?.toLocalDomain()
+                ?: remoteDataSource.fetchHomeworkSubmissionsForStudent(teacherId, studentId)
+                    .firstOrNull { it.id == submissionId && it.teacherId == teacherId && it.teacherStudentId == studentId }
+                    ?: return@withContext Result.failure(SecurityException("التسليم غير موجود ضمن سجلات هذا الطالب."))
+            if (row.teacherId != teacherId || row.teacherStudentId != studentId ||
+                row.storageBucket != "family-homework-submissions" ||
                 !row.storagePath.startsWith(row.familyStudentId + "/") ||
                 row.storagePath.contains("..")
             ) {
                 return@withContext Result.failure(SecurityException("مسار مرفق التسليم غير صالح."))
             }
+            val entity = cachedEntity ?: row.toLocalEntity().also { dao.upsert(it) }
+            cachedSubmissionFileUri(entity)?.let { return@withContext Result.success(it) }
             val url = SupabaseClientProvider.client.storage
                 .from(row.storageBucket)
                 .createSignedUrl(row.storagePath, expiresIn = 5.minutes)
             if (!isStillAuthorized(teacherId)) {
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء تجهيز المرفق."))
             }
+            cacheSubmissionAttachment(dao, entity, url)
             Result.success(url)
         } catch (e: CancellationException) {
             throw e

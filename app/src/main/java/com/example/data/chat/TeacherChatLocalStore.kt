@@ -204,9 +204,10 @@ object TeacherChatLocalStore {
                     attachmentPath = message.attachmentPath,
                     attachmentName = message.attachmentName,
                     attachmentMimeType = message.attachmentMimeType,
-                    attachmentBytesBase64 = findByMessageId(db, teacherId, threadId, message.id)
-                        ?.takeIf { it.attachmentPath == message.attachmentPath }
-                        ?.attachmentBytesBase64,
+                    attachmentBytesBase64 = (
+                        findByMessageId(db, teacherId, threadId, message.id)
+                            ?: message.clientRequestId?.let { findByRequestId(db, teacherId, it) }
+                    )?.attachmentBytesBase64,
                     isRead = message.isRead,
                     reactions = message.reactions.map { reaction ->
                         TeacherChatLocalReaction(
@@ -441,7 +442,6 @@ object TeacherChatLocalStore {
         val sent = payload.copy(
             messageId = serverMessageId,
             attachmentPath = attachmentPath,
-            attachmentBytesBase64 = null,
             state = "SENT",
         )
         upsertPayload(db, teacherId, sent)

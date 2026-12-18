@@ -14,4 +14,5 @@ data class HomeworkSubmissionEntity(
     val studentId: String,
     val payload: String,
     val cachedAt: Long,
+    val attachmentBytesBase64: String? = null,
 )

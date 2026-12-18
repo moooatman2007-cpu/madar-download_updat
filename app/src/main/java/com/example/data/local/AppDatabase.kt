@@ -265,6 +265,7 @@ abstract class AppDatabase : RoomDatabase() {
                         `studentId` TEXT NOT NULL,
                         `payload` TEXT NOT NULL,
                         `cachedAt` INTEGER NOT NULL,
+                        `attachmentBytesBase64` TEXT,
                         PRIMARY KEY(`submissionId`)
                     )
                     """.trimIndent()
