@@ -71,7 +71,7 @@ class ResetPasswordViewModel : ViewModel() {
         if (!hasSession) {
             _uiState.value = _uiState.value.copy(
                 isSessionValid = false,
-                errorMessage = "رابط استعادة كلمة المرور غير صالح أو منتهي الصلاحية. يرجى طلب رابط جديد."
+                errorMessage = "جلسة استعادة كلمة المرور غير صالحة أو انتهت صلاحيتها. اطلب رمزًا جديدًا."
             )
         } else {
             _uiState.value = _uiState.value.copy(
@@ -267,7 +267,7 @@ fun ResetPasswordScreen(
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Text(
-                            text = "رابط استعادة كلمة المرور غير صالح أو منتهي الصلاحية.",
+                            text = "طلب استعادة كلمة المرور غير صالح أو منتهي الصلاحية.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Color.White,
                             textAlign = TextAlign.Center
@@ -280,7 +280,7 @@ fun ResetPasswordScreen(
                                 .fillMaxWidth()
                                 .testTag("reset_expired_back_button")
                         ) {
-                            Text("العودة لتسجيل الدخول وطلب رابط جديد", fontWeight = FontWeight.Bold)
+                            Text("العودة لتسجيل الدخول وطلب رمز جديد", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
