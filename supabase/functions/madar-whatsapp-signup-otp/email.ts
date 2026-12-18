@@ -53,7 +53,7 @@ export async function sendSignupOtpEmail(
     },
   });
 
-  let timeoutId: number | undefined;
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
   try {
     const message = buildSignupOtpEmail(code, fullName);
     const sendPromise = client.send({
