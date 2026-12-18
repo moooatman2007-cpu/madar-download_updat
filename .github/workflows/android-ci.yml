@@ -232,6 +232,40 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Restore and validate production Firebase configuration
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f app/google-services.json ]]; then
+            if [[ -z "$GOOGLE_SERVICES_JSON_BASE64" ]]; then
+              echo "::error::Cannot build an installable APK without production Firebase config. Add GOOGLE_SERVICES_JSON_BASE64 as a GitHub Actions secret."
+              exit 1
+            fi
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > app/google-services.json
+          fi
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          config = json.loads(Path("app/google-services.json").read_text(encoding="utf-8"))
+          expected = {
+              "com.aistudio.studentmanager.xpseeg",
+              "com.aistudio.madarfamily.xqrmkp",
+          }
+          actual = {
+              client.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for client in config.get("client", [])
+          }
+          if not expected.issubset(actual):
+              missing = ", ".join(sorted(expected - actual))
+              raise SystemExit(f"Firebase config is missing expected Android clients: {missing}")
+          if config.get("project_info", {}).get("project_id") != "modar-f206f":
+              raise SystemExit("Firebase config targets an unexpected Firebase project.")
+          print("Production Firebase configuration validated.")
+          PY
+
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
