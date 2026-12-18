@@ -122,6 +122,8 @@ $function$;
 
 REVOKE ALL ON FUNCTION private.can_access_teacher_chat_group(uuid, uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION private.is_teacher_for_chat_group(uuid, uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION private.sync_teacher_chat_group_student_link() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.sync_teacher_chat_group_student_account() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION private.can_access_teacher_chat_group(uuid, uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION private.is_teacher_for_chat_group(uuid, uuid) TO authenticated;
 
@@ -588,27 +590,54 @@ BEGIN
      WHERE id = p_group_id;
 
     IF v_sender_role = 'TEACHER' THEN
-        PERFORM public.enqueue_family_notification_for_recipient(
-            m.student_user_id,
-            m.family_student_id,
-            v_group.teacher_id,
-            m.student_id,
-            'FAMILY_MESSAGE_RECEIVED',
-            v_group.name,
-            left(trim(p_body), 140),
-            jsonb_build_object(
-                'destination', 'CHAT_GROUP',
-                'group_id', p_group_id,
-                'message_id', v_message_id
-            ),
-            'teacher_chat_group_messages',
-            v_message_id
-        )
-        FROM public.teacher_chat_group_members m
-        WHERE m.group_id = p_group_id
-          AND m.status = 'ACTIVE'
-          AND m.student_user_id IS NOT NULL
-          AND m.student_user_id <> v_uid;
+        BEGIN
+            PERFORM public.enqueue_family_notification_for_recipient(
+                m.student_user_id,
+                m.family_student_id,
+                v_group.teacher_id,
+                m.student_id,
+                'FAMILY_MESSAGE_RECEIVED',
+                v_group.name,
+                left(trim(p_body), 140),
+                jsonb_build_object(
+                    'recipient_role', 'STUDENT',
+                    'destination', 'CHAT_GROUP',
+                    'group_id', p_group_id,
+                    'message_id', v_message_id
+                ),
+                'teacher_chat_group_messages',
+                v_message_id
+            )
+            FROM public.teacher_chat_group_members m
+            WHERE m.group_id = p_group_id
+              AND m.status = 'ACTIVE'
+              AND m.student_user_id IS NOT NULL
+              AND m.student_user_id <> v_uid;
+        EXCEPTION WHEN OTHERS THEN
+            RAISE WARNING 'Student group chat notification enqueue skipped for message %: %', v_message_id, SQLERRM;
+        END;
+    ELSE
+        BEGIN
+            PERFORM public.enqueue_family_notification_for_recipient(
+                v_group.teacher_id,
+                v_member.family_student_id,
+                v_group.teacher_id,
+                v_member.student_id,
+                'FAMILY_MESSAGE_RECEIVED',
+                v_group.name,
+                'رسالة جديدة من طالب في المجموعة.',
+                jsonb_build_object(
+                    'recipient_role', 'TEACHER',
+                    'destination', 'TEACHER_MESSAGES',
+                    'group_id', p_group_id,
+                    'message_id', v_message_id
+                ),
+                'teacher_chat_group_messages',
+                v_message_id
+            );
+        EXCEPTION WHEN OTHERS THEN
+            RAISE WARNING 'Teacher group chat notification enqueue skipped for message %: %', v_message_id, SQLERRM;
+        END;
     END IF;
 
     RETURN v_message_id;
