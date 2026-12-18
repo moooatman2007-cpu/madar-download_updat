@@ -69,6 +69,13 @@ class PrimaryMultiSubjectRegistrationTest {
         override fun currentUserEmail(): String? = null
         override suspend fun signInWithEmail(email: String, password: String) {}
         override suspend fun signInWithPhone(phone: String, password: String) {}
+        override suspend fun signUpWithEmail(
+            email: String,
+            password: String,
+            metadata: SignUpMetadata,
+            redirectUrl: String
+        ) = Unit
+
         override suspend fun requestSignupWhatsAppOtp(
             email: String,
             password: String,
