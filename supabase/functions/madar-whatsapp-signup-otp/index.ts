@@ -172,6 +172,7 @@ Deno.serve(async (req: Request) => {
   // Resume an existing unconfirmed teacher created by the previous email-only flow
   // when both email and WhatsApp phone match. Keep the original password and metadata.
   let existingSignupUserId: string | null = null;
+  let existingUserMetadata: Record<string, unknown> | null = null;
   if (isSignup) {
     const phoneCandidates = [...new Set([
       phone.local,
@@ -212,6 +213,7 @@ Deno.serve(async (req: Request) => {
         savedPhone?.local === phone.local
       ) {
         matches.push(candidate.id);
+        existingUserMetadata = candidateUser.user_metadata ?? {};
       }
     }
 
@@ -242,10 +244,13 @@ Deno.serve(async (req: Request) => {
     if (teacherError || !teacher || teacherPhone?.local !== phone.local) {
       return reply(403, { ok: false, code: "VERIFICATION_SESSION_INVALID" });
     }
+    existingUserMetadata = verifiedUser.user_metadata ?? {};
   }
 
   const reservedUserId = isSignup ? existingSignupUserId : userId;
-  const reservationAction = existingSignupUserId ? "magiclink" : action;
+  // Both initial signup and resend must issue an email-confirmation token.
+  // A magic-link token belongs to the recovery flow and cannot activate a pending teacher.
+  const reservationAction = "signup";
   const webhookId = crypto.randomUUID();
   const phoneHash = await sha256(phone.intl);
   const { data: reserveData, error: reserveError } = await admin.rpc("madar_whatsapp_signup_otp_reserve_v1", {
@@ -317,7 +322,19 @@ Deno.serve(async (req: Request) => {
         },
       });
     } else {
-      generated = await admin.auth.admin.generateLink({ type: "magiclink", email, options: { redirectTo } });
+      // Existing unconfirmed users must receive a fresh signup-confirmation token.
+      // The empty password is safe here: Supabase Auth only requires a password
+      // when creating a new user; this branch was authenticated against an existing
+      // unconfirmed user above and the password is never changed.
+      generated = await admin.auth.admin.generateLink({
+        type: "signup",
+        email,
+        password: "",
+        options: {
+          data: existingUserMetadata ?? {},
+          redirectTo,
+        },
+      });
     }
 
     if (generated.error || !generated.data?.user?.id || !generated.data?.properties?.email_otp) {
@@ -337,7 +354,7 @@ Deno.serve(async (req: Request) => {
     }
 
     actualUserId = generated.data.user.id;
-    responseOtpKind = isSignup && !resumingExistingSignup ? "signup" : "magiclink";
+    responseOtpKind = "signup";
     if (resumingExistingSignup && actualUserId !== existingSignupUserId) {
       await updateAttempt(admin, webhookId, {
         user_id: existingSignupUserId,
