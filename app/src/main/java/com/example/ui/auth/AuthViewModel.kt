@@ -16,6 +16,7 @@ import com.example.data.auth.SafeAuthErrorMapper
 import com.example.data.auth.SafeAuthLogger
 import com.example.data.repository.RepositoryProvider
 import com.example.data.repository.TeacherRepository
+import com.example.notifications.LessonReminderScheduler
 import com.example.notifications.MadarPushTokenManager
 import com.example.util.isAuthOrForbiddenError
 import io.github.jan.supabase.auth.OtpType
@@ -321,6 +322,8 @@ class AuthViewModel @JvmOverloads constructor(
                         userId = localSnapshot.teacherId,
                         email = localSnapshot.email
                     )
+                    // Rebuild from the encrypted local Room snapshot while offline or during startup.
+                    LessonReminderScheduler.scheduleForTeacher(localSnapshot.teacherId)
                 } else {
                     _authState.value = AuthState.AccountRestricted(localSnapshot.accountStatus)
                 }
@@ -342,6 +345,7 @@ class AuthViewModel @JvmOverloads constructor(
                     if (status == "active") {
                         _authState.value = AuthState.LoggedIn(userId = userId, email = authGateway.currentUserEmail())
                         MadarPushTokenManager.scheduleSyncForCurrentSession()
+                        LessonReminderScheduler.scheduleForTeacher(userId)
                     } else {
                         _authState.value = AuthState.AccountRestricted(status)
                     }
@@ -363,6 +367,7 @@ class AuthViewModel @JvmOverloads constructor(
                     if (hasSession && userId != null) {
                         onActiveTeacherBound(userId)
                         _authState.value = AuthState.LoggedIn(userId = userId, email = runCatching { authGateway.currentUserEmail() }.getOrNull())
+                        LessonReminderScheduler.scheduleForTeacher(userId)
                         _errorMessage.value = "تعذر التحقق من الخادم حاليًا. سيتم الاحتفاظ بجلستك والمحاولة عند عودة الإنترنت."
                     } else {
                         _authState.value = AuthState.LoggedOut
@@ -789,6 +794,7 @@ class AuthViewModel @JvmOverloads constructor(
                     if (status == "active") {
                         _authState.value = AuthState.LoggedIn(userId = userId, email = authGateway.currentUserEmail())
                         MadarPushTokenManager.scheduleSyncForCurrentSession()
+                        LessonReminderScheduler.scheduleForTeacher(userId)
                         onResult?.invoke(true)
                     } else {
                         _authState.value = AuthState.AccountRestricted(status)
@@ -986,6 +992,7 @@ class AuthViewModel @JvmOverloads constructor(
                     accountStatus = "active"
                 )
                 MadarPushTokenManager.scheduleSyncForCurrentSession()
+                LessonReminderScheduler.scheduleForTeacher(userId)
 
                 verifiedSignupUserId = userId
                 verifiedSignupEmail = verifiedEmail
