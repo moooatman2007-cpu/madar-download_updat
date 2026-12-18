@@ -1465,29 +1465,29 @@ class StudentDetailViewModel(
                     when (workerResult) {
                         is com.example.data.repository.NotificationWorkerResult.Success -> {
                             val msg = if (isAlreadyApproved) {
-                                "تم اعتماد التسميع مسبقاً وإرسال الإشعار بنجاح ✅"
+                                "كان إشعار التسميع معتمدًا بالفعل وتم إرساله بنجاح ✅"
                             } else {
-                                "تم اعتماد التسميع وإرسال الإشعار بنجاح ✅"
+                                "تم اعتماد إرسال إشعار التسميع وإرساله بنجاح ✅"
                             }
                             _events.emit(StudentDetailEvent.ShowMessage(msg))
                         }
                         is com.example.data.repository.NotificationWorkerResult.NoEligibleEvents -> {
-                            _events.emit(StudentDetailEvent.ShowMessage("تم حفظ الاعتماد، ولم يعثر العامل على حدث مؤهل حاليًا: ${workerResult.message}"))
+                            _events.emit(StudentDetailEvent.ShowMessage("تم اعتماد الإشعار، لكن لا توجد رسالة جاهزة للإرسال حاليًا: ${workerResult.message}"))
                         }
                         is com.example.data.repository.NotificationWorkerResult.Skipped -> {
-                            _events.emit(StudentDetailEvent.ShowMessage("تم اعتماد التسميع بنجاح ✅"))
+                            _events.emit(StudentDetailEvent.ShowMessage("تم اعتماد إرسال إشعار التسميع بنجاح ✅"))
                         }
                         is com.example.data.repository.NotificationWorkerResult.Error -> {
                             _uiState.update { it.copy(failedWorkerRecitationIds = it.failedWorkerRecitationIds + recitationId) }
-                            _events.emit(StudentDetailEvent.ShowMessage("تم حفظ الاعتماد بنجاح، لكن تعذر بدء الإرسال التلقائي: ${workerResult.message}"))
+                            _events.emit(StudentDetailEvent.ShowMessage("تم اعتماد الإشعار، لكن تعذر بدء الإرسال التلقائي: ${workerResult.message}"))
                         }
                     }
                 } else {
                     val errMsg = approvalResult.exceptionOrNull()?.message ?: "فشل اعتماد التسميع"
-                    _events.emit(StudentDetailEvent.ShowMessage("فشل الاعتماد: $errMsg"))
+                    _events.emit(StudentDetailEvent.ShowMessage("فشل اعتماد إرسال الإشعار: $errMsg"))
                 }
             } catch (e: Exception) {
-                _events.emit(StudentDetailEvent.ShowMessage("خطأ أثناء الاعتماد: ${e.message}"))
+                _events.emit(StudentDetailEvent.ShowMessage("حدث خطأ أثناء اعتماد إرسال الإشعار: ${e.message}"))
             } finally {
                 _uiState.update { it.copy(approvingRecitationIds = it.approvingRecitationIds - recitationId) }
             }
@@ -1506,21 +1506,21 @@ class StudentDetailViewModel(
                 when (workerResult) {
                     is com.example.data.repository.NotificationWorkerResult.Success -> {
                         _uiState.update { it.copy(failedWorkerRecitationIds = it.failedWorkerRecitationIds - recitationId) }
-                        _events.emit(StudentDetailEvent.ShowMessage("تمت إعادة تشغيل معالج الإرسال وإرسال الرسالة بنجاح ✅"))
+                        _events.emit(StudentDetailEvent.ShowMessage("تمت إعادة محاولة إرسال إشعار التسميع بنجاح ✅"))
                     }
                     is com.example.data.repository.NotificationWorkerResult.NoEligibleEvents -> {
-                        _events.emit(StudentDetailEvent.ShowMessage("لم يعثر العامل على حدث مؤهل حاليًا: ${workerResult.message}"))
+                        _events.emit(StudentDetailEvent.ShowMessage("لا توجد رسالة تسميع مؤهلة لإعادة الإرسال حاليًا: ${workerResult.message}"))
                     }
                     is com.example.data.repository.NotificationWorkerResult.Skipped -> {
                         _uiState.update { it.copy(failedWorkerRecitationIds = it.failedWorkerRecitationIds - recitationId) }
-                        _events.emit(StudentDetailEvent.ShowMessage("تم استئناف المعالجة"))
+                        _events.emit(StudentDetailEvent.ShowMessage("تم استئناف إرسال إشعار التسميع."))
                     }
                     is com.example.data.repository.NotificationWorkerResult.Error -> {
-                        _events.emit(StudentDetailEvent.ShowMessage("فشلت إعادة محاولة الإرسال: ${workerResult.message}"))
+                        _events.emit(StudentDetailEvent.ShowMessage("فشلت إعادة محاولة إرسال إشعار التسميع: ${workerResult.message}"))
                     }
                 }
             } catch (e: Exception) {
-                _events.emit(StudentDetailEvent.ShowMessage("خطأ أثناء تشغيل المعالج: ${e.message}"))
+                _events.emit(StudentDetailEvent.ShowMessage("حدث خطأ أثناء إعادة محاولة إرسال إشعار التسميع: ${e.message}"))
             } finally {
                 _uiState.update { it.copy(approvingRecitationIds = it.approvingRecitationIds - recitationId) }
             }
