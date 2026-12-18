@@ -353,6 +353,10 @@ class LessonCalendarViewModel(
                     errorMessage = result.exceptionOrNull()?.toArabicErrorMessage()
                 )
             }
+            if (result.isSuccess) {
+                LessonReminderScheduler.scheduleForTeacher(session.teacherId)
+                refreshRemoteRange()
+            }
         }
     }
 
