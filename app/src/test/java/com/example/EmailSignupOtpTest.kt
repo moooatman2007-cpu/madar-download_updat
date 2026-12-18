@@ -53,7 +53,7 @@ class EmailSignupOtpTest {
         var verifiedOtpKind: SignupOtpKind? = null
         var requestedPhone: String? = null
         var signupOtpResult = WhatsAppOtpRequestResult("teacher-verified-id", sent = true, otpKind = SignupOtpKind.SIGNUP)
-        var resendOtpResult = WhatsAppOtpRequestResult("teacher-verified-id", sent = true, otpKind = SignupOtpKind.MAGIC_LINK)
+        var resendOtpResult = WhatsAppOtpRequestResult("teacher-verified-id", sent = true, otpKind = SignupOtpKind.SIGNUP)
         var verifyFailure: Throwable? = null
         var activationFailure: Throwable? = null
         private var sessionCreated = false
@@ -430,6 +430,11 @@ class EmailSignupOtpTest {
         advanceUntilIdle()
 
         assertEquals(0, gateway.whatsappResendCalls.get())
+    }
+
+    @Test
+    fun `WhatsApp phone is masked before display`() {
+        assertEquals("010•••••678", OtpInputState.maskPhone("01012345678"))
     }
 
     @Test
