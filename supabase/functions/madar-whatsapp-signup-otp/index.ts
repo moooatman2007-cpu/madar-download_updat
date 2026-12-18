@@ -238,6 +238,7 @@ Deno.serve(async (req: Request) => {
   }
 
   let actualUserId = isSignup ? "" : userId;
+  let responseOtpKind: string | null = null;
   try {
     let generated: any;
     if (isSignup) {
@@ -277,6 +278,7 @@ Deno.serve(async (req: Request) => {
     }
 
     actualUserId = generated.data.user.id;
+    responseOtpKind = isSignup ? "signup" : "magiclink";
     const code = generated.data.properties.email_otp;
     if (typeof code !== "string" || code.length !== OTP_LENGTH || !/^\d+$/.test(code)) {
       await updateAttempt(admin, webhookId, {
@@ -284,7 +286,7 @@ Deno.serve(async (req: Request) => {
         whatsapp_status: "failed",
         whatsapp_reason: "SUPABASE_OTP_LENGTH_MISMATCH",
       });
-      return reply(503, { ok: false, user_id: actualUserId, code: "OTP_CONFIGURATION_MISMATCH" });
+      return reply(503, { ok: false, user_id: actualUserId, code: "OTP_CONFIGURATION_MISMATCH", otp_kind: responseOtpKind });
     }
 
     const { data: actualData, error: actualError } = await admin.auth.admin.getUserById(actualUserId);
@@ -302,6 +304,7 @@ Deno.serve(async (req: Request) => {
       return reply(409, {
         ok: false,
         code: "SIGNUP_NOT_AVAILABLE",
+        otp_kind: responseOtpKind,
         message: "تعذر إنشاء الحساب بهذا البريد. لو لديك حساب بالفعل، سجّل الدخول أو استعد كلمة المرور.",
       });
     }
@@ -319,6 +322,7 @@ Deno.serve(async (req: Request) => {
         ok: false,
         user_id: actualUserId,
         code: "TEACHER_PROFILE_NOT_READY",
+        otp_kind: responseOtpKind,
         message: "تم إنشاء الحساب لكن ملف المدرس لم يجهز بعد. أعد المحاولة.",
       });
     }
@@ -367,6 +371,7 @@ Deno.serve(async (req: Request) => {
         ok: false,
         user_id: actualUserId,
         code: "WHATSAPP_DELIVERY_UNCONFIRMED",
+        otp_kind: responseOtpKind,
         message: "تعذر تأكيد إرسال الرمز إلى واتساب. أعد الإرسال بعد قليل.",
       });
     }
@@ -391,6 +396,7 @@ Deno.serve(async (req: Request) => {
         ok: false,
         user_id: actualUserId,
         code: "DELIVERY_TRACKING_FAILED",
+        otp_kind: responseOtpKind,
         message: "تعذر تسجيل متابعة التسليم. أعد المحاولة بعد قليل.",
       });
     }
@@ -399,6 +405,7 @@ Deno.serve(async (req: Request) => {
       ok: true,
       user_id: actualUserId,
       delivery_status: "sent",
+      otp_kind: responseOtpKind,
       message: isSignup ? "تم إرسال رمز تأكيد الحساب إلى واتساب." : "تم إرسال رمز تحقق جديد إلى واتساب.",
     });
   } catch (error) {
@@ -412,6 +419,7 @@ Deno.serve(async (req: Request) => {
       ok: false,
       user_id: actualUserId || null,
       code: "WHATSAPP_OTP_FAILED",
+      otp_kind: responseOtpKind,
       message: "تعذر إرسال رمز واتساب الآن. حاول مرة أخرى.",
     });
   }
