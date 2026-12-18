@@ -169,6 +169,62 @@ Deno.serve(async (req: Request) => {
 
   const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
+  // Resume an existing unconfirmed teacher created by the previous email-only flow
+  // when both email and WhatsApp phone match. Keep the original password and metadata.
+  let existingSignupUserId: string | null = null;
+  if (isSignup) {
+    const phoneCandidates = [...new Set([
+      phone.local,
+      phone.intl,
+      `+${phone.intl}`,
+      `00${phone.intl}`,
+    ])];
+    const { data: teacherCandidates, error: teacherLookupError } = await admin
+      .from("teachers")
+      .select("id, phone_number")
+      .in("phone_number", phoneCandidates)
+      .limit(10);
+
+    if (teacherLookupError) {
+      console.error("Madar OTP existing-account lookup failed");
+      return reply(503, { ok: false, code: "ACCOUNT_LOOKUP_UNAVAILABLE" });
+    }
+
+    const matches: string[] = [];
+    for (const candidate of teacherCandidates || []) {
+      const teacherPhone = typeof candidate.phone_number === "string"
+        ? phoneParts(candidate.phone_number)
+        : null;
+      if (!candidate.id || teacherPhone?.local !== phone.local) continue;
+
+      const { data: candidateData, error: candidateError } =
+        await admin.auth.admin.getUserById(candidate.id);
+      const candidateUser = candidateData?.user;
+      const savedPhone = typeof candidateUser?.user_metadata?.phone === "string"
+        ? phoneParts(candidateUser.user_metadata.phone)
+        : null;
+
+      if (
+        !candidateError &&
+        candidateUser &&
+        candidateUser.email?.toLowerCase() === email &&
+        !candidateUser.email_confirmed_at &&
+        savedPhone?.local === phone.local
+      ) {
+        matches.push(candidate.id);
+      }
+    }
+
+    if (matches.length > 1) {
+      return reply(409, {
+        ok: false,
+        code: "ACCOUNT_MATCH_AMBIGUOUS",
+        message: "تعذر تحديد الحساب المرتبط بهذا الرقم. تواصل مع الدعم.",
+      });
+    }
+    existingSignupUserId = matches[0] || null;
+  }
+
   if (!isSignup) {
     const { data, error } = await admin.auth.admin.getUserById(userId);
     const existing = data?.user;
@@ -188,14 +244,16 @@ Deno.serve(async (req: Request) => {
     }
   }
 
+  const reservedUserId = isSignup ? existingSignupUserId : userId;
+  const reservationAction = existingSignupUserId ? "magiclink" : action;
   const webhookId = crypto.randomUUID();
   const phoneHash = await sha256(phone.intl);
   const { data: reserveData, error: reserveError } = await admin.rpc("madar_whatsapp_signup_otp_reserve_v1", {
     p_webhook_id: webhookId,
-    p_user_id: isSignup ? null : userId,
+    p_user_id: reservedUserId,
     p_phone_hash: phoneHash,
     p_phone_last4: phone.local.slice(-4),
-    p_email_action_type: action,
+    p_email_action_type: reservationAction,
   });
   const reserve = Array.isArray(reserveData) ? reserveData[0] : reserveData;
   if (reserveError || !reserve?.eligible) {
@@ -217,31 +275,32 @@ Deno.serve(async (req: Request) => {
     chatId = chatIdFrom(await checkRes.json());
     if (!chatId) {
       await updateAttempt(admin, webhookId, {
-        user_id: isSignup ? null : userId,
+        user_id: reservedUserId,
         whatsapp_status: "not_eligible",
         whatsapp_reason: "NUMBER_NOT_ON_WHATSAPP",
       });
       return reply(422, {
         ok: false,
-        user_id: isSignup ? null : userId,
+        user_id: reservedUserId,
         code: "WHATSAPP_RECIPIENT_UNAVAILABLE",
         message: "رقم الهاتف غير متاح على واتساب. راجع الرقم وحاول مرة أخرى.",
       });
     }
   } catch (error) {
     await updateAttempt(admin, webhookId, {
-      user_id: isSignup ? null : userId,
+      user_id: reservedUserId,
       whatsapp_status: "failed",
       whatsapp_reason: error instanceof Error ? error.message.slice(0, 80) : "WAHA_CONTACT_FAILED",
     });
-    return reply(503, { ok: false, user_id: isSignup ? null : userId, code: "WHATSAPP_UNAVAILABLE" });
+    return reply(503, { ok: false, user_id: reservedUserId, code: "WHATSAPP_UNAVAILABLE" });
   }
 
-  let actualUserId = isSignup ? "" : userId;
+  let actualUserId = reservedUserId || "";
   let responseOtpKind: string | null = null;
+  const resumingExistingSignup = isSignup && Boolean(existingSignupUserId);
   try {
     let generated: any;
-    if (isSignup) {
+    if (isSignup && !resumingExistingSignup) {
       generated = await admin.auth.admin.generateLink({
         type: "signup",
         email,
@@ -278,7 +337,20 @@ Deno.serve(async (req: Request) => {
     }
 
     actualUserId = generated.data.user.id;
-    responseOtpKind = isSignup ? "signup" : "magiclink";
+    responseOtpKind = isSignup && !resumingExistingSignup ? "signup" : "magiclink";
+    if (resumingExistingSignup && actualUserId !== existingSignupUserId) {
+      await updateAttempt(admin, webhookId, {
+        user_id: existingSignupUserId,
+        whatsapp_status: "failed",
+        whatsapp_reason: "EXISTING_SIGNUP_ID_MISMATCH",
+      });
+      return reply(409, {
+        ok: false,
+        user_id: existingSignupUserId,
+        code: "ACCOUNT_RESUME_MISMATCH",
+        message: "تعذر استكمال الحساب السابق. تواصل مع الدعم.",
+      });
+    }
     const code = generated.data.properties.email_otp;
     if (typeof code !== "string" || code.length !== OTP_LENGTH || !/^\d+$/.test(code)) {
       await updateAttempt(admin, webhookId, {
@@ -406,7 +478,12 @@ Deno.serve(async (req: Request) => {
       user_id: actualUserId,
       delivery_status: "sent",
       otp_kind: responseOtpKind,
-      message: isSignup ? "تم إرسال رمز تأكيد الحساب إلى واتساب." : "تم إرسال رمز تحقق جديد إلى واتساب.",
+      existing_unconfirmed: resumingExistingSignup,
+      message: resumingExistingSignup
+        ? "وجدنا حسابًا سابقًا غير مؤكّد وأرسلنا رمز واتساب لتأكيده. بعد التفعيل استخدم كلمة المرور المسجلة سابقًا."
+        : isSignup
+        ? "تم إرسال رمز تأكيد الحساب إلى واتساب."
+        : "تم إرسال رمز تحقق جديد إلى واتساب.",
     });
   } catch (error) {
     await updateAttempt(admin, webhookId, {
