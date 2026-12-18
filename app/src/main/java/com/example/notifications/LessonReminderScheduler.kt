@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -27,6 +29,9 @@ import java.util.concurrent.TimeUnit
 
 object LessonReminderScheduler {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Only one rebuild may cancel/recreate tagged requests at a time; calendar navigation,
+    // login restoration, and group edits can otherwise race and leave reminders unscheduled.
+    private val rebuildMutex = Mutex()
     private const val ZONE = "Africa/Cairo"
     private const val DAYS_AHEAD = 14
 
@@ -64,7 +69,7 @@ object LessonReminderScheduler {
         }
     }
 
-    suspend fun rebuild(context: Context, teacherId: String, replaceExistingWork: Boolean = true) {
+    suspend fun rebuild(context: Context, teacherId: String, replaceExistingWork: Boolean = true) = rebuildMutex.withLock {
         val db = DatabaseProvider.getDatabase()
         val today = LocalDate.now(ZoneId.of(ZONE))
         val until = today.plusDays(DAYS_AHEAD.toLong())
