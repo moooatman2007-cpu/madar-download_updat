@@ -42,7 +42,7 @@ sealed interface AuthState {
     data class AccountRestricted(val status: String) : AuthState
 }
 
-enum class AuthMode { LOGIN, SIGNUP, VERIFY_EMAIL }
+enum class AuthMode { LOGIN, SIGNUP, VERIFY_EMAIL, VERIFY_PASSWORD_RECOVERY }
 
 enum class RegistrationStep(val index: Int, val title: String) {
     PERSONAL_INFO(1, "البيانات الشخصية"),
@@ -145,6 +145,9 @@ interface AuthGateway {
     suspend fun resendSignupEmailOtp(email: String) {
         throw UnsupportedOperationException("Signup email OTP resend is not implemented by this gateway")
     }
+    suspend fun verifyPasswordRecoveryOtp(email: String, token: String) {
+        throw UnsupportedOperationException("Password recovery OTP verification is not implemented by this gateway")
+    }
 }
 
 class SupabaseAuthGateway : AuthGateway {
@@ -215,6 +218,14 @@ class SupabaseAuthGateway : AuthGateway {
         SupabaseClientProvider.client.postgrest.rpc(function = "activate_teacher_after_email_confirmation")
     }
 
+    override suspend fun verifyPasswordRecoveryOtp(email: String, token: String) {
+        SupabaseClientProvider.client.auth.verifyEmailOtp(
+            type = OtpType.Email.RECOVERY,
+            email = email,
+            token = token
+        )
+    }
+
     override suspend fun resendSignupEmailOtp(email: String) {
         SupabaseClientProvider.client.auth.resendEmail(OtpType.Email.SIGNUP, email)
     }
@@ -280,6 +291,24 @@ class AuthViewModel @JvmOverloads constructor(
 
     private val _resendAvailableAtMs = MutableStateFlow(0L)
     val resendAvailableAtMs: StateFlow<Long> = _resendAvailableAtMs.asStateFlow()
+
+    private val _pendingPasswordRecoveryEmail = MutableStateFlow<String?>(null)
+    val pendingPasswordRecoveryEmail: StateFlow<String?> = _pendingPasswordRecoveryEmail.asStateFlow()
+
+    private val _passwordRecoveryCode = MutableStateFlow("")
+    val passwordRecoveryCode: StateFlow<String> = _passwordRecoveryCode.asStateFlow()
+
+    private val _passwordRecoveryVerified = MutableStateFlow(false)
+    val passwordRecoveryVerified: StateFlow<Boolean> = _passwordRecoveryVerified.asStateFlow()
+
+    private val _passwordRecoveryOtpFeedbackKind = MutableStateFlow(OtpFeedbackKind.NONE)
+    internal val recoveryOtpFeedbackKind: StateFlow<OtpFeedbackKind> = _passwordRecoveryOtpFeedbackKind.asStateFlow()
+
+    private val _passwordRecoveryOtpErrorGeneration = MutableStateFlow(0)
+    val passwordRecoveryOtpErrorGeneration: StateFlow<Int> = _passwordRecoveryOtpErrorGeneration.asStateFlow()
+
+    private val _passwordRecoveryResendAvailableAtMs = MutableStateFlow(0L)
+    val passwordRecoveryResendAvailableAtMs: StateFlow<Long> = _passwordRecoveryResendAvailableAtMs.asStateFlow()
 
     init {
         if (checkSessionOnInit) {
@@ -1125,14 +1154,160 @@ class AuthViewModel @JvmOverloads constructor(
                     email = trimmed,
                     redirectUrl = "studentmanager://login-callback?type=recovery"
                 )
-                _successMessage.value = "إذا كان هذا البريد مسجلاً في النظام، فستصلك رسالة تحتوي على رابط لإعادة تعيين كلمة المرور."
+                _pendingPasswordRecoveryEmail.value = trimmed
+                _passwordRecoveryCode.value = ""
+                _passwordRecoveryVerified.value = false
+                _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.NONE
+                _passwordRecoveryOtpErrorGeneration.value = 0
+                _passwordRecoveryResendAvailableAtMs.value =
+                    System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                // Keep the response neutral so the screen does not reveal whether an email exists.
+                _successMessage.value = "إذا كان البريد مسجلاً في مدار، فستصلك رسالة برمز من ${OtpInputState.DEFAULT_LENGTH} أرقام لاستعادة كلمة المرور."
                 onSuccess?.invoke()
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 SafeAuthLogger.logAuthError("AuthViewModel", "resetPassword", e)
                 _errorMessage.value = SafeAuthErrorMapper.getArabicErrorMessage(e, AuthActionContext.RESET_PASSWORD)
             } finally {
                 _isLoading.value = false
             }
         }
+    }
+
+    fun onPasswordRecoveryCodeChange(value: String) {
+        if (_passwordRecoveryVerified.value || _isLoading.value) return
+        val normalized = OtpInputState.normalize(value, maxLength = OtpInputState.DEFAULT_LENGTH)
+        if (normalized != _passwordRecoveryCode.value) {
+            _passwordRecoveryCode.value = normalized
+            _errorMessage.value = null
+            _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.NONE
+        }
+    }
+
+    fun clearPasswordRecoveryCodeAfterError() {
+        if (_passwordRecoveryOtpFeedbackKind.value == OtpFeedbackKind.INVALID_OR_EXPIRED) {
+            _passwordRecoveryCode.value = ""
+        }
+    }
+
+    fun verifyPasswordRecoveryOtp() {
+        if (_isLoading.value || _passwordRecoveryVerified.value) return
+        val email = _pendingPasswordRecoveryEmail.value?.trim().orEmpty()
+        val token = _passwordRecoveryCode.value
+
+        if (email.isBlank()) {
+            _errorMessage.value = "انتهت جلسة استعادة كلمة المرور. اطلب رمزًا جديدًا."
+            return
+        }
+        if (!OtpInputState.isComplete(token, OtpInputState.DEFAULT_LENGTH)) {
+            _errorMessage.value = "أدخل رمز الاستعادة المكوّن من ${OtpInputState.DEFAULT_LENGTH} أرقام."
+            return
+        }
+
+        _isLoading.value = true
+        _errorMessage.value = null
+        _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.NONE
+        viewModelScope.launch {
+            try {
+                // Recovery OTP creates a short-lived recovery session. It must never call
+                // activate_teacher_after_email_confirmation or alter teacher subscription state.
+                authGateway.verifyPasswordRecoveryOtp(email, token)
+                _passwordRecoveryVerified.value = true
+                _successMessage.value = "تم التحقق من الرمز. جارٍ فتح شاشة تعيين كلمة المرور الجديدة."
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                SafeAuthLogger.logAuthError("AuthViewModel", "verifyPasswordRecoveryOtp", e)
+                when (OtpInputState.classifyError(e)) {
+                    OtpFeedbackKind.OFFLINE -> {
+                        _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.OFFLINE
+                        _errorMessage.value = "تعذر الاتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة."
+                    }
+                    OtpFeedbackKind.RATE_LIMITED -> {
+                        _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.RATE_LIMITED
+                        val cooldownUntil = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                        if (cooldownUntil > _passwordRecoveryResendAvailableAtMs.value) {
+                            _passwordRecoveryResendAvailableAtMs.value = cooldownUntil
+                        }
+                        _errorMessage.value = "تم تجاوز عدد المحاولات. انتظر قليلًا ثم حاول مرة أخرى."
+                    }
+                    OtpFeedbackKind.INVALID_OR_EXPIRED,
+                    OtpFeedbackKind.NONE -> {
+                        _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.INVALID_OR_EXPIRED
+                        _passwordRecoveryOtpErrorGeneration.value += 1
+                        _errorMessage.value = "رمز الاستعادة غير صحيح أو انتهت صلاحيته. راجع البريد أو أرسل رمزًا جديدًا."
+                    }
+                }
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    fun resendPasswordRecoveryCode() {
+        if (_isLoading.value || _passwordRecoveryVerified.value) return
+        if (System.currentTimeMillis() < _passwordRecoveryResendAvailableAtMs.value) return
+
+        val email = _pendingPasswordRecoveryEmail.value?.trim().orEmpty()
+        if (email.isBlank()) {
+            _errorMessage.value = "لا يوجد بريد ينتظر استعادة كلمة المرور."
+            return
+        }
+
+        _isLoading.value = true
+        _errorMessage.value = null
+        _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.NONE
+        viewModelScope.launch {
+            try {
+                // Re-requesting a recovery email issues a fresh recovery OTP when the
+                // hosted Reset password template contains {{ .Token }}.
+                authGateway.resetPasswordForEmail(
+                    email = email,
+                    redirectUrl = "studentmanager://login-callback?type=recovery"
+                )
+                _passwordRecoveryCode.value = ""
+                _passwordRecoveryResendAvailableAtMs.value =
+                    System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                _successMessage.value = "إذا كان البريد مسجلاً في مدار، فقد أرسلنا رمز استعادة جديدًا."
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                SafeAuthLogger.logAuthError("AuthViewModel", "resendPasswordRecoveryCode", e)
+                when (OtpInputState.classifyError(e)) {
+                    OtpFeedbackKind.RATE_LIMITED -> {
+                        _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.RATE_LIMITED
+                        _passwordRecoveryResendAvailableAtMs.value =
+                            System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                        _errorMessage.value = "تم تجاوز عدد محاولات الإرسال. انتظر قليلًا ثم حاول مرة أخرى."
+                    }
+                    OtpFeedbackKind.OFFLINE -> {
+                        _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.OFFLINE
+                        _errorMessage.value = "تعذر الاتصال بالإنترنت. تحقق من الشبكة ثم أعد المحاولة."
+                    }
+                    else -> {
+                        _errorMessage.value = SafeAuthErrorMapper.getArabicErrorMessage(
+                            e,
+                            AuthActionContext.RESET_PASSWORD
+                        )
+                    }
+                }
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    fun finishPasswordRecoveryVerification() {
+        if (!_passwordRecoveryVerified.value) return
+        AuthFeedbackBus.emitPasswordRecovery()
+    }
+
+    fun clearPasswordRecoveryState() {
+        // A verified recovery session belongs to the password update screen. Do not discard
+        // it here or let the user accidentally fall back to login with a recovery token.
+        if (_passwordRecoveryVerified.value) return
+        _pendingPasswordRecoveryEmail.value = null
+        _passwordRecoveryCode.value = ""
+        _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.NONE
+        _passwordRecoveryOtpErrorGeneration.value = 0
+        _passwordRecoveryResendAvailableAtMs.value = 0L
     }
 }
