@@ -98,6 +98,7 @@ import kotlinx.coroutines.delay
 fun TeacherMessagingListScreen(
     onOpenThread: (String) -> Unit,
     onBack: () -> Unit,
+    onOpenGroups: () -> Unit = {},
     viewModel: TeacherMessagingViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -206,6 +207,27 @@ fun TeacherMessagingListScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
+            Surface(
+                onClick = onOpenGroups,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    .testTag("teacher_messages_open_groups"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Column(Modifier.weight(1f)) {
+                        Text("مجموعات مدار", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                        Text("أنشئ محادثة مشتركة وضم طلابك", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSecondaryContainer)
+                    }
+                    Text("فتح", color = MaterialTheme.colorScheme.onSecondaryContainer, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
             // 2. Single-line search bar
             OutlinedTextField(
                 value = state.searchQuery,
