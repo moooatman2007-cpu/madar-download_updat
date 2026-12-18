@@ -75,7 +75,7 @@ object RepositoryProvider {
     }
 
     val monthlyReportRepository: MonthlyReportRepository by lazy {
-        SupabaseMonthlyReportRepository()
+        SupabaseMonthlyReportRepository(networkMonitor = networkMonitor)
     }
 
     val homeworkRepository: HomeworkRepository by lazy {

@@ -1,6 +1,14 @@
 package com.example.data.repository
 
 import android.util.Log
+import androidx.room.withTransaction
+import com.example.data.local.AppDatabase
+import com.example.data.local.DatabaseProvider
+import com.example.data.local.entity.OutboxEntity
+import com.example.data.sync.OutboxSyncScheduler
+import com.example.data.sync.NetworkMonitor
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import com.example.core.model.GradeMonthlyReportOverview
 import com.example.core.model.MonthlyReport
 import com.example.core.model.StudentMonthlyPerformance
@@ -138,7 +146,11 @@ class SupabaseMonthlyReportRepository(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val localDaoProvider: () -> com.example.data.local.dao.MonthlyReportDao? = {
         runCatching { com.example.data.local.DatabaseProvider.getDatabase().monthlyReportDao() }.getOrNull()
-    }
+    },
+    private val databaseProvider: () -> AppDatabase? = {
+        runCatching { DatabaseProvider.getDatabase() }.getOrNull()
+    },
+    private val networkMonitor: NetworkMonitor? = null
 ) : MonthlyReportRepository {
 
     private fun resolveActiveTeacherId(): String? {
@@ -149,6 +161,19 @@ class SupabaseMonthlyReportRepository(
     private fun isStillAuthorized(teacherId: String): Boolean =
         sessionActiveChecker(teacherId) && teacherIdProvider() == teacherId
 
+    private fun reportOutboxEntityId(studentId: String, year: Int, month: Int): String =
+        "$studentId::$year::$month"
+
+    private suspend fun pendingMonthlyReportKeys(teacherId: String): Set<String> {
+        val db = databaseProvider() ?: return emptySet()
+        return db.outboxDao()
+            .getUnsyncedOperationsForTeacher(teacherId)
+            .asSequence()
+            .filter { it.entityType.equals("MONTHLY_REPORT", ignoreCase = true) }
+            .map { it.entityId }
+            .toSet()
+    }
+
     fun clearCache() {
         // Tenant-scoped Room cache is preserved for offline startup across sessions of the same teacher.
     }
@@ -158,25 +183,47 @@ class SupabaseMonthlyReportRepository(
             val teacherId = resolveActiveTeacherId()
                 ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
             val dao = localDaoProvider()
+            if (networkMonitor?.currentSnapshot()?.isInternetValidated == false) {
+                val cached = dao?.getReportsForStudent(teacherId, studentId)
+                    ?.map { it.toMonthlyReport() }
+                    .orEmpty()
+                    .sortedWith(compareByDescending<MonthlyReport> { it.year }.thenByDescending { it.month })
+                return@withContext if (cached.isNotEmpty()) {
+                    Result.success(cached)
+                } else {
+                    Result.failure(IllegalStateException("لا توجد تقارير محفوظة على هذا الجهاز لهذا الطالب بعد."))
+                }
+            }
             try {
                 val reports = remoteDataSource.fetchReportsForStudent(teacherId, studentId)
-                    .sortedWith(compareByDescending<MonthlyReport> { it.year }.thenByDescending { it.month })
                 if (!isStillAuthorized(teacherId)) {
                     return@withContext Result.failure(IllegalStateException("انتهت الجلسة."))
                 }
-                if (dao != null && reports.isNotEmpty()) {
+
+                // Keep locally edited reports visible until their exact outbox operation has synced.
+                val pendingKeys = pendingMonthlyReportKeys(teacherId)
+                val pendingLocal = dao?.getReportsForStudent(teacherId, studentId)
+                    .orEmpty()
+                    .filter { reportOutboxEntityId(it.studentId, it.year, it.month) in pendingKeys }
+                    .map { it.toMonthlyReport() }
+                val merged = (reports.associateBy { it.year to it.month } +
+                    pendingLocal.associateBy { it.year to it.month })
+                    .values
+                    .sortedWith(compareByDescending<MonthlyReport> { it.year }.thenByDescending { it.month })
+
+                if (dao != null && merged.isNotEmpty()) {
                     dao.upsertReports(
-                        reports.map { com.example.data.local.entity.MonthlyReportEntity.fromModel(teacherId, it) }
+                        merged.map { com.example.data.local.entity.MonthlyReportEntity.fromModel(teacherId, it) }
                     )
                 }
-                Result.success(reports)
+                Result.success(merged)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w("SupabaseMonthlyReportRepo", "fetchReportsForStudent failed: ${e.javaClass.simpleName}")
                 val cached = dao?.getReportsForStudent(teacherId, studentId)?.map { it.toMonthlyReport() }.orEmpty()
                 if (cached.isNotEmpty()) {
-                    Result.success(cached)
+                    Result.success(cached.sortedWith(compareByDescending<MonthlyReport> { it.year }.thenByDescending { it.month }))
                 } else {
                     Result.failure(e)
                 }
@@ -191,6 +238,22 @@ class SupabaseMonthlyReportRepository(
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
         val dao = localDaoProvider()
+        val cachedExact = dao?.getReport(teacherId, studentId, year, month)
+
+        if (networkMonitor?.currentSnapshot()?.isInternetValidated == false) {
+            return@withContext if (cachedExact != null) {
+                Result.success(cachedExact.toMonthlyReport())
+            } else {
+                Result.failure(IllegalStateException("هذا التقرير غير محفوظ على الجهاز، وسيظهر بعد الاتصال بالإنترنت."))
+            }
+        }
+
+        // An unsynced local edit is newer than the server copy and must not be overwritten by refresh.
+        if (cachedExact != null &&
+            reportOutboxEntityId(studentId, year, month) in pendingMonthlyReportKeys(teacherId)
+        ) {
+            return@withContext Result.success(cachedExact.toMonthlyReport())
+        }
 
         try {
             val dto = remoteDataSource.fetchMonthlyReport(teacherId, studentId, year, month)
@@ -214,10 +277,8 @@ class SupabaseMonthlyReportRepository(
                 )
             }
             // A cached report is a valid offline fallback only for the exact requested month.
-            // Never return the latest report when it belongs to a different month.
-            val cachedExact = dao?.getReport(teacherId, studentId, year, month)?.toMonthlyReport()
             if (cachedExact != null) {
-                Result.success(cachedExact)
+                Result.success(cachedExact.toMonthlyReport())
             } else {
                 Result.failure(e)
             }
@@ -238,42 +299,59 @@ class SupabaseMonthlyReportRepository(
     ): Result<MonthlyReport> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
-        val dao = localDaoProvider()
+        val db = databaseProvider()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر فتح قاعدة البيانات المحلية لحفظ التقرير."))
 
         try {
-            val existing = remoteDataSource.fetchMonthlyReport(teacherId, studentId, year, month)
-            val saved = if (existing != null) {
-                val updatedDto = SupabaseMonthlyReportDto(
-                    id = existing.id,
-                    teacherId = teacherId,
-                    studentId = studentId,
-                    year = year,
-                    month = month,
-                    teacherNote = teacherNote
-                )
-                remoteDataSource.updateMonthlyReport(teacherId, existing.id ?: "", updatedDto)
-            } else {
-                val newDto = SupabaseMonthlyReportDto(
-                    teacherId = teacherId,
-                    studentId = studentId,
-                    year = year,
-                    month = month,
-                    teacherNote = teacherNote
-                )
-                remoteDataSource.insertMonthlyReport(newDto)
-            }
-
             if (!isStillAuthorized(teacherId)) {
                 return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ التقرير."))
             }
 
-            if (dao != null) {
-                dao.upsertReport(
-                    com.example.data.local.entity.MonthlyReportEntity.fromModel(teacherId, saved)
+            val existing = db.monthlyReportDao().getReport(teacherId, studentId, year, month)
+            val now = System.currentTimeMillis()
+            val report = MonthlyReport(
+                reportId = existing?.reportId?.takeIf { it.isNotBlank() }
+                    ?: java.util.UUID.randomUUID().toString(),
+                studentId = studentId,
+                year = year,
+                month = month,
+                teacherNote = teacherNote,
+                createdAt = existing?.createdAt ?: now,
+                updatedAt = now
+            )
+            val dto = SupabaseMonthlyReportDto(
+                id = report.reportId,
+                teacherId = teacherId,
+                studentId = studentId,
+                year = year,
+                month = month,
+                teacherNote = teacherNote
+            )
+            val operation = OutboxEntity(
+                id = java.util.UUID.randomUUID().toString(),
+                operationType = "UPSERT",
+                entityType = "MONTHLY_REPORT",
+                entityId = reportOutboxEntityId(studentId, year, month),
+                payload = Json.encodeToString(dto),
+                createdAt = now,
+                status = "PENDING",
+                teacherId = teacherId
+            )
+
+            // Local report + outbox intent are committed atomically. No network call is needed here.
+            db.withTransaction {
+                if (!isStillAuthorized(teacherId)) {
+                    throw IllegalStateException("انتهت الجلسة أثناء حفظ التقرير.")
+                }
+                db.monthlyReportDao().upsertReport(
+                    com.example.data.local.entity.MonthlyReportEntity.fromModel(teacherId, report)
                 )
+                db.outboxDao().insertOperation(operation)
             }
 
-            Result.success(saved)
+            // WorkManager has a CONNECTED constraint; scheduling while offline is safe and waits for connectivity.
+            runCatching { OutboxSyncScheduler.scheduleSync() }
+            Result.success(report)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
