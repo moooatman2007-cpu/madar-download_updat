@@ -169,62 +169,103 @@ Deno.serve(async (req: Request) => {
 
   const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
 
-  // Resume an existing unconfirmed teacher created by the previous email-only flow
-  // when both email and WhatsApp phone match. Keep the original password and metadata.
+  // Check Auth by email before asking GoTrue to issue a signup OTP.
+  // This prevents a request for an unrelated phone from changing metadata or
+  // invalidating a pending confirmation token on an existing account.
   let existingSignupUserId: string | null = null;
   let existingUserMetadata: Record<string, unknown> | null = null;
   if (isSignup) {
-    const phoneCandidates = [...new Set([
-      phone.local,
-      phone.intl,
-      `+${phone.intl}`,
-      `00${phone.intl}`,
-    ])];
-    const { data: teacherCandidates, error: teacherLookupError } = await admin
-      .from("teachers")
-      .select("id, phone_number")
-      .in("phone_number", phoneCandidates)
-      .limit(10);
+    const { data: authMatches, error: authLookupError } = await admin.rpc(
+      "lookup_madar_auth_user_by_email_v1",
+      { p_email: email },
+    );
 
-    if (teacherLookupError) {
-      console.error("Madar OTP existing-account lookup failed");
+    if (authLookupError) {
+      console.error("Madar OTP existing Auth user lookup failed");
       return reply(503, { ok: false, code: "ACCOUNT_LOOKUP_UNAVAILABLE" });
     }
 
-    const matches: string[] = [];
-    for (const candidate of teacherCandidates || []) {
-      const teacherPhone = typeof candidate.phone_number === "string"
-        ? phoneParts(candidate.phone_number)
-        : null;
-      if (!candidate.id || teacherPhone?.local !== phone.local) continue;
-
-      const { data: candidateData, error: candidateError } =
-        await admin.auth.admin.getUserById(candidate.id);
-      const candidateUser = candidateData?.user;
-      const savedPhone = typeof candidateUser?.user_metadata?.phone === "string"
-        ? phoneParts(candidateUser.user_metadata.phone)
-        : null;
-
-      if (
-        !candidateError &&
-        candidateUser &&
-        candidateUser.email?.toLowerCase() === email &&
-        !candidateUser.email_confirmed_at &&
-        savedPhone?.local === phone.local
-      ) {
-        matches.push(candidate.id);
-        existingUserMetadata = candidateUser.user_metadata ?? {};
-      }
-    }
-
+    const matches = Array.isArray(authMatches) ? authMatches : [];
     if (matches.length > 1) {
       return reply(409, {
         ok: false,
         code: "ACCOUNT_MATCH_AMBIGUOUS",
-        message: "تعذر تحديد الحساب المرتبط بهذا الرقم. تواصل مع الدعم.",
+        message: "تعذر تحديد الحساب المرتبط بهذا البريد. تواصل مع الدعم.",
       });
     }
-    existingSignupUserId = matches[0] || null;
+
+    const existingAuthUser = matches[0];
+    if (existingAuthUser) {
+      const existingId = typeof existingAuthUser.user_id === "string"
+        ? existingAuthUser.user_id
+        : "";
+      const existingEmail = typeof existingAuthUser.email === "string"
+        ? existingAuthUser.email.toLowerCase()
+        : "";
+      const appMetadata = existingAuthUser.app_metadata &&
+          typeof existingAuthUser.app_metadata === "object"
+        ? existingAuthUser.app_metadata as Record<string, unknown>
+        : {};
+      const userMetadata = existingAuthUser.user_metadata &&
+          typeof existingAuthUser.user_metadata === "object"
+        ? existingAuthUser.user_metadata as Record<string, unknown>
+        : {};
+
+      if (
+        !existingId ||
+        existingEmail !== email ||
+        existingAuthUser.email_confirmed_at ||
+        appMetadata.account_origin === "madar_family"
+      ) {
+        return reply(409, {
+          ok: false,
+          code: "SIGNUP_NOT_AVAILABLE",
+          message: "تعذر إنشاء الحساب بهذا البريد. سجّل الدخول إذا كان لديك حساب بالفعل.",
+        });
+      }
+
+      const { data: teacher, error: teacherError } = await admin
+        .from("teachers")
+        .select("id, email, phone_number")
+        .eq("id", existingId)
+        .maybeSingle();
+
+      if (teacherError) {
+        console.error("Madar OTP existing teacher lookup failed");
+        return reply(503, { ok: false, code: "ACCOUNT_LOOKUP_UNAVAILABLE" });
+      }
+
+      const teacherPhone = typeof teacher?.phone_number === "string"
+        ? phoneParts(teacher.phone_number)
+        : null;
+      const savedPhone = typeof userMetadata.phone === "string"
+        ? phoneParts(userMetadata.phone)
+        : null;
+      const teacherEmail = typeof teacher?.email === "string"
+        ? teacher.email.toLowerCase()
+        : "";
+
+      if (
+        !teacher ||
+        teacherEmail !== email ||
+        teacherPhone?.local !== phone.local ||
+        (savedPhone && savedPhone.local !== phone.local)
+      ) {
+        return reply(409, {
+          ok: false,
+          code: "SIGNUP_NOT_AVAILABLE",
+          message: "تعذر استكمال التسجيل بهذه البيانات. راجع البريد ورقم الهاتف أو سجّل الدخول.",
+        });
+      }
+
+      existingSignupUserId = existingId;
+      existingUserMetadata = {
+        ...userMetadata,
+        phone: typeof userMetadata.phone === "string"
+          ? userMetadata.phone
+          : phone.local,
+      };
+    }
   }
 
   if (!isSignup) {
