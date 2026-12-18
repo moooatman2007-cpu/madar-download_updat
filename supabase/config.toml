@@ -10,6 +10,13 @@ subject = "رمز تأكيد حسابك في مدار"
 content_path = "./supabase/templates/confirmation_otp.html"
 
 
+# Copy this template into Auth > Email Templates > Reset password for hosted production.
+# It must contain {{ .Token }} so resetPasswordForEmail sends an OTP instead of a link.
+[auth.email.template.recovery]
+subject = "رمز استعادة كلمة المرور | مدار"
+content_path = "./supabase/templates/recovery_otp.html"
+
+
 # JWT verification per function (matches production).
 [functions.waha-session]
 verify_jwt = true
