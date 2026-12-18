@@ -466,6 +466,10 @@ class TeacherMessagingViewModelAndUiTest {
         // Select another open thread (under ALL) and reopen sheet -> draft was cleared after send
         composeRule.onNodeWithTag("teacher_messages_filter_all").performClick()
         composeRule.waitForIdle()
+        // The inbox keeps its previous LazyColumn scroll position when the modal sheet closes.
+        // Return to the first visible row before interacting with the first thread checkbox.
+        composeRule.onNodeWithTag("teacher_messages_list").performScrollToIndex(0)
+        composeRule.waitForIdle()
         composeRule.onNodeWithTag("teacher_message_select_th-1").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("teacher_messages_broadcast").performClick()
