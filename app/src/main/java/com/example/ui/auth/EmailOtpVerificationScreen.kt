@@ -19,7 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Email
+import androidx.compose.material.icons.outlined.Chat
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -54,6 +54,7 @@ import kotlinx.coroutines.delay
 @Composable
 internal fun EmailOtpVerificationScreen(
     email: String,
+    phone: String? = null,
     code: String,
     isLoading: Boolean,
     errorMessage: String?,
@@ -130,7 +131,10 @@ internal fun EmailOtpVerificationScreen(
         }
     }
 
-    val maskedEmail = remember(email) { OtpInputState.maskEmail(email) }
+    val maskedDestination = remember(email, phone) {
+        phone?.takeIf { it.isNotBlank() }?.let(OtpInputState::maskPhone)
+            ?: OtpInputState.maskEmail(email)
+    }
     val isOffline = feedbackKind == OtpFeedbackKind.OFFLINE
     val isRateLimited = feedbackKind == OtpFeedbackKind.RATE_LIMITED
 
@@ -170,7 +174,7 @@ internal fun EmailOtpVerificationScreen(
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Outlined.Email,
+                                imageVector = Icons.Outlined.Chat,
                                 contentDescription = null,
                                 tint = colors.primary,
                                 modifier = Modifier.size(28.dp)
@@ -179,7 +183,7 @@ internal fun EmailOtpVerificationScreen(
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "ختم التحقق",
+                        text = "تأكيد الحساب",
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontWeight = FontWeight.Bold
                         ),
@@ -188,14 +192,14 @@ internal fun EmailOtpVerificationScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "أرسلنا رمز تحقق مكوّنًا من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى",
+                        text = "أرسلنا رمز تحقق مكوّنًا من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى واتساب",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = maskedEmail,
+                        text = maskedDestination,
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold
                         ),
@@ -207,7 +211,7 @@ internal fun EmailOtpVerificationScreen(
                         enabled = !isLoading && !verified && !activationPending
                     ) {
                         Text(
-                            text = "تغيير البريد الإلكتروني",
+                            text = "تعديل بيانات التسجيل",
                             color = colors.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -290,7 +294,7 @@ internal fun EmailOtpVerificationScreen(
                             }
                             else -> {
                                 Text(
-                                    text = "اكتب الرمز كما وصلك في رسالة البريد",
+                                    text = "اكتب الرمز كما وصلك في رسالة واتساب",
                                     color = colors.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall,
                                     textAlign = TextAlign.Center
@@ -331,7 +335,7 @@ internal fun EmailOtpVerificationScreen(
                                     text = when {
                                         activationPending -> "إكمال تفعيل الحساب"
                                         isOffline -> "إعادة المحاولة"
-                                        else -> "تأكيد البريد"
+                                        else -> "تأكيد الرمز"
                                     },
                                     fontWeight = FontWeight.Bold
                                 )
@@ -347,7 +351,7 @@ internal fun EmailOtpVerificationScreen(
                         ) {
                             Text(
                                 text = when {
-                                    activationPending -> "البريد مؤكد — لا تحتاج رمزًا جديدًا"
+                                    activationPending -> "تم تأكيد الحساب — لا تحتاج رمزًا جديدًا"
                                     remainingSeconds > 0 -> "إعادة إرسال الرمز بعد $remainingSeconds ثانية"
                                     else -> "إعادة إرسال الرمز"
                                 },
@@ -359,7 +363,7 @@ internal fun EmailOtpVerificationScreen(
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "لم تجد الرسالة؟ راجع مجلد الرسائل غير المرغوب فيها.",
+                text = "لم تصلك الرسالة؟ تأكد من اتصال واتساب ثم أعد الإرسال بعد انتهاء العداد.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center
