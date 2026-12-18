@@ -5,6 +5,7 @@
     <cache-path name="subscription_receipts" path="subscription_receipts/" />
     <files-path name="subscription_receipts_files" path="../cache/subscription_receipts/" />
     <files-path name="receipt_share" path="receipt_share/" />
+    <files-path name="app_updates" path="app_updates/" />
     <external-files-path name="qr_external" path="Pictures/MIDAR_QR/" />
     <external-files-path name="madar_payment_receipts" path="Documents/MadarReceipts/" />
     <files-path name="qr_internal" path="MIDAR_QR/" />
