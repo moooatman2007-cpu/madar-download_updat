@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -20,6 +21,7 @@ import com.example.data.auth.LocalSessionSnapshot
 import com.example.data.repository.MockTeacherRepository
 import com.example.ui.auth.AuthGateway
 import com.example.ui.auth.AuthMode
+import com.example.ui.auth.OtpFeedbackKind
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.AuthState
 import com.example.ui.auth.AuthViewModel
