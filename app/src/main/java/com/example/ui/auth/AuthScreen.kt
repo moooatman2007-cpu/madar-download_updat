@@ -54,6 +54,7 @@ fun AuthScreen(
     val authState by viewModel.authState.collectAsState()
     val registrationState by viewModel.registrationState.collectAsState()
     val pendingVerificationEmail by viewModel.pendingVerificationEmail.collectAsState()
+    val pendingVerificationPhone by viewModel.pendingVerificationPhone.collectAsState()
     val verificationCode by viewModel.verificationCode.collectAsState()
     val emailVerificationVerified by viewModel.emailVerificationVerified.collectAsState()
     val otpActivationPending by viewModel.otpActivationPending.collectAsState()
@@ -174,6 +175,7 @@ fun AuthScreen(
                 val otpEmail = pendingVerificationEmail.orEmpty()
                 EmailOtpVerificationScreen(
                     email = otpEmail,
+                    phone = pendingVerificationPhone,
                     code = verificationCode,
                     isLoading = isLoading,
                     errorMessage = errorMessage,
