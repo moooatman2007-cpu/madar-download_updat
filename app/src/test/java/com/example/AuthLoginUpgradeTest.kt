@@ -172,14 +172,16 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
 
     private fun buildViewModel(
         gateway: FakeLoginAuthGateway = FakeLoginAuthGateway(),
-        teacherRepository: MockTeacherRepository = activeTeacherRepo()
+        teacherRepository: MockTeacherRepository = activeTeacherRepo(),
+        nowMs: () -> Long = { System.currentTimeMillis() }
     ) = AuthViewModel(
         teacherRepository = teacherRepository,
         authGateway = gateway,
         onActiveTeacherBound = {},
         onSignOutSession = { Result.success(Unit) },
         checkSessionOnInit = false,
-        offlineSessionStore = ImmediateOfflineSessionStore()
+        offlineSessionStore = ImmediateOfflineSessionStore(),
+        nowMs = nowMs
     )
 
     @Before
@@ -555,6 +557,44 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
         viewModel.clearPasswordRecoveryCodeAfterError()
         assertEquals("", viewModel.passwordRecoveryCode.value)
         assertEquals(0, gateway.teacherActivationCalls.get())
+    }
+
+    @Test
+    fun `login recovery 03 - resend sends a fresh recovery email after cooldown and ignores duplicate taps`() = runTest(testDispatcher) {
+        var nowMs = 1_000_000L
+        val gateway = FakeLoginAuthGateway()
+        val viewModel = buildViewModel(gateway, nowMs = { nowMs })
+
+        viewModel.resetPassword("mahmoud@madar.edu.eg")
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.resetPasswordCalls.get())
+        assertEquals("studentmanager://login-callback?type=recovery", gateway.lastResetRedirectUrl)
+        val firstResendAt = viewModel.passwordRecoveryResendAvailableAtMs.value
+
+        // The cooldown blocks an early resend without making another network request.
+        viewModel.onPasswordRecoveryCodeChange("١٢٣٤٥٦٧٨")
+        viewModel.resendPasswordRecoveryCode()
+        advanceUntilIdle()
+        assertEquals(1, gateway.resetPasswordCalls.get())
+        assertEquals("12345678", viewModel.passwordRecoveryCode.value)
+
+        // Once the cooldown expires, one tap requests one fresh recovery email.
+        nowMs = firstResendAt
+        viewModel.resendPasswordRecoveryCode()
+        viewModel.resendPasswordRecoveryCode()
+        advanceUntilIdle()
+
+        assertEquals(2, gateway.resetPasswordCalls.get())
+        assertEquals("mahmoud@madar.edu.eg", gateway.lastEmailUsed)
+        assertEquals("studentmanager://login-callback?type=recovery", gateway.lastResetRedirectUrl)
+        assertEquals("", viewModel.passwordRecoveryCode.value)
+        assertTrue(viewModel.passwordRecoveryResendAvailableAtMs.value > nowMs)
+
+        // The new cooldown blocks another immediate request.
+        viewModel.resendPasswordRecoveryCode()
+        advanceUntilIdle()
+        assertEquals(2, gateway.resetPasswordCalls.get())
     }
 
     @Test
