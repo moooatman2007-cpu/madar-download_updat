@@ -29,6 +29,10 @@ sealed class Screen(val route: String) {
     data object MessageThread : Screen("teacher_message_thread/{threadId}") {
         fun createRoute(threadId: String): String = "teacher_message_thread/$threadId"
     }
+    data object ChatGroups : Screen("teacher_chat_groups")
+    data object ChatGroupThread : Screen("teacher_chat_group_thread/{groupId}") {
+        fun createRoute(groupId: String): String = "teacher_chat_group_thread/$groupId"
+    }
     data object TeacherProfile : Screen("teacher_profile")
     data object AddStudent : Screen("add_student?gradeId={gradeId}") {
         fun createRoute(gradeId: String? = null): String {
