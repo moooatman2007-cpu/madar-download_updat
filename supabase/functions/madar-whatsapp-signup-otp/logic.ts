@@ -1,16 +1,17 @@
 export function isEightDigitOtp(value: unknown): value is string {
-  return typeof value === "string" && /^\\d{8}$/.test(value);
+  return typeof value === "string" && /^\d{8}$/.test(value);
 }
 
 function escapeHtml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => ({
+  const replacements: Record<string, string> = {
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  })[char] ?? char);
+  };
+  return value.replace(/[&<>"']/g, (char) => replacements[char] ?? char);
 }
 
 export function buildWhatsAppOtpText(code: string): string {
   if (!isEightDigitOtp(code)) throw new Error("INVALID_OTP");
-  return `رمز تأكيد حسابك في مدار: ${code}\\nلا تشارك هذا الرمز مع أي شخص.`;
+  return `رمز تأكيد حسابك في مدار: ${code}\nلا تشارك هذا الرمز مع أي شخص.`;
 }
 
 export function buildSignupOtpEmail(code: string, fullName: string): { subject: string; html: string } {
