@@ -53,10 +53,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          find release-input -type f \( -name '*.aab' -o -name '*.apk' \) -print
-          test -n "$(find release-input -type f -name '*.aab' -print -quit)"
-          test -n "$(find release-input -type f -name '*.apk' -print -quit)"
-          find release-input -type f \( -name '*.aab' -o -name '*.apk' \) -print0 | sort -z | xargs -0 sha256sum > release-input/SHA256SUMS.txt
+          find release-input -maxdepth 2 -type f -print
+          test -f release-input/Madar-Teacher.aab
+          test -f release-input/Madar-Teacher.apk
+          test -f release-input/madar-update.json
+          python3 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+
+          root = Path("release-input")
+          manifest = json.loads((root / "madar-update.json").read_text(encoding="utf-8"))
+          apk = root / "Madar-Teacher.apk"
+          actual_hash = hashlib.sha256(apk.read_bytes()).hexdigest()
+          if manifest.get("packageName") != "com.aistudio.studentmanager.xpseeg":
+              raise SystemExit("Update manifest package name is invalid.")
+          if not isinstance(manifest.get("versionCode"), int) or manifest["versionCode"] <= 202612101:
+              raise SystemExit("Update manifest versionCode is missing or invalid.")
+          if manifest.get("apkUrl") != "https://github.com/moooatman2007-cpu/madar-download_updat/releases/latest/download/Madar-Teacher.apk":
+              raise SystemExit("Update manifest download URL is invalid.")
+          if manifest.get("sha256") != actual_hash:
+              raise SystemExit("Update manifest SHA-256 does not match the APK.")
+          print("Release APK and update manifest verified.")
+          PY
+          find release-input -type f \\( -name '*.aab' -o -name '*.apk' -o -name 'madar-update.json' \\) -print0 | sort -z | xargs -0 sha256sum > release-input/SHA256SUMS.txt
           test -s release-input/SHA256SUMS.txt
 
       - name: Create draft GitHub release (manual publication required)
@@ -67,15 +87,16 @@ jobs:
           target_commitish: main
           draft: true
           prerelease: false
-          make_latest: false
+          make_latest: true
           body: |
             Built by the signed Manual Android Release Bundle workflow from main.
             This release is intentionally a draft. Review the AAB/APK, signing certificate,
-            version code, SHA-256 checksums, store listing, privacy policy and Data safety
-            disclosures before publishing it to users.
+            version code, SHA-256 checksums, and update manifest before publishing it to users.
+            Once published as latest, Madar Teacher will discover this release in-app.
           files: |
             release-input/**/*.aab
             release-input/**/*.apk
+            release-input/madar-update.json
             release-input/SHA256SUMS.txt
           fail_on_unmatched_files: true
         env:
