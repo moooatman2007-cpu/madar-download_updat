@@ -76,6 +76,20 @@ class PrimaryMultiSubjectRegistrationTest {
             signUpCalls.incrementAndGet()
             lastMetadata = metadata
         }
+        override suspend fun requestSignupWhatsAppOtp(
+            email: String,
+            password: String,
+            metadata: SignUpMetadata,
+            redirectUrl: String
+        ): WhatsAppOtpRequestResult {
+            signUpCalls.incrementAndGet()
+            lastMetadata = metadata
+            return WhatsAppOtpRequestResult(
+                userId = "teacher-multi-subject-test",
+                sent = true,
+                otpKind = SignupOtpKind.SIGNUP
+            )
+        }
         override suspend fun signOut() {}
         override suspend fun resetPasswordForEmail(email: String, redirectUrl: String) {}
     }
