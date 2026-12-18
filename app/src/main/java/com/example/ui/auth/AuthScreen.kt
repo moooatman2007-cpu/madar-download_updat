@@ -61,6 +61,12 @@ fun AuthScreen(
     val otpFeedbackKind by viewModel.otpFeedbackKind.collectAsState()
     val otpErrorGeneration by viewModel.otpErrorGeneration.collectAsState()
     val resendAvailableAtMs by viewModel.resendAvailableAtMs.collectAsState()
+    val pendingPasswordRecoveryEmail by viewModel.pendingPasswordRecoveryEmail.collectAsState()
+    val passwordRecoveryCode by viewModel.passwordRecoveryCode.collectAsState()
+    val passwordRecoveryVerified by viewModel.passwordRecoveryVerified.collectAsState()
+    val recoveryOtpFeedbackKind by viewModel.recoveryOtpFeedbackKind.collectAsState()
+    val recoveryOtpErrorGeneration by viewModel.passwordRecoveryOtpErrorGeneration.collectAsState()
+    val recoveryResendAvailableAtMs by viewModel.passwordRecoveryResendAvailableAtMs.collectAsState()
 
     val focusManager = LocalFocusManager.current
     val context = LocalContext.current
@@ -74,7 +80,11 @@ fun AuthScreen(
     }
 
     LaunchedEffect(successMessage, authMode) {
-        if (!successMessage.isNullOrBlank() && authMode != AuthMode.VERIFY_EMAIL) {
+        if (
+            !successMessage.isNullOrBlank() &&
+            authMode != AuthMode.VERIFY_EMAIL &&
+            authMode != AuthMode.VERIFY_PASSWORD_RECOVERY
+        ) {
             authMode = AuthMode.LOGIN
         }
     }
@@ -83,12 +93,25 @@ fun AuthScreen(
         emailOrIdentifier.isNotBlank() && loginPassword.isNotBlank()
     }
 
-    BackHandler(enabled = showResetDialog || authMode == AuthMode.SIGNUP || authMode == AuthMode.VERIFY_EMAIL) {
+    BackHandler(
+        enabled = showResetDialog ||
+            authMode == AuthMode.SIGNUP ||
+            authMode == AuthMode.VERIFY_EMAIL ||
+            (authMode == AuthMode.VERIFY_PASSWORD_RECOVERY && !passwordRecoveryVerified)
+    ) {
         if (showResetDialog) {
             if (!isLoading) {
                 showResetDialog = false
                 resetEmailError = null
+                viewModel.clearPasswordRecoveryState()
             }
+        } else if (authMode == AuthMode.VERIFY_PASSWORD_RECOVERY && !isLoading && !passwordRecoveryVerified) {
+            resetEmailInput = pendingPasswordRecoveryEmail.orEmpty()
+            resetEmailError = null
+            viewModel.clearPasswordRecoveryState()
+            viewModel.clearMessages()
+            authMode = AuthMode.LOGIN
+            showResetDialog = true
         } else if (authMode == AuthMode.VERIFY_EMAIL && !isLoading && !emailVerificationVerified) {
             authMode = AuthMode.LOGIN
             emailOrIdentifier = pendingVerificationEmail.orEmpty()
@@ -201,6 +224,33 @@ fun AuthScreen(
                         viewModel.finishSignupEmailVerification()
                     }
                 )
+            } else if (authMode == AuthMode.VERIFY_PASSWORD_RECOVERY) {
+                EmailOtpVerificationScreen(
+                    email = pendingPasswordRecoveryEmail.orEmpty(),
+                    code = passwordRecoveryCode,
+                    isLoading = isLoading,
+                    errorMessage = errorMessage,
+                    noticeMessage = successMessage,
+                    verified = passwordRecoveryVerified,
+                    feedbackKind = recoveryOtpFeedbackKind,
+                    errorGeneration = recoveryOtpErrorGeneration,
+                    resendAvailableAtMs = recoveryResendAvailableAtMs,
+                    onCodeChange = viewModel::onPasswordRecoveryCodeChange,
+                    onVerify = viewModel::verifyPasswordRecoveryOtp,
+                    onResend = viewModel::resendPasswordRecoveryCode,
+                    onChangeEmail = {
+                        if (!isLoading && !passwordRecoveryVerified) {
+                            resetEmailInput = pendingPasswordRecoveryEmail.orEmpty()
+                            viewModel.clearPasswordRecoveryState()
+                            viewModel.clearMessages()
+                            authMode = AuthMode.LOGIN
+                            showResetDialog = true
+                        }
+                    },
+                    onClearErrorCode = viewModel::clearPasswordRecoveryCodeAfterError,
+                    onAnimationFinished = { /* Recovery navigation is emitted as soon as Supabase accepts the OTP. */ },
+                    isPasswordRecovery = true
+                )
             } else {
                 SignUpWizardScreen(
                     state = registrationState,
@@ -252,6 +302,7 @@ fun AuthScreen(
                         if (!isLoading) {
                             showResetDialog = false
                             resetEmailError = null
+                            viewModel.clearPasswordRecoveryState()
                             viewModel.clearMessages()
                         }
                     },
@@ -265,6 +316,7 @@ fun AuthScreen(
                             viewModel.resetPassword(trimmed) {
                                 showResetDialog = false
                                 resetEmailError = null
+                                authMode = AuthMode.VERIFY_PASSWORD_RECOVERY
                             }
                         }
                     }

@@ -141,6 +141,26 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
             )
         }
 
+        override suspend fun requestSignupWhatsAppOtp(
+            email: String,
+            password: String,
+            metadata: SignUpMetadata,
+            redirectUrl: String
+        ): WhatsAppOtpRequestResult {
+            signUpCalls.incrementAndGet()
+            signUpGate?.await()
+            signUpError?.let { throw it }
+            lastSignUpEmail = email
+            lastSignUpPassword = password
+            lastSignUpMetadata = metadata
+            lastRedirectUrl = redirectUrl
+            return WhatsAppOtpRequestResult(
+                userId = "teacher-123",
+                sent = true,
+                otpKind = SignupOtpKind.SIGNUP
+            )
+        }
+
         override suspend fun signOut() {
             signOutCalls.incrementAndGet()
             sessionExists = false
