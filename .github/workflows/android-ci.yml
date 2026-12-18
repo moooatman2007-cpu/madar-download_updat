@@ -153,6 +153,7 @@ jobs:
             supabase/functions/subscription-payment-notify/index.ts \
             supabase/functions/studentmanager-notification-worker/index.ts \
             supabase/functions/waha-webhook/index.ts \
+            supabase/functions/madar-whatsapp-signup-otp/index.ts \
             supabase/functions/dispatch-family-notifications/index.ts
 
       - name: Upload test and lint reports
