@@ -463,7 +463,7 @@ class EmailSignupOtpTest {
         assertNull(viewModel.pendingVerificationPhone.value)
         assertEquals("", viewModel.verificationCode.value)
         assertFalse(viewModel.emailVerificationVerified.value)
-        assertTrue(viewModel.successMessage.value.orEmpty().contains("تفعيل حسابك"))
+        assertTrue(viewModel.successMessage.value.orEmpty().contains("تأكيد حسابك"))
         assertEquals(AuthState.LoggedIn("teacher-verified-id", "teacher@madar.app"), viewModel.authState.value)
     }
 }
