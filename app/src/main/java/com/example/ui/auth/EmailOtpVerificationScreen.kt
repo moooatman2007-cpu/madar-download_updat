@@ -69,7 +69,8 @@ internal fun EmailOtpVerificationScreen(
     onResend: () -> Unit,
     onChangeEmail: () -> Unit = {},
     onClearErrorCode: () -> Unit = {},
-    onAnimationFinished: () -> Unit
+    onAnimationFinished: () -> Unit,
+    isPasswordRecovery: Boolean = false
 ) {
     val colors = MaterialTheme.colorScheme
     val palette = rememberRegistrationPalette()
@@ -183,7 +184,7 @@ internal fun EmailOtpVerificationScreen(
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
-                        text = "تأكيد الحساب",
+                        text = if (isPasswordRecovery) "استعادة كلمة المرور" else "تأكيد الحساب",
                         style = MaterialTheme.typography.headlineSmall.copy(
                             fontWeight = FontWeight.Bold
                         ),
@@ -192,7 +193,11 @@ internal fun EmailOtpVerificationScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "أرسلنا رمز تحقق مكوّنًا من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى واتساب",
+                        text = if (isPasswordRecovery) {
+                            "أرسلنا رمز استعادة مكوّنًا من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى"
+                        } else {
+                            "أرسلنا رمز تحقق مكوّنًا من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى واتساب"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -211,7 +216,7 @@ internal fun EmailOtpVerificationScreen(
                         enabled = !isLoading && !verified && !activationPending
                     ) {
                         Text(
-                            text = "تعديل بيانات التسجيل",
+                            text = if (isPasswordRecovery) "العودة لتغيير البريد الإلكتروني" else "تعديل بيانات التسجيل",
                             color = colors.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -253,7 +258,11 @@ internal fun EmailOtpVerificationScreen(
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "جارٍ فتح حسابك في مدار…",
+                            text = if (isPasswordRecovery) {
+                                "جارٍ فتح شاشة تعيين كلمة المرور الجديدة…"
+                            } else {
+                                "جارٍ فتح حسابك في مدار…"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant
                         )
@@ -335,6 +344,7 @@ internal fun EmailOtpVerificationScreen(
                                     text = when {
                                         activationPending -> "إكمال تفعيل الحساب"
                                         isOffline -> "إعادة المحاولة"
+                                        isPasswordRecovery -> "تأكيد الرمز"
                                         else -> "تأكيد الرمز"
                                     },
                                     fontWeight = FontWeight.Bold
@@ -363,7 +373,11 @@ internal fun EmailOtpVerificationScreen(
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "لم تصلك الرسالة؟ تأكد من اتصال واتساب ثم أعد الإرسال بعد انتهاء العداد.",
+                text = if (isPasswordRecovery) {
+                    "لم تجد رمز الاستعادة؟ راجع مجلد الرسائل غير المرغوب فيها."
+                } else {
+                    "لم تصلك الرسالة؟ تأكد من اتصال واتساب ثم أعد الإرسال بعد انتهاء العداد."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center
