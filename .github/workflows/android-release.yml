@@ -33,7 +33,7 @@ jobs:
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       VERSION_CODE: ${{ inputs.version_code || '202612102' }}
-      VERSION_NAME: ${{ inputs.version_name || '1.0.1' }}
+      VERSION_NAME: ${{ inputs.version_name || '1.0.8' }}
     steps:
       - name: Require protected main branch for signed manual release
         if: github.event_name == 'workflow_dispatch'
@@ -93,7 +93,7 @@ jobs:
       - name: Validate required release secrets
         shell: bash
         run: |
-          required=(STORE_PASSWORD KEY_ALIAS ANDROID_KEYSTORE_BASE64 VERSION_CODE VERSION_NAME)
+          required=(STORE_PASSWORD KEY_PASSWORD KEY_ALIAS ANDROID_KEYSTORE_BASE64 VERSION_CODE VERSION_NAME)
           missing=()
           for name in "${required[@]}"; do
             if [[ -z "${!name}" ]]; then missing+=("$name"); fi
