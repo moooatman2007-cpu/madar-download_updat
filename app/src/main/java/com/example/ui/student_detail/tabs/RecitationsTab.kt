@@ -175,12 +175,12 @@ fun RecitationsTab(
                         Spacer(modifier = Modifier.width(Dimens.Spacing8))
                         Column {
                             Text(
-                                text = "تسميعات بانتظار موافقة المدرس",
+                                text = "إشعارات التسميع بانتظار اعتماد الإرسال",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "لن يتم إرسال إشعار واتساب إلا بعد اعتمادك",
+                                text = "درجة التسميع محفوظة بالفعل؛ اعتمادك هنا مطلوب لإرسال إشعار واتساب لولي الأمر فقط.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -264,7 +264,7 @@ fun RecitationsTab(
                             )
                             Spacer(modifier = Modifier.width(Dimens.Spacing8))
                             Text(
-                                text = "لا توجد تسميعات معلقة بانتظار الموافقة لهذا الطالب",
+                                text = "لا توجد إشعارات تسميع تنتظر اعتماد الإرسال لهذا الطالب.",
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -335,7 +335,7 @@ fun RecitationsTab(
                                             color = WarmAmber.copy(alpha = 0.15f)
                                         ) {
                                             Text(
-                                                text = if (pending.teacherApproved) "معتمد" else "بانتظار الاعتماد",
+                                                text = if (pending.teacherApproved) "معتمد" else "بانتظار اعتماد الإشعار",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                 color = WarmAmber,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -357,7 +357,7 @@ fun RecitationsTab(
                                                         modifier = Modifier.size(14.dp)
                                                     )
                                                 } else {
-                                                    Text("إعادة تشغيل معالج الإرسال", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                                                    Text("إعادة محاولة إرسال الإشعار", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                                                 }
                                             }
                                         } else {
@@ -375,7 +375,7 @@ fun RecitationsTab(
                                                         modifier = Modifier.size(14.dp)
                                                     )
                                                 } else {
-                                                    Text("اعتماد وإرسال", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
+                                                    Text("اعتماد إرسال الإشعار", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                                                 }
                                             }
                                         }
