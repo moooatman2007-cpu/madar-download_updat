@@ -246,7 +246,7 @@ fun AuthScreen(
                         }
                     },
                     onClearErrorCode = viewModel::clearPasswordRecoveryCodeAfterError,
-                    onAnimationFinished = viewModel::finishPasswordRecoveryVerification,
+                    onAnimationFinished = { /* Recovery navigation is emitted as soon as Supabase accepts the OTP. */ },
                     isPasswordRecovery = true
                 )
             } else {
