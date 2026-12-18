@@ -340,7 +340,8 @@ fun TeacherMessagingListScreen(
                 state.visibleThreads.isEmpty() -> {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             .padding(24.dp),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -355,7 +356,8 @@ fun TeacherMessagingListScreen(
                 else -> {
                     LazyColumn(
                         modifier = Modifier
-                            .fillMaxSize()
+                            .weight(1f)
+                            .fillMaxWidth()
                             .testTag("teacher_messages_list"),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
