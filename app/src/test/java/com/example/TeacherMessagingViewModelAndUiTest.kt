@@ -186,6 +186,7 @@ class TeacherMessagingViewModelAndUiTest {
                 status = "open",
                 lastMessagePreview = "مرحبًا يا أستاذ",
                 lastMessageAt = "10:30 ص",
+                parentParticipantId = "parent-1",
             ),
             TeacherMessageThread(
                 id = "th-2",
@@ -197,6 +198,7 @@ class TeacherMessagingViewModelAndUiTest {
                 status = "open",
                 lastMessagePreview = "تم إرسال الواجب",
                 lastMessageAt = "أمس",
+                parentParticipantId = "parent-2",
             ),
             TeacherMessageThread(
                 id = "th-3",
@@ -208,6 +210,7 @@ class TeacherMessagingViewModelAndUiTest {
                 status = "closed",
                 lastMessagePreview = "محادثة قديمة",
                 lastMessageAt = "الأحد",
+                parentParticipantId = "parent-3",
             ),
             TeacherMessageThread(
                 id = "th-4",
@@ -219,6 +222,7 @@ class TeacherMessagingViewModelAndUiTest {
                 status = "open",
                 lastMessagePreview = "استفسار عن الموعد",
                 lastMessageAt = "11:00 ص",
+                parentParticipantId = "parent-4",
             ),
             TeacherMessageThread(
                 id = "th-unlinked",
@@ -230,6 +234,7 @@ class TeacherMessagingViewModelAndUiTest {
                 status = "open",
                 lastMessagePreview = "رسالة عامة",
                 lastMessageAt = "09:00 ص",
+                parentParticipantId = "parent-unlinked",
             ),
         )
 

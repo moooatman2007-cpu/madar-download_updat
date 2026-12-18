@@ -590,10 +590,10 @@ class TeacherMessagingViewModel @JvmOverloads constructor(
         val current = _uiState.value
         if (current.isBroadcasting) return
         val targets = current.visibleThreads.filter { thread ->
-            thread.id in current.selectedThreadIds && thread.isOpen
+            thread.id in current.selectedThreadIds && thread.canSendReply && !thread.isStudentConversation
         }
         if (targets.isEmpty()) {
-            _uiState.update { it.copy(errorMessage = "حدد محادثة مفتوحة واحدة على الأقل.") }
+            _uiState.update { it.copy(errorMessage = "حدد محادثة ولي أمر مفتوحة واحدة على الأقل.") }
             return
         }
 

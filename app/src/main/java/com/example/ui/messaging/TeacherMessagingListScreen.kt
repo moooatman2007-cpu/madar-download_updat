@@ -125,7 +125,9 @@ fun TeacherMessagingListScreen(
         visibleOpenIds.isNotEmpty() && visibleOpenIds.all { it in state.selectedThreadIds }
     }
     val selectedRecipients = remember(state.visibleThreads, state.selectedThreadIds) {
-        state.visibleThreads.filter { it.id in state.selectedThreadIds && it.isOpen }
+        state.visibleThreads.filter {
+            it.id in state.selectedThreadIds && it.canSendReply && !it.isStudentConversation
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -157,7 +159,7 @@ fun TeacherMessagingListScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "محادثات فردية ورسائل جماعية للأهالي",
+                            text = "قناتان منفصلتان لكل طالب · محادثات فردية وجماعية",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -341,7 +343,7 @@ fun TeacherMessagingListScreen(
                             CompactMessageThreadCard(
                                 thread = thread,
                                 isSelected = isSelected,
-                                selectionEnabled = thread.isOpen && !state.isBroadcasting,
+                                selectionEnabled = thread.canSendReply && !thread.isStudentConversation && !state.isBroadcasting,
                                 onOpenThread = { onOpenThread(thread.id) },
                                 onToggleSelect = { viewModel.toggleThreadSelection(thread.id) },
                             )
@@ -743,49 +745,70 @@ private fun CompactMessageThreadCard(
                     }
                 }
 
-                if (gradeGroupChipText != null || !thread.isOpen) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (thread.isStudentConversation) {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                        },
+                        contentColor = if (thread.isStudentConversation) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
                     ) {
-                        if (gradeGroupChipText != null) {
-                            val isUngrouped = thread.groupName == TeacherMessageThread.UNGROUPED_LABEL
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isUngrouped) {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.secondaryContainer
-                                },
-                                contentColor = if (isUngrouped) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                },
-                            ) {
-                                Text(
-                                    text = gradeGroupChipText,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
-                        }
+                        Text(
+                            text = thread.recipientLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        )
+                    }
 
-                        if (!thread.isOpen) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                            ) {
-                                Text(
-                                    text = "مغلقة",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                )
-                            }
+                    if (gradeGroupChipText != null) {
+                        val isUngrouped = thread.groupName == TeacherMessageThread.UNGROUPED_LABEL
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (isUngrouped) {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            },
+                            contentColor = if (isUngrouped) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                        ) {
+                            Text(
+                                text = gradeGroupChipText,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
+                        }
+                    }
+
+                    if (!thread.isOpen) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        ) {
+                            Text(
+                                text = "مغلقة",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            )
                         }
                     }
                 }
@@ -797,6 +820,16 @@ private fun CompactMessageThreadCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+
+                if (thread.isOpen && thread.unavailableReason != null) {
+                    Text(
+                        text = thread.unavailableReason!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

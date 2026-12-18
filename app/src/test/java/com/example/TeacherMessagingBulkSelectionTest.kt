@@ -113,24 +113,28 @@ class TeacherMessagingBulkSelectionTest {
                 status = "open",
                 name = "سالم أحمد",
                 preview = "أهلاً",
+                parentId = "p-1",
             ).copy(gradeId = "g1", gradeName = "أولى", groupId = "grp1", groupName = "السبت", isLinkedToLocalStudent = true),
             thread(
                 id = "th-2",
                 status = "open",
                 name = "مريم علي",
                 preview = "موعدنا",
+                parentId = "p-2",
             ).copy(gradeId = "g1", gradeName = "أولى", groupId = null, groupName = "بدون مجموعة", isLinkedToLocalStudent = true),
             thread(
                 id = "th-3",
                 status = "open",
                 name = "يوسف حسن",
                 preview = "شكرًا",
+                parentId = "p-3",
             ).copy(gradeId = "g2", gradeName = "تانية", groupId = "grp2", groupName = "الأحد", isLinkedToLocalStudent = true),
             thread(
                 id = "th-unlinked",
                 status = "open",
                 name = "طالب غير متزامن",
                 preview = "مرحبا",
+                parentId = "p-unlinked",
             ).copy(isLinkedToLocalStudent = false),
         )
 
