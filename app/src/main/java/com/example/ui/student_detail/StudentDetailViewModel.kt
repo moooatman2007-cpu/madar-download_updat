@@ -11,6 +11,7 @@ import com.example.core.model.Exam
 import com.example.core.model.ExamSummary
 import com.example.core.model.Grade
 import com.example.core.model.Homework
+import com.example.core.model.HomeworkSubmission
 import com.example.core.model.HomeworkStatus
 import com.example.core.model.LessonPayment
 import com.example.core.model.PaymentTransaction
@@ -137,6 +138,9 @@ data class StudentDetailUiState(
 
     // Homework State
     val homeworks: List<Homework> = emptyList(),
+    val homeworkSubmissions: List<HomeworkSubmission> = emptyList(),
+    val isLoadingHomeworkSubmissions: Boolean = false,
+    val homeworkSubmissionsError: String? = null,
     val showHomeworkDialog: Boolean = false,
     val homeworkToEdit: Homework? = null,
     val homeworkToDelete: Homework? = null,
@@ -215,6 +219,7 @@ class StudentDetailViewModel(
     private var settingsJob: Job? = null
     private var pendingRecitationsJob: Job? = null
     private var messageThreadsJob: Job? = null
+    private var homeworkSubmissionsJob: Job? = null
 
     init {
         updateMonthName()
@@ -386,6 +391,9 @@ class StudentDetailViewModel(
         if (tab == StudentDetailTab.RECITATIONS) {
             loadPendingRecitations()
         }
+        if (tab == StudentDetailTab.HOMEWORK) {
+            refreshHomeworkSubmissions()
+        }
     }
 
     fun navigateMonth(delta: Int) {
@@ -445,6 +453,123 @@ class StudentDetailViewModel(
         refreshCurrentTabData()
     }
 
+    fun refreshHomeworkSubmissions(studentId: String = _uiState.value.student?.studentId.orEmpty()) {
+        if (studentId.isBlank() || _uiState.value.student?.studentId != studentId) return
+        homeworkSubmissionsJob?.cancel()
+        _uiState.update { state ->
+            if (state.student?.studentId != studentId) state
+            else state.copy(isLoadingHomeworkSubmissions = true, homeworkSubmissionsError = null)
+        }
+        homeworkSubmissionsJob = viewModelScope.launch {
+            homeworkRepository.fetchHomeworkSubmissionsForStudent(studentId)
+                .onSuccess { rows ->
+                    if (_uiState.value.student?.studentId != studentId) return@onSuccess
+                    _uiState.update { state ->
+                        if (state.student?.studentId != studentId) state
+                        else state.copy(
+                            homeworkSubmissions = rows.sortedByDescending { it.submittedAt },
+                            isLoadingHomeworkSubmissions = false,
+                            homeworkSubmissionsError = null,
+                        )
+                    }
+                }
+                .onFailure { error ->
+                    if (_uiState.value.student?.studentId != studentId) return@onFailure
+                    _uiState.update { state ->
+                        if (state.student?.studentId != studentId) state
+                        else state.copy(
+                            isLoadingHomeworkSubmissions = false,
+                            homeworkSubmissionsError = error.message ?: "تعذر تحميل تسليمات الواجب.",
+                        )
+                    }
+                }
+        }
+    }
+
+    fun publishLearningMaterial(
+        studentId: String,
+        title: String,
+        content: String,
+        resourceUrl: String,
+        shareWithGroup: Boolean,
+    ) {
+        if (_uiState.value.student?.studentId != studentId) return
+        viewModelScope.launch {
+            homeworkRepository.publishLearningMaterial(
+                studentId = studentId,
+                title = title,
+                content = content,
+                resourceUrl = resourceUrl,
+                shareWithGroup = shareWithGroup,
+            ).onSuccess {
+                _events.emit(
+                    StudentDetailEvent.ShowMessage(
+                        if (shareWithGroup) "تم نشر المادة لطلاب المجموعة المرتبطة."
+                        else "تم نشر المادة في مكتبة الطالب."
+                    )
+                )
+            }.onFailure { error ->
+                _events.emit(
+                    StudentDetailEvent.ShowMessage(error.message ?: "تعذر نشر المادة التعليمية.")
+                )
+            }
+        }
+    }
+
+    fun reviewHomeworkSubmission(
+        submissionId: String,
+        scoreText: String,
+        maxScoreText: String,
+        feedback: String,
+        returnToStudent: Boolean,
+    ) {
+        val studentId = _uiState.value.student?.studentId ?: return
+        val score = scoreText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        val maxScore = maxScoreText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+        if (scoreText.isNotBlank() && score == null || maxScoreText.isNotBlank() && maxScore == null) {
+            viewModelScope.launch { _events.emit(StudentDetailEvent.ShowMessage("اكتب الدرجة والدرجة النهائية كأرقام صحيحة.")) }
+            return
+        }
+        if ((score == null) != (maxScore == null) ||
+            (score != null && (maxScore == null || score < 0.0 || maxScore <= 0.0 || score > maxScore))
+        ) {
+            viewModelScope.launch { _events.emit(StudentDetailEvent.ShowMessage("تحقق من الدرجة والدرجة النهائية.")) }
+            return
+        }
+        if (feedback.length > 2000) {
+            viewModelScope.launch { _events.emit(StudentDetailEvent.ShowMessage("ملاحظة التصحيح أطول من الحد المسموح.")) }
+            return
+        }
+        viewModelScope.launch {
+            homeworkRepository.reviewHomeworkSubmission(
+                submissionId = submissionId,
+                score = score,
+                maxScore = maxScore,
+                feedback = feedback.trim().takeIf { it.isNotBlank() },
+                returnToStudent = returnToStudent,
+            ).onSuccess {
+                _events.emit(
+                    StudentDetailEvent.ShowMessage(
+                        if (returnToStudent) "تم إرجاع الواجب للطالب مع الملاحظات."
+                        else "تم حفظ التصحيح وإرسال النتيجة للطالب."
+                    )
+                )
+                refreshHomeworkSubmissions(studentId)
+            }.onFailure { error ->
+                _events.emit(StudentDetailEvent.ShowMessage(error.message ?: "تعذر حفظ التصحيح."))
+            }
+        }
+    }
+
+    suspend fun getHomeworkSubmissionSignedUrl(submissionId: String): Result<String> {
+        val studentId = _uiState.value.student?.studentId
+            ?: return Result.failure(IllegalStateException("بيانات الطالب غير متاحة."))
+        if (_uiState.value.homeworkSubmissions.none { it.id == submissionId && it.teacherStudentId == studentId }) {
+            return Result.failure(SecurityException("التسليم لا يخص الطالب المحدد."))
+        }
+        return homeworkRepository.createSignedHomeworkSubmissionUrl(studentId, submissionId)
+    }
+
     fun loadMessageThreads(teacherStudentId: String) {
         messageThreadsJob?.cancel()
         if (teacherStudentId.isBlank()) {
@@ -475,6 +600,7 @@ class StudentDetailViewModel(
         settingsJob?.cancel()
         pendingRecitationsJob?.cancel()
         messageThreadsJob?.cancel()
+        homeworkSubmissionsJob?.cancel()
 
         val isSwitchingStudent = _uiState.value.student?.studentId != null &&
             _uiState.value.student?.studentId != studentId
@@ -548,6 +674,7 @@ class StudentDetailViewModel(
                 }
                 
                 loadMessageThreads(student.studentId)
+                refreshHomeworkSubmissions(student.studentId)
 
                 // The student flows below read the local cache only, so pull the full history once.
                 refreshHistoryJob?.cancel()

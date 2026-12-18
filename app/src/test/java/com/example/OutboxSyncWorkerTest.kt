@@ -14,6 +14,7 @@ import com.example.core.model.GradeMonthlyFeeSyncStatus
 import com.example.core.model.Group
 import com.example.core.model.GroupDay
 import com.example.core.model.Homework
+import com.example.core.model.HomeworkSubmission
 import com.example.core.model.HomeworkStatus
 import com.example.core.model.InsertStudentRequest
 import com.example.core.model.LessonPayment
@@ -832,6 +833,14 @@ class OutboxSyncWorkerTest {
                 override suspend fun updateHomework(teacherId: String, dto: SupabaseHomeworkDto) = dto.toHomework()
                 override suspend fun deleteHomework(teacherId: String, homeworkId: String) {}
                 override suspend fun fetchHomeworkById(teacherId: String, homeworkId: String) = null
+                override suspend fun fetchHomeworkSubmissionsForStudent(teacherId: String, studentId: String) = emptyList<HomeworkSubmission>()
+                override suspend fun reviewHomeworkSubmission(
+                    submissionId: String,
+                    score: Double?,
+                    maxScore: Double?,
+                    feedback: String?,
+                    returnToStudent: Boolean
+                ) = Unit
             },
             paymentRemote = object : PaymentRemoteDataSource {
                 override suspend fun fetchMonthlyPayments(teacherId: String, year: Int, month: Int) = emptyList<LessonPayment>()
