@@ -40,18 +40,51 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Validate shared production Firebase configuration
+      - name: Restore and validate shared production Firebase configuration
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           python3 - <<'PY'
+          import base64
+          import binascii
           import json
+          import os
           import pathlib
           import sys
 
           path = pathlib.Path("app/google-services.json")
+          encoded = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "").strip()
+
+          # Firebase config is intentionally kept out of Git. CI can restore it from
+          # an Actions secret without exposing the JSON in the repository or logs.
+          if not path.is_file() and encoded:
+              try:
+                  decoded = base64.b64decode(encoded, validate=True).decode("utf-8")
+                  json.loads(decoded)
+                  path.parent.mkdir(parents=True, exist_ok=True)
+                  path.write_text(decoded, encoding="utf-8")
+              except (binascii.Error, UnicodeDecodeError, json.JSONDecodeError, OSError) as error:
+                  print(f"::error::GOOGLE_SERVICES_JSON_BASE64 is invalid: {type(error).__name__}")
+                  sys.exit(1)
+
+          if not path.is_file():
+              message = (
+                  "Firebase config is not present in this CI checkout and "
+                  "GOOGLE_SERVICES_JSON_BASE64 is not configured. Unit tests, lint, "
+                  "Edge Function tests and Room instrumentation can run without it; "
+                  "production/release builds remain blocked until the real Firebase "
+                  "configuration is supplied."
+              )
+              print(f"::warning::{message}")
+              with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+                  summary.write("### Firebase configuration check skipped\\n\\n")
+                  summary.write(message + "\\n")
+              sys.exit(0)
+
           try:
               config = json.loads(path.read_text(encoding="utf-8"))
-          except Exception as error:
-              print(f"::error::Committed app/google-services.json is invalid: {type(error).__name__}")
+          except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
+              print(f"::error::app/google-services.json is invalid: {type(error).__name__}")
               sys.exit(1)
 
           expected = {
@@ -63,7 +96,8 @@ jobs:
               for client in config.get("client", [])
           }
           if not expected.issubset(actual):
-              print("::error::Firebase config must include both Madar Teacher and Madar Family Android packages.")
+              missing = ", ".join(sorted(expected - actual))
+              print(f"::error::Firebase config is missing expected Android clients: {missing}")
               sys.exit(1)
           if config.get("project_info", {}).get("project_id") != "modar-f206f":
               print("::error::Firebase config targets an unexpected Firebase project.")
