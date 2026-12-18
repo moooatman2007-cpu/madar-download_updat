@@ -94,7 +94,7 @@ fun TeacherChatGroupsScreen(
             error = null
             runCatching {
                 val uid = SupabaseClientProvider.client.auth.currentUserOrNull()?.id
-                    ?: error("يجب تسجيل الدخول أولاً.")
+                    ?: throw IllegalStateException("يجب تسجيل الدخول أولاً.")
                 val loadedGroups = repository.getGroups()
                 val loadedStudents = RepositoryProvider.studentRepository.getStudents().first()
                 val loadedAcademicGroups = RepositoryProvider.groupRepository.observeGroups(uid).first()
