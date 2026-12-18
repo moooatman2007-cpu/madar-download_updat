@@ -178,7 +178,6 @@ class TeacherMessagingViewModelAndUiTest {
         val threads = listOf(
             TeacherMessageThread(
                 id = "th-1",
-                parentParticipantId = "parent-f1",
                 familyStudentId = "f1",
                 teacherStudentId = "s1",
                 studentName = "1 أحمد طارق",
@@ -190,7 +189,6 @@ class TeacherMessagingViewModelAndUiTest {
             ),
             TeacherMessageThread(
                 id = "th-2",
-                parentParticipantId = "parent-f2",
                 familyStudentId = "f2",
                 teacherStudentId = "s2",
                 studentName = "سلمى محمود",
@@ -202,7 +200,6 @@ class TeacherMessagingViewModelAndUiTest {
             ),
             TeacherMessageThread(
                 id = "th-3",
-                parentParticipantId = "parent-f3",
                 familyStudentId = "f3",
                 teacherStudentId = "s3",
                 studentName = "عمر عادل",
@@ -214,7 +211,6 @@ class TeacherMessagingViewModelAndUiTest {
             ),
             TeacherMessageThread(
                 id = "th-4",
-                parentParticipantId = "parent-f4",
                 familyStudentId = "f4",
                 teacherStudentId = "s5",
                 studentName = "يوسف هاني",
@@ -226,7 +222,6 @@ class TeacherMessagingViewModelAndUiTest {
             ),
             TeacherMessageThread(
                 id = "th-unlinked",
-                parentParticipantId = "parent-f-unlinked",
                 familyStudentId = "f-unlinked",
                 teacherStudentId = "missing-local-student",
                 studentName = "طالب غير متزامن",
