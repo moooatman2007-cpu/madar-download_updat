@@ -1270,63 +1270,68 @@ private fun TeacherMessageBubble(
                     }
                 }
                 if (displayBody.isNotEmpty()) {
-                    Text(
-                        text = displayBody,
-                        fontFamily = CairoFontFamily,
-                        fontSize = dims.messageBodySize,
-                        lineHeight = dims.messageBodyLineHeight,
-                        color = if (isTeacher) chatColors.sentBubbleText else chatColors.receivedBubbleText,
-                    )
-                }
-                Spacer(Modifier.height(4.dp))
-                Row(
-                    modifier = Modifier.align(Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = message.displayTime,
-                        fontFamily = CairoFontFamily,
-                        fontSize = dims.messageTimeSize,
-                        color = if (isTeacher) chatColors.sentBubbleMeta else chatColors.receivedBubbleMeta,
-                        modifier = Modifier.testTag("teacher_message_time_${message.id}"),
-                    )
-                    if (isTeacher) {
-                        val (statusIcon, statusDesc, statusTint) = when (deliveryStatus) {
-                            TeacherMessageDeliveryStatus.PENDING -> Triple(
-                                Icons.Default.Schedule,
-                                "قيد الإرسال",
-                                chatColors.checkPendingTint,
-                            )
-                            TeacherMessageDeliveryStatus.SENT -> Triple(
-                                Icons.Default.Done,
-                                "تم الإرسال",
-                                chatColors.checkSentTint,
-                            )
-                            TeacherMessageDeliveryStatus.DELIVERED -> Triple(
-                                Icons.Default.DoneAll,
-                                "تم التسليم",
-                                chatColors.checkDeliveredTint,
-                            )
-                            TeacherMessageDeliveryStatus.READ -> Triple(
-                                Icons.Default.DoneAll,
-                                "تمت القراءة",
-                                chatColors.checkReadTint,
-                            )
-                            TeacherMessageDeliveryStatus.FAILED -> Triple(
-                                Icons.Default.ErrorOutline,
-                                "فشل الإرسال",
-                                chatColors.failedTint,
-                            )
-                        }
-                        Icon(
-                            imageVector = statusIcon,
-                            contentDescription = statusDesc,
-                            tint = statusTint,
-                            modifier = Modifier
-                                .size(dims.statusIconSize)
-                                .testTag("teacher_message_status_${message.id}"),
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = displayBody,
+                            fontFamily = CairoFontFamily,
+                            fontSize = dims.messageBodySize,
+                            lineHeight = dims.messageBodyLineHeight,
+                            color = if (isTeacher) chatColors.sentBubbleText else chatColors.receivedBubbleText,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(bottom = 1.dp),
+                        ) {
+                            Text(
+                                text = message.displayTime,
+                                fontFamily = CairoFontFamily,
+                                fontSize = dims.messageTimeSize,
+                                color = if (isTeacher) chatColors.sentBubbleMeta else chatColors.receivedBubbleMeta,
+                                modifier = Modifier.testTag("teacher_message_time_${message.id}"),
+                            )
+                            if (isTeacher) {
+                                val (statusIcon, statusDesc, statusTint) = when (deliveryStatus) {
+                                    TeacherMessageDeliveryStatus.PENDING -> Triple(
+                                        Icons.Default.Schedule,
+                                        "قيد الإرسال",
+                                        chatColors.checkPendingTint,
+                                    )
+                                    TeacherMessageDeliveryStatus.SENT -> Triple(
+                                        Icons.Default.Done,
+                                        "تم الإرسال",
+                                        chatColors.checkSentTint,
+                                    )
+                                    TeacherMessageDeliveryStatus.DELIVERED -> Triple(
+                                        Icons.Default.DoneAll,
+                                        "تم التسليم",
+                                        chatColors.checkDeliveredTint,
+                                    )
+                                    TeacherMessageDeliveryStatus.READ -> Triple(
+                                        Icons.Default.DoneAll,
+                                        "تمت القراءة",
+                                        chatColors.checkReadTint,
+                                    )
+                                    TeacherMessageDeliveryStatus.FAILED -> Triple(
+                                        Icons.Default.ErrorOutline,
+                                        "فشل الإرسال",
+                                        chatColors.failedTint,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = statusIcon,
+                                    contentDescription = statusDesc,
+                                    tint = statusTint,
+                                    modifier = Modifier
+                                        .size(dims.statusIconSize)
+                                        .testTag("teacher_message_status_${message.id}"),
+                                )
+                            }
+                        }
                     }
                 }
             }

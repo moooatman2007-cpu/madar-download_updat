@@ -176,8 +176,7 @@ private fun TeacherAttachmentFallback(
 
     Row(
         modifier = Modifier
-            .widthIn(min = 180.dp)
-            .fillMaxWidth()
+            .widthIn(max = 260.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(containerColor)
             .combinedClickable(
@@ -253,8 +252,7 @@ private fun TeacherInlineAudioPlayer(
         color = containerColor,
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
-            .widthIn(min = 190.dp)
-            .fillMaxWidth()
+            .widthIn(min = 160.dp, max = 240.dp)
             .combinedClickable(onClick = {}, onLongClick = onLongClick),
     ) {
         Row(
