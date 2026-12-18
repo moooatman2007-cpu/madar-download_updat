@@ -6,6 +6,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.DatabaseProvider
 import com.example.data.local.entity.OutboxEntity
 import com.example.data.sync.OutboxSyncScheduler
+import com.example.data.sync.NetworkMonitor
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import com.example.core.model.GradeMonthlyReportOverview
@@ -148,7 +149,8 @@ class SupabaseMonthlyReportRepository(
     },
     private val databaseProvider: () -> AppDatabase? = {
         runCatching { DatabaseProvider.getDatabase() }.getOrNull()
-    }
+    },
+    private val networkMonitor: NetworkMonitor? = null
 ) : MonthlyReportRepository {
 
     private fun resolveActiveTeacherId(): String? {
@@ -181,6 +183,17 @@ class SupabaseMonthlyReportRepository(
             val teacherId = resolveActiveTeacherId()
                 ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى تسجيل الدخول أولاً."))
             val dao = localDaoProvider()
+            if (networkMonitor?.currentSnapshot()?.isInternetValidated == false) {
+                val cached = dao?.getReportsForStudent(teacherId, studentId)
+                    ?.map { it.toMonthlyReport() }
+                    .orEmpty()
+                    .sortedWith(compareByDescending<MonthlyReport> { it.year }.thenByDescending { it.month })
+                return@withContext if (cached.isNotEmpty()) {
+                    Result.success(cached)
+                } else {
+                    Result.failure(IllegalStateException("لا توجد تقارير محفوظة على هذا الجهاز لهذا الطالب بعد."))
+                }
+            }
             try {
                 val reports = remoteDataSource.fetchReportsForStudent(teacherId, studentId)
                 if (!isStillAuthorized(teacherId)) {
@@ -226,6 +239,14 @@ class SupabaseMonthlyReportRepository(
             ?: return@withContext Result.failure(IllegalStateException("انتهت الجلسة، يرجى إعادة تسجيل الدخول."))
         val dao = localDaoProvider()
         val cachedExact = dao?.getReport(teacherId, studentId, year, month)
+
+        if (networkMonitor?.currentSnapshot()?.isInternetValidated == false) {
+            return@withContext if (cachedExact != null) {
+                Result.success(cachedExact.toMonthlyReport())
+            } else {
+                Result.failure(IllegalStateException("هذا التقرير غير محفوظ على الجهاز، وسيظهر بعد الاتصال بالإنترنت."))
+            }
+        }
 
         // An unsynced local edit is newer than the server copy and must not be overwritten by refresh.
         if (cachedExact != null &&

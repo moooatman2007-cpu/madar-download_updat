@@ -14,6 +14,8 @@ import com.example.data.repository.MonthlyReportRemoteDataSource
 import com.example.data.repository.SupabaseMonthlyReportRepository
 import com.example.data.repository.SupabaseTeacherRepository
 import com.example.data.repository.TeacherProfileCache
+import com.example.data.sync.NetworkMonitor
+import com.example.data.sync.NetworkStatusSnapshot
 import com.russhwolf.settings.Settings
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.createSupabaseClient
@@ -21,6 +23,7 @@ import io.github.jan.supabase.postgrest.Postgrest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -281,7 +284,14 @@ class OfflineClosureVerificationTest {
             sessionActiveChecker = { it == "teacher-offline-report" },
             ioDispatcher = testDispatcher,
             localDaoProvider = { db.monthlyReportDao() },
-            databaseProvider = { db }
+            databaseProvider = { db },
+            networkMonitor = object : NetworkMonitor {
+                override val isOnline = flowOf(false)
+                override fun currentSnapshot() = NetworkStatusSnapshot(
+                    isNetworkAvailable = false,
+                    isInternetValidated = false
+                )
+            }
         )
 
         val saved = repo.saveOrUpdateMonthlyReport(
