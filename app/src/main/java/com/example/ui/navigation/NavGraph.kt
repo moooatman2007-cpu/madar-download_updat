@@ -82,6 +82,8 @@ import com.example.ui.subscription.SubscriptionPlansScreen
 import com.example.ui.messaging.TeacherMessageThreadScreen
 import com.example.ui.messaging.TeacherMessagingListScreen
 import com.example.ui.messaging.TeacherMessagingViewModel
+import com.example.ui.messaging.TeacherChatGroupsScreen
+import com.example.ui.messaging.TeacherChatGroupThreadScreen
 import com.example.util.isAuthOrForbiddenError
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
@@ -682,7 +684,25 @@ fun MainAppNavigation(
                         navController.navigate(Screen.MessageThread.createRoute(threadId))
                     },
                     onBack = { navController.popBackStack() },
+                    onOpenGroups = { navController.navigate(Screen.ChatGroups.route) },
                     viewModel = teacherMessagingViewModel,
+                )
+            }
+
+            composable(Screen.ChatGroups.route) {
+                TeacherChatGroupsScreen(
+                    onOpenGroup = { groupId -> navController.navigate(Screen.ChatGroupThread.createRoute(groupId)) },
+                    onBack = { navController.popBackStack() },
+                )
+            }
+
+            composable(
+                route = Screen.ChatGroupThread.route,
+                arguments = listOf(navArgument("groupId") { type = NavType.StringType }),
+            ) { entry ->
+                TeacherChatGroupThreadScreen(
+                    groupId = entry.arguments?.getString("groupId").orEmpty(),
+                    onBack = { navController.popBackStack() },
                 )
             }
 
