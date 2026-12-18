@@ -95,6 +95,7 @@ data class GroupsUiState(
     val formActive: Boolean = true,
     val formError: String? = null,
     val formConflictHint: String? = null,
+    val formConflictGroupId: String? = null,
     val isSaving: Boolean = false,
 
     // Delete / Blocked-Delete Deactivate group state
@@ -509,8 +510,8 @@ class GroupsViewModel(
                 EducationalStages.isGradeMatchingStage(defaultGradeName, it)
             }
 
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val next = current.copy(
                 showAddEditDialog = true,
                 editingGroup = null,
                 formName = "",
@@ -522,15 +523,9 @@ class GroupsViewModel(
                 formCapacity = "20",
                 formLocation = "",
                 formActive = true,
-                formError = null,
-                formConflictHint = computeFormConflictHint(
-                    editingId = null,
-                    days = listOf(GroupDayMapper.ARABIC_WEEKDAYS.first()),
-                    startStr = "13:00",
-                    endStr = "14:00",
-                    active = true
-                )
+                formError = null
             )
+            updateConflictState(next, next.formDays, next.formStartTime, next.formEndTime, next.formActive)
         }
     }
 
@@ -544,8 +539,8 @@ class GroupsViewModel(
         val cleanStart = ArabicDateTimeFormatter.formatHhMmForInput(group.startTime)
         val cleanEnd = ArabicDateTimeFormatter.formatHhMmForInput(group.endTime)
 
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val next = current.copy(
                 showAddEditDialog = true,
                 editingGroup = group,
                 formName = group.name,
@@ -557,20 +552,14 @@ class GroupsViewModel(
                 formCapacity = group.capacity?.toString() ?: "",
                 formLocation = group.location ?: "",
                 formActive = group.active,
-                formError = null,
-                formConflictHint = computeFormConflictHint(
-                    editingId = group.id,
-                    days = days,
-                    startStr = cleanStart,
-                    endStr = cleanEnd,
-                    active = group.active
-                )
+                formError = null
             )
+            updateConflictState(next, next.formDays, next.formStartTime, next.formEndTime, next.formActive)
         }
     }
 
     fun closeDialog() {
-        _uiState.update { it.copy(showAddEditDialog = false, formError = null, formConflictHint = null) }
+        _uiState.update { it.copy(showAddEditDialog = false, formError = null, formConflictHint = null, formConflictGroupId = null) }
     }
 
     fun onFormNameChange(name: String) {
@@ -606,49 +595,59 @@ class GroupsViewModel(
             } else {
                 GroupDayMapper.toArabicDisplayList(currentArabic + normalizedArabic)
             }
-            current.copy(
+            val next = current.copy(
                 formDays = updated,
-                formError = null,
-                formConflictHint = computeFormConflictHint(
-                    editingId = current.editingGroup?.id,
-                    days = updated,
-                    startStr = current.formStartTime,
-                    endStr = current.formEndTime,
-                    active = current.formActive
-                )
+                formError = null
             )
+            updateConflictState(next, next.formDays, next.formStartTime, next.formEndTime, next.formActive)
         }
     }
 
     fun onFormStartTimeChange(time: String) {
         _uiState.update { current ->
-            current.copy(
+            val startMinutes = parseTimeToMinutes(time)
+            val currentStartMinutes = parseTimeToMinutes(current.formStartTime) ?: 780
+            val currentEndMinutes = parseTimeToMinutes(current.formEndTime) ?: 840
+            val durationMinutes = maxOf(30, currentEndMinutes - currentStartMinutes)
+
+            val updatedEnd = if (startMinutes != null) {
+                val newEndMinutes = (startMinutes + durationMinutes) % 1440
+                String.format(Locale.US, "%02d:%02d", newEndMinutes / 60, newEndMinutes % 60)
+            } else {
+                current.formEndTime
+            }
+
+            val next = current.copy(
                 formStartTime = time,
-                formError = null,
-                formConflictHint = computeFormConflictHint(
-                    editingId = current.editingGroup?.id,
-                    days = current.formDays,
-                    startStr = time,
-                    endStr = current.formEndTime,
-                    active = current.formActive
-                )
+                formEndTime = updatedEnd,
+                formError = null
             )
+            updateConflictState(next, next.formDays, next.formStartTime, next.formEndTime, next.formActive)
         }
     }
 
     fun onFormEndTimeChange(time: String) {
         _uiState.update { current ->
-            current.copy(
+            val next = current.copy(
                 formEndTime = time,
-                formError = null,
-                formConflictHint = computeFormConflictHint(
-                    editingId = current.editingGroup?.id,
-                    days = current.formDays,
-                    startStr = current.formStartTime,
-                    endStr = time,
-                    active = current.formActive
-                )
+                formError = null
             )
+            updateConflictState(next, next.formDays, next.formStartTime, next.formEndTime, next.formActive)
+        }
+    }
+
+    fun onFormDurationPreset(additionalMinutes: Int) {
+        _uiState.update { current ->
+            val startMinutes = parseTimeToMinutes(current.formStartTime) ?: 780
+            val newEndMinutes = (startMinutes + additionalMinutes) % 1440
+            val endHour = newEndMinutes / 60
+            val endMin = newEndMinutes % 60
+            val endStr = String.format(Locale.US, "%02d:%02d", endHour, endMin)
+            val next = current.copy(
+                formEndTime = endStr,
+                formError = null
+            )
+            updateConflictState(next, next.formDays, next.formStartTime, next.formEndTime, next.formActive)
         }
     }
 
@@ -662,17 +661,43 @@ class GroupsViewModel(
 
     fun onFormActiveChange(active: Boolean) {
         _uiState.update { current ->
-            current.copy(
-                formActive = active,
-                formConflictHint = computeFormConflictHint(
-                    editingId = current.editingGroup?.id,
-                    days = current.formDays,
-                    startStr = current.formStartTime,
-                    endStr = current.formEndTime,
-                    active = active
-                )
+            val next = current.copy(
+                formActive = active
             )
+            updateConflictState(next, next.formDays, next.formStartTime, next.formEndTime, next.formActive)
         }
+    }
+
+    private fun updateConflictState(
+        current: GroupsUiState,
+        days: List<String>,
+        startStr: String,
+        endStr: String,
+        active: Boolean
+    ): GroupsUiState {
+        if (!active || days.isEmpty()) {
+            return current.copy(formConflictHint = null, formConflictGroupId = null)
+        }
+        val start = LessonCalendarEngine.normalizeTime(startStr) ?: return current.copy(formConflictHint = null, formConflictGroupId = null)
+        val end = LessonCalendarEngine.normalizeTime(endStr) ?: return current.copy(formConflictHint = null, formConflictGroupId = null)
+        if (!end.isAfter(start)) {
+            return current.copy(formConflictHint = null, formConflictGroupId = null)
+        }
+        val arabicDays = GroupDayMapper.toArabicDisplayList(days)
+        for (other in current.groups) {
+            if (!other.active || other.id == current.editingGroup?.id) continue
+            val otherDays = current.groupDays[other.id].orEmpty()
+            val overlappingDays = arabicDays.filter { it in otherDays }
+            if (overlappingDays.isEmpty()) continue
+            val otherStart = LessonCalendarEngine.normalizeTime(other.startTime) ?: continue
+            val otherEnd = LessonCalendarEngine.normalizeTime(other.endTime) ?: continue
+            if (start < otherEnd && otherStart < end) {
+                val range = ArabicDateTimeFormatter.formatTimeRangeAr(other.startTime, other.endTime)
+                val hint = "تنبيه: يتعارض مع \"${other.name}\" يوم ${overlappingDays.joinToString(" و")} ($range)."
+                return current.copy(formConflictHint = hint, formConflictGroupId = other.id)
+            }
+        }
+        return current.copy(formConflictHint = null, formConflictGroupId = null)
     }
 
     private fun computeFormConflictHint(

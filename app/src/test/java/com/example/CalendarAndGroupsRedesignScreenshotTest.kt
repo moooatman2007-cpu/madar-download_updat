@@ -299,8 +299,10 @@ class CalendarAndGroupsRedesignScreenshotTest {
                         onDayToggle = {},
                         onStartTimeChange = {},
                         onEndTimeChange = {},
+                        onDurationPreset = {},
                         onCapacityChange = {},
                         onActiveChange = {},
+                        onViewGroup = {},
                         onSave = {}
                     )
                 }

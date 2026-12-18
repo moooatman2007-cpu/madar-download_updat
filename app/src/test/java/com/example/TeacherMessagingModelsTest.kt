@@ -3,6 +3,7 @@ package com.example
 import com.example.core.model.TeacherChatMessage
 import com.example.core.model.TeacherChatTimeFormatter
 import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.TeacherMessageDeliveryStatus
 import com.example.core.model.TeacherMessageThread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,8 +92,45 @@ class TeacherMessagingModelsTest {
         assertTrue(cairo != utc)
 
         val today = LocalDate.of(2026, 12, 14)
-        assertEquals("النهارده", TeacherChatTimeFormatter.formatDateSeparator(today, today))
+        assertEquals("اليوم", TeacherChatTimeFormatter.formatDateSeparator(today, today))
         assertEquals("أمس", TeacherChatTimeFormatter.formatDateSeparator(today.minusDays(1), today))
+        assertEquals("10 ديسمبر 2026", TeacherChatTimeFormatter.formatDateSeparator(today.minusDays(4), today))
+    }
+
+    @Test
+    fun rawEpochMillisInPendingMessageConvertsToReadableCairoTime() {
+        val rawEpoch = 1797581067967L
+        val expected = TeacherChatTimeFormatter.formatMessageTime(rawEpoch, zoneId = TeacherChatTimeFormatter.CAIRO_ZONE)
+        val pendingWithRawCreatedAt = TeacherChatMessage(
+            id = "local-1",
+            senderRole = "TEACHER",
+            body = "رسالة معلقة",
+            createdAt = rawEpoch.toString(),
+            createdAtEpochMillis = rawEpoch,
+            isPending = true,
+        )
+
+        assertFalse(expected.all { it.isDigit() })
+        assertEquals(expected, pendingWithRawCreatedAt.displayTime)
+        assertEquals(
+            expected,
+            TeacherChatTimeFormatter.formatMessageDisplayTime(rawEpoch.toString(), null),
+        )
+    }
+
+    @Test
+    fun resolvedDeliveryStatusCoversPendingSentDeliveredReadAndFailed() {
+        val pending = TeacherChatMessage("1", "TEACHER", "أ", "10:00", isPending = true)
+        val sent = TeacherChatMessage("2", "TEACHER", "ب", "10:01")
+        val delivered = TeacherChatMessage("3", "TEACHER", "ج", "10:02", isDelivered = true)
+        val read = TeacherChatMessage("4", "TEACHER", "د", "10:03", isDelivered = true, isRead = true)
+        val failed = TeacherChatMessage("5", "TEACHER", "هـ", "10:04", isFailed = true)
+
+        assertEquals(TeacherMessageDeliveryStatus.PENDING, pending.resolvedDeliveryStatus)
+        assertEquals(TeacherMessageDeliveryStatus.SENT, sent.resolvedDeliveryStatus)
+        assertEquals(TeacherMessageDeliveryStatus.DELIVERED, delivered.resolvedDeliveryStatus)
+        assertEquals(TeacherMessageDeliveryStatus.READ, read.resolvedDeliveryStatus)
+        assertEquals(TeacherMessageDeliveryStatus.FAILED, failed.resolvedDeliveryStatus)
     }
 
     @Test

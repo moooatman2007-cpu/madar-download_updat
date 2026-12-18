@@ -8,10 +8,12 @@ import com.example.core.model.Student
 import com.example.core.model.TeacherChatMessage
 import com.example.core.model.TeacherChatTimeFormatter
 import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.TeacherMessageDeliveryStatus
 import com.example.core.model.TeacherMessageThread
 import com.example.data.SupabaseClientProvider
 import com.example.data.TeacherChatRealtimeObserver
 import com.example.data.auth.AccountSessionManager
+import com.example.data.chat.TeacherChatLocalStore
 import com.example.data.repository.GradeRepository
 import com.example.data.repository.GroupRepository
 import com.example.data.repository.RepositoryProvider
@@ -83,6 +85,7 @@ class TeacherMessagingViewModel @JvmOverloads constructor(
     private var realtimeThreadId: String? = null
     private var realtimeJob: Job? = null
     private var threadRefreshJob: Job? = null
+    private val failedAttachmentsByRequestId = mutableMapOf<String, TeacherMessageAttachment>()
 
     fun clearSession() {
         sessionGeneration += 1L
@@ -97,6 +100,7 @@ class TeacherMessagingViewModel @JvmOverloads constructor(
         realtimeThreadId = null
         observedTeacherId = null
         catalogRefreshedOnce = false
+        failedAttachmentsByRequestId.clear()
         rawThreads = emptyList()
         rawStudents = emptyList()
         rawGrades = emptyList()
@@ -344,11 +348,12 @@ class TeacherMessagingViewModel @JvmOverloads constructor(
 
     fun startRealtimeThread(threadId: String) {
         if (threadId.isBlank() || SupabaseClientProvider.baseUrl.contains("placeholder", ignoreCase = true)) return
+        val client = SupabaseClientProvider.getClientOrNull() ?: return
         if (realtimeThreadId == threadId && realtimeJob?.isActive == true) return
         realtimeJob?.cancel()
         realtimeThreadId = threadId
         realtimeJob = TeacherChatRealtimeObserver.observe(
-            client = SupabaseClientProvider.client,
+            client = client,
             threadId = threadId,
             scope = viewModelScope,
             onChanged = { refreshThread(threadId) },
@@ -376,14 +381,14 @@ class TeacherMessagingViewModel @JvmOverloads constructor(
                 updateThread(threadId) { current ->
                     val remoteIds = messages.map { it.id }.toSet()
                     val remoteClientRequestIds = messages.mapNotNull { it.clientRequestId }.toSet()
-                    val localPending = current.messages.filter { local ->
-                        val isUnconfirmedLocal = local.isPending || local.id.startsWith("local-")
+                    val localPendingOrFailed = current.messages.filter { local ->
+                        val isUnconfirmedLocal = local.isPending || local.isFailed || local.id.startsWith("local-")
                         val matchedByClientRequestId = local.clientRequestId != null &&
                             local.clientRequestId in remoteClientRequestIds
                         val matchedByServerId = !local.id.startsWith("local-") && local.id in remoteIds
                         isUnconfirmedLocal && !matchedByClientRequestId && !matchedByServerId
                     }
-                    current.copy(messages = messages + localPending)
+                    current.copy(messages = messages + localPendingOrFailed)
                 }
             }.onFailure { error ->
                 if (generation == sessionGeneration) {
@@ -423,9 +428,12 @@ class TeacherMessagingViewModel @JvmOverloads constructor(
             }
         }
         val nowMillis = System.currentTimeMillis()
-        val formattedNow = TeacherChatTimeFormatter.formatMessageTime(nowMillis, fallbackRaw = "الآن")
+        val formattedNow = TeacherChatTimeFormatter.formatMessageTime(nowMillis)
         val clientRequestId = UUID.randomUUID().toString()
         val localId = "local-$clientRequestId"
+        if (attachment != null) {
+            failedAttachmentsByRequestId[clientRequestId] = attachment
+        }
         updateThread(thread.id) { selected ->
             selected.copy(
                 lastMessagePreview = messageBody,
@@ -441,34 +449,58 @@ class TeacherMessagingViewModel @JvmOverloads constructor(
                     createdAtEpochMillis = nowMillis,
                     clientRequestId = clientRequestId,
                     isPending = true,
+                    isFailed = false,
+                    deliveryState = TeacherMessageDeliveryStatus.PENDING,
                 ),
             )
         }
         val generation = sessionGeneration
-        _uiState.update { it.copy(isSending = true, errorMessage = null) }
+        _uiState.update {
+            it.copy(
+                isSending = true,
+                selectedAttachment = null,
+                lastSentMessageId = localId,
+                errorMessage = null,
+            )
+        }
         viewModelScope.launch {
             try {
                 repository.sendReply(thread.id, messageBody, attachment)
                     .onSuccess { messageId ->
                         if (generation != sessionGeneration) return@onSuccess
+                        failedAttachmentsByRequestId.remove(clientRequestId)
                         val isQueued = messageId.startsWith("queued:")
                         val visibleMessageId = if (isQueued) {
                             "local-" + messageId.removePrefix("queued:")
                         } else {
                             messageId
                         }
+                        val nextStatus = if (isQueued) {
+                            TeacherMessageDeliveryStatus.PENDING
+                        } else {
+                            TeacherMessageDeliveryStatus.SENT
+                        }
                         updateThread(thread.id) { selected ->
                             val alreadyPresent = selected.messages.any { it.id == visibleMessageId }
                             val updatedMessages = if (alreadyPresent) {
                                 selected.messages.map { message ->
                                     if (message.id == visibleMessageId) {
-                                        message.copy(isPending = isQueued)
+                                        message.copy(
+                                            isPending = isQueued,
+                                            isFailed = false,
+                                            deliveryState = nextStatus,
+                                        )
                                     } else message
                                 }.filterNot { it.clientRequestId == clientRequestId && it.id == localId && alreadyPresent }
                             } else {
                                 selected.messages.map { message ->
                                     if (message.clientRequestId == clientRequestId && message.id == localId) {
-                                        message.copy(id = visibleMessageId, isPending = isQueued)
+                                        message.copy(
+                                            id = visibleMessageId,
+                                            isPending = isQueued,
+                                            isFailed = false,
+                                            deliveryState = nextStatus,
+                                        )
                                     } else message
                                 }
                             }
@@ -479,7 +511,6 @@ class TeacherMessagingViewModel @JvmOverloads constructor(
                         }
                         _uiState.update {
                             it.copy(
-                                selectedAttachment = null,
                                 lastSentMessageId = visibleMessageId,
                                 errorMessage = if (isQueued) {
                                     "تم حفظ الرسالة ومرفقها مشفّرين على هذا الجهاز. سيتم إرسالهما تلقائيًا عند عودة الإنترنت."
@@ -491,13 +522,148 @@ class TeacherMessagingViewModel @JvmOverloads constructor(
                         if (generation != sessionGeneration) return@onFailure
                         updateThread(thread.id) { selected ->
                             selected.copy(
-                                messages = selected.messages.filterNot {
-                                    it.clientRequestId == clientRequestId && it.id == localId
+                                messages = selected.messages.map { message ->
+                                    if (message.clientRequestId == clientRequestId && message.id == localId) {
+                                        message.copy(
+                                            isPending = false,
+                                            isFailed = true,
+                                            deliveryState = TeacherMessageDeliveryStatus.FAILED,
+                                        )
+                                    } else message
                                 },
                             )
                         }
                         _uiState.update {
-                            it.copy(errorMessage = error.message ?: "تعذر إرسال الرد. حاول مرة أخرى.")
+                            it.copy(errorMessage = error.message ?: "تعذر إرسال الرد. اضغط إعادة المحاولة.")
+                        }
+                    }
+            } finally {
+                if (generation == sessionGeneration) {
+                    _uiState.update { it.copy(isSending = false) }
+                }
+            }
+        }
+    }
+
+    fun retryMessage(threadId: String, message: TeacherChatMessage) {
+        val current = _uiState.value
+        val thread = current.selectedThread?.takeIf { it.id == threadId } ?: return
+        if (current.isSending) return
+        if (!thread.canSendReply) {
+            _uiState.update { it.copy(errorMessage = thread.unavailableReason ?: "لا يمكن الإرسال في هذه المحادثة حاليًا.") }
+            return
+        }
+
+        val oldRequestId = message.clientRequestId
+        val attachment = oldRequestId?.let { failedAttachmentsByRequestId.remove(it) }
+        val newRequestId = UUID.randomUUID().toString()
+        val newLocalId = "local-$newRequestId"
+        val nowMillis = System.currentTimeMillis()
+        val formattedNow = TeacherChatTimeFormatter.formatMessageTime(nowMillis)
+        if (attachment != null) {
+            failedAttachmentsByRequestId[newRequestId] = attachment
+        }
+
+        updateThread(threadId) { selected ->
+            selected.copy(
+                messages = selected.messages.map { item ->
+                    if (item.id == message.id) {
+                        item.copy(
+                            id = newLocalId,
+                            createdAt = formattedNow,
+                            createdAtEpochMillis = nowMillis,
+                            clientRequestId = newRequestId,
+                            isPending = true,
+                            isFailed = false,
+                            deliveryState = TeacherMessageDeliveryStatus.PENDING,
+                        )
+                    } else item
+                },
+            )
+        }
+
+        val generation = sessionGeneration
+        _uiState.update { it.copy(isSending = true, errorMessage = null) }
+        viewModelScope.launch {
+            try {
+                if (!oldRequestId.isNullOrBlank()) {
+                    val teacherId = runCatching { teacherIdProvider() }.getOrNull()
+                    if (!teacherId.isNullOrBlank()) {
+                        runCatching { TeacherChatLocalStore.deleteByRequestId(teacherId, oldRequestId) }
+                    }
+                }
+                repository.sendReply(threadId, message.body, attachment)
+                    .onSuccess { messageId ->
+                        if (generation != sessionGeneration) return@onSuccess
+                        failedAttachmentsByRequestId.remove(newRequestId)
+                        val isQueued = messageId.startsWith("queued:")
+                        val visibleMessageId = if (isQueued) {
+                            "local-" + messageId.removePrefix("queued:")
+                        } else {
+                            messageId
+                        }
+                        val nextStatus = if (isQueued) {
+                            TeacherMessageDeliveryStatus.PENDING
+                        } else {
+                            TeacherMessageDeliveryStatus.SENT
+                        }
+                        updateThread(threadId) { selected ->
+                            val alreadyPresent = selected.messages.any { it.id == visibleMessageId }
+                            val updatedMessages = if (alreadyPresent) {
+                                selected.messages.map { item ->
+                                    if (item.id == visibleMessageId) {
+                                        item.copy(
+                                            isPending = isQueued,
+                                            isFailed = false,
+                                            deliveryState = nextStatus,
+                                        )
+                                    } else item
+                                }.filterNot { it.clientRequestId == newRequestId && it.id == newLocalId && alreadyPresent }
+                            } else {
+                                selected.messages.map { item ->
+                                    if (item.clientRequestId == newRequestId && item.id == newLocalId) {
+                                        item.copy(
+                                            id = visibleMessageId,
+                                            isPending = isQueued,
+                                            isFailed = false,
+                                            deliveryState = nextStatus,
+                                        )
+                                    } else item
+                                }
+                            }
+                            selected.copy(
+                                lastMessagePreview = message.body,
+                                lastMessageAt = formattedNow,
+                                lastMessageAtEpochMillis = nowMillis,
+                                messages = updatedMessages,
+                            )
+                        }
+                        _uiState.update {
+                            it.copy(
+                                lastSentMessageId = visibleMessageId,
+                                errorMessage = if (isQueued) {
+                                    "تم حفظ الرسالة ومرفقها مشفّرين على هذا الجهاز. سيتم إرسالهما تلقائيًا عند عودة الإنترنت."
+                                } else null,
+                            )
+                        }
+                    }
+                    .onFailure { error ->
+                        if (generation != sessionGeneration) return@onFailure
+                        updateThread(threadId) { selected ->
+                            selected.copy(
+                                messages = selected.messages.map { item ->
+                                    if (item.clientRequestId == newRequestId && item.id == newLocalId) {
+                                        item.copy(
+                                            isPending = false,
+                                            isFailed = true,
+                                            deliveryState = TeacherMessageDeliveryStatus.FAILED,
+                                        )
+                                    } else item
+                                },
+                            )
+                        }
+                        _uiState.update {
+                            it.copy(errorMessage = error.message ?: "تعذر إعادة إرسال الرسالة. حاول مرة أخرى.")
                         }
                     }
             } finally {

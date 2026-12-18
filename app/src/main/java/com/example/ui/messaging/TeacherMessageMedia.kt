@@ -46,14 +46,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.graphics.Color
 import coil.compose.AsyncImage
 import com.example.core.model.TeacherChatMessage
+import com.example.ui.theme.TeacherChatTokens
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun TeacherChatAttachmentPreview(
     message: TeacherChatMessage,
+    isFromTeacher: Boolean = message.isFromTeacher,
     onOpenAttachment: (String) -> Unit,
     onResolveAttachmentUrl: suspend (String) -> String?,
     onLongClick: () -> Unit = {},
@@ -67,7 +71,8 @@ internal fun TeacherChatAttachmentPreview(
     if (path.isNullOrBlank()) {
         TeacherAttachmentFallback(
             name = message.attachmentName.orEmpty(),
-            hint = "جارٍ الإرسال",
+            hint = if (message.isFailed) "فشل الإرسال" else "قيد الإرسال",
+            isFromTeacher = isFromTeacher,
             onClick = null,
             onLongClick = onLongClick,
         )
@@ -77,6 +82,7 @@ internal fun TeacherChatAttachmentPreview(
         TeacherAttachmentFallback(
             name = message.attachmentName.orEmpty(),
             hint = "اضغط لفتح الملف",
+            isFromTeacher = isFromTeacher,
             onClick = { onOpenAttachment(path) },
             onLongClick = onLongClick,
         )
@@ -98,10 +104,17 @@ internal fun TeacherChatAttachmentPreview(
                 .height(88.dp)
                 .combinedClickable(onClick = {}, onLongClick = onLongClick),
             contentAlignment = Alignment.Center,
-        ) { CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp) }
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(20.dp),
+                strokeWidth = 2.dp,
+                color = if (isFromTeacher) Color.White else MaterialTheme.colorScheme.primary,
+            )
+        }
         failed -> TeacherAttachmentFallback(
             name = message.attachmentName.orEmpty(),
             hint = "تعذر تحميل الوسائط. اضغط للفتح",
+            isFromTeacher = isFromTeacher,
             onClick = { onOpenAttachment(path) },
             onLongClick = onLongClick,
         )
@@ -141,6 +154,7 @@ internal fun TeacherChatAttachmentPreview(
         )
         isAudio -> TeacherInlineAudioPlayer(
             url = signedUrl!!,
+            isFromTeacher = isFromTeacher,
             onLongClick = onLongClick,
         )
     }
@@ -151,15 +165,21 @@ internal fun TeacherChatAttachmentPreview(
 private fun TeacherAttachmentFallback(
     name: String,
     hint: String,
+    isFromTeacher: Boolean,
     onClick: (() -> Unit)?,
     onLongClick: () -> Unit = {},
 ) {
+    val chatColors = TeacherChatTokens.colors()
+    val containerColor = if (isFromTeacher) chatColors.sentAttachmentContainer else chatColors.receivedAttachmentContainer
+    val titleColor = if (isFromTeacher) chatColors.sentAttachmentText else chatColors.receivedAttachmentText
+    val subtextColor = if (isFromTeacher) chatColors.sentAttachmentSubtext else chatColors.receivedAttachmentSubtext
+
     Row(
         modifier = Modifier
             .widthIn(min = 180.dp)
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
+            .background(containerColor)
             .combinedClickable(
                 onClick = { onClick?.invoke() },
                 onLongClick = onLongClick,
@@ -168,10 +188,25 @@ private fun TeacherAttachmentFallback(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(Icons.Default.AttachFile, contentDescription = null, modifier = Modifier.size(20.dp))
+        Icon(
+            imageVector = Icons.Default.AttachFile,
+            contentDescription = "مرفق",
+            tint = titleColor,
+            modifier = Modifier.size(20.dp),
+        )
         Column(modifier = Modifier.weight(1f)) {
-            Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = name,
+                style = MaterialTheme.typography.labelMedium,
+                color = titleColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = hint,
+                style = MaterialTheme.typography.labelSmall,
+                color = subtextColor,
+            )
         }
     }
 }
@@ -180,8 +215,14 @@ private fun TeacherAttachmentFallback(
 @Composable
 private fun TeacherInlineAudioPlayer(
     url: String,
+    isFromTeacher: Boolean,
     onLongClick: () -> Unit = {},
 ) {
+    val chatColors = TeacherChatTokens.colors()
+    val containerColor = if (isFromTeacher) chatColors.sentAttachmentContainer else chatColors.receivedAttachmentContainer
+    val textColor = if (isFromTeacher) chatColors.sentAttachmentText else chatColors.receivedAttachmentText
+    val subtextColor = if (isFromTeacher) chatColors.sentAttachmentSubtext else chatColors.receivedAttachmentSubtext
+
     var player by remember(url) { mutableStateOf<MediaPlayer?>(null) }
     var ready by remember(url) { mutableStateOf(false) }
     var failed by remember(url) { mutableStateOf(false) }
@@ -209,7 +250,7 @@ private fun TeacherInlineAudioPlayer(
         }
     }
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        color = containerColor,
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .widthIn(min = 190.dp)
@@ -217,9 +258,9 @@ private fun TeacherInlineAudioPlayer(
             .combinedClickable(onClick = {}, onLongClick = onLongClick),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton(
                 onClick = {
@@ -227,11 +268,12 @@ private fun TeacherInlineAudioPlayer(
                     if (playing) { active.pause(); playing = false } else if (ready) { active.start(); playing = true }
                 },
                 enabled = ready && !failed,
-                modifier = Modifier.size(40.dp),
+                modifier = Modifier.minimumInteractiveComponentSize(),
             ) {
                 Icon(
-                    if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (playing) "إيقاف مؤقت" else "تشغيل",
+                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (playing) "إيقاف مؤقت" else "تشغيل التسجيل الصوتي",
+                    tint = textColor,
                 )
             }
             Box(modifier = Modifier.weight(1f)) {
@@ -239,12 +281,12 @@ private fun TeacherInlineAudioPlayer(
                     failed -> Text(
                         "تعذر تشغيل التسجيل",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
+                        color = chatColors.failedTint,
                     )
                     !ready -> Text(
                         "جارٍ تجهيز الصوت...",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = subtextColor,
                     )
                     else -> CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Text(
@@ -252,7 +294,7 @@ private fun TeacherInlineAudioPlayer(
                             style = MaterialTheme.typography.labelMedium.copy(
                                 textDirection = TextDirection.Ltr,
                             ),
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = textColor,
                         )
                     }
                 }
@@ -260,9 +302,10 @@ private fun TeacherInlineAudioPlayer(
             if (!ready && !failed) {
                 CircularProgressIndicator(
                     modifier = Modifier
-                        .padding(end = 6.dp)
+                        .padding(end = 8.dp)
                         .size(16.dp),
                     strokeWidth = 2.dp,
+                    color = textColor,
                 )
             }
         }

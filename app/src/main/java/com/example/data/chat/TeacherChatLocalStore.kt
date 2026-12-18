@@ -8,8 +8,10 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import com.example.core.model.TeacherChatMessage
+import com.example.core.model.TeacherChatTimeFormatter
 import com.example.core.model.TeacherMessageThread
 import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.TeacherMessageDeliveryStatus
 import com.example.core.model.TeacherMessageReaction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -237,7 +239,7 @@ object TeacherChatLocalStore {
             threadId = threadId,
             senderRole = "TEACHER",
             body = body,
-            createdAt = createdAtEpochMillis.toString(),
+            createdAt = TeacherChatTimeFormatter.formatMessageTime(createdAtEpochMillis),
             createdAtEpochMillis = createdAtEpochMillis,
             attachmentName = attachment?.fileName,
             attachmentMimeType = attachment?.mimeType,
@@ -343,6 +345,16 @@ object TeacherChatLocalStore {
         upsertPayload(db, teacherId, payload.copy(state = "PENDING"))
     }
 
+    suspend fun deleteByRequestId(teacherId: String, clientRequestId: String) = withContext(Dispatchers.IO) {
+        val dbHelper = helper ?: return@withContext
+        if (teacherId.isBlank() || clientRequestId.isBlank()) return@withContext
+        dbHelper.writableDatabase.delete(
+            TABLE,
+            "teacher_id = ? AND client_request_id = ?",
+            arrayOf(teacherId, clientRequestId),
+        )
+    }
+
     private fun findByRequestId(
         db: SQLiteDatabase,
         teacherId: String,
@@ -377,26 +389,38 @@ object TeacherChatLocalStore {
         db.insertWithOnConflict(TABLE, null, values, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    private fun TeacherChatLocalPayload.toDomain(): TeacherChatMessage = TeacherChatMessage(
-        id = messageId,
-        senderRole = senderRole,
-        body = body,
-        createdAt = createdAt,
-        attachmentPath = attachmentPath,
-        attachmentName = attachmentName,
-        isRead = isRead,
-        attachmentMimeType = attachmentMimeType,
-        reactions = reactions.map { reaction ->
-            TeacherMessageReaction(
-                emoji = reaction.emoji,
-                count = reaction.count,
-                reactedByMe = reaction.reactedByMe,
-            )
-        },
-        createdAtEpochMillis = createdAtEpochMillis,
-        clientRequestId = clientRequestId,
-        isPending = state == "PENDING" || state == "FAILED",
-    )
+    private fun TeacherChatLocalPayload.toDomain(): TeacherChatMessage {
+        val normalizedState = state.uppercase()
+        val resolvedStatus = when (normalizedState) {
+            "PENDING" -> TeacherMessageDeliveryStatus.PENDING
+            "FAILED" -> TeacherMessageDeliveryStatus.FAILED
+            "DELIVERED" -> TeacherMessageDeliveryStatus.DELIVERED
+            else -> if (isRead) TeacherMessageDeliveryStatus.READ else TeacherMessageDeliveryStatus.SENT
+        }
+        return TeacherChatMessage(
+            id = messageId,
+            senderRole = senderRole,
+            body = body,
+            createdAt = TeacherChatTimeFormatter.formatMessageDisplayTime(createdAt, createdAtEpochMillis),
+            attachmentPath = attachmentPath,
+            attachmentName = attachmentName,
+            isRead = isRead,
+            attachmentMimeType = attachmentMimeType,
+            reactions = reactions.map { reaction ->
+                TeacherMessageReaction(
+                    emoji = reaction.emoji,
+                    count = reaction.count,
+                    reactedByMe = reaction.reactedByMe,
+                )
+            },
+            createdAtEpochMillis = createdAtEpochMillis,
+            clientRequestId = clientRequestId,
+            isPending = normalizedState == "PENDING",
+            isDelivered = isRead || normalizedState == "DELIVERED",
+            isFailed = normalizedState == "FAILED",
+            deliveryState = resolvedStatus,
+        )
+    }
 
     private fun encryptPayload(plainText: ByteArray): ByteArray {
         val cipher = Cipher.getInstance(TRANSFORMATION)

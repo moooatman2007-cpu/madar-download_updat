@@ -89,6 +89,14 @@ data class TeacherMessageThread(
         }
 }
 
+enum class TeacherMessageDeliveryStatus {
+    PENDING,
+    SENT,
+    DELIVERED,
+    READ,
+    FAILED,
+}
+
 data class TeacherMessageReaction(
     val emoji: String,
     val count: Int,
@@ -108,9 +116,25 @@ data class TeacherChatMessage(
     val createdAtEpochMillis: Long? = null,
     val clientRequestId: String? = null,
     val isPending: Boolean = false,
+    val isDelivered: Boolean = false,
+    val isFailed: Boolean = false,
+    val deliveryState: TeacherMessageDeliveryStatus? = null,
 ) {
     val isFromTeacher: Boolean get() = senderRole.equals("TEACHER", ignoreCase = true)
     val hasAttachment: Boolean get() = !attachmentPath.isNullOrBlank() || !attachmentName.isNullOrBlank()
+
+    val resolvedDeliveryStatus: TeacherMessageDeliveryStatus
+        get() = when {
+            deliveryState != null -> deliveryState
+            isFailed -> TeacherMessageDeliveryStatus.FAILED
+            isPending -> TeacherMessageDeliveryStatus.PENDING
+            isRead -> TeacherMessageDeliveryStatus.READ
+            isDelivered -> TeacherMessageDeliveryStatus.DELIVERED
+            else -> TeacherMessageDeliveryStatus.SENT
+        }
+
+    val displayTime: String
+        get() = TeacherChatTimeFormatter.formatMessageDisplayTime(createdAt, createdAtEpochMillis)
 
     /**
      * Hides RPC placeholder text ("مرفق" / "رسالة صوتية") when an attachment is present,
@@ -156,18 +180,21 @@ data class TeacherMessageAttachment(
 }
 
 object TeacherChatTimeFormatter {
+    val CAIRO_ZONE: ZoneId = ZoneId.of("Africa/Cairo")
+
     private val timeFormatter: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("hh:mm a", Locale("ar"))
+        DateTimeFormatter.ofPattern("h:mm a", Locale("ar"))
     private val dateTimeFormatter: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("yyyy/MM/dd hh:mm a", Locale("ar"))
-    private val sameYearDateFormatter: DateTimeFormatter =
-        DateTimeFormatter.ofPattern("d MMMM", Locale("ar"))
-    private val otherYearDateFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy/MM/dd h:mm a", Locale("ar"))
+    private val fullDateFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("d MMMM yyyy", Locale("ar"))
 
     fun parseEpochMillis(raw: String?): Long? {
         val text = raw?.trim().orEmpty()
         if (text.isBlank()) return null
+        if (text.all { it.isDigit() } && text.length >= 10) {
+            return text.toLongOrNull()
+        }
         return runCatching { Instant.parse(text).toEpochMilli() }.getOrNull()
             ?: runCatching { OffsetDateTime.parse(text).toInstant().toEpochMilli() }.getOrNull()
             ?: runCatching {
@@ -183,17 +210,39 @@ object TeacherChatTimeFormatter {
     fun formatMessageTime(
         epochMillis: Long?,
         fallbackRaw: String = "",
-        zoneId: ZoneId = ZoneId.systemDefault(),
+        zoneId: ZoneId = CAIRO_ZONE,
     ): String {
         if (epochMillis == null) return fallbackRaw
         val zoned = Instant.ofEpochMilli(epochMillis).atZone(zoneId)
         return zoned.format(timeFormatter)
     }
 
+    /**
+     * Converts raw epoch strings (e.g. legacy queued pending timestamps "1797581067967")
+     * or ISO strings into readable Cairo time like "11:36 ص".
+     */
+    fun formatMessageDisplayTime(
+        createdAt: String,
+        epochMillis: Long?,
+        zoneId: ZoneId = CAIRO_ZONE,
+    ): String {
+        val trimmed = createdAt.trim()
+        val isRawNumericEpoch = trimmed.isNotEmpty() && trimmed.all { it.isDigit() }
+        if (trimmed.isBlank() || isRawNumericEpoch) {
+            val resolvedEpoch = epochMillis ?: trimmed.toLongOrNull()
+            return formatMessageTime(resolvedEpoch, fallbackRaw = "", zoneId = zoneId)
+        }
+        val parsedIsoEpoch = parseEpochMillis(trimmed)
+        if (parsedIsoEpoch != null) {
+            return formatMessageTime(parsedIsoEpoch, fallbackRaw = trimmed, zoneId = zoneId)
+        }
+        return trimmed
+    }
+
     fun formatThreadTimestamp(
         epochMillis: Long?,
         fallbackRaw: String = "",
-        zoneId: ZoneId = ZoneId.systemDefault(),
+        zoneId: ZoneId = CAIRO_ZONE,
     ): String {
         if (epochMillis == null) return fallbackRaw
         val zoned = Instant.ofEpochMilli(epochMillis).atZone(zoneId)
@@ -207,19 +256,15 @@ object TeacherChatTimeFormatter {
 
     fun localDateOf(
         epochMillis: Long?,
-        zoneId: ZoneId = ZoneId.systemDefault(),
+        zoneId: ZoneId = CAIRO_ZONE,
     ): LocalDate? = epochMillis?.let { Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate() }
 
     fun formatDateSeparator(
         date: LocalDate,
-        today: LocalDate = LocalDate.now(),
+        today: LocalDate = LocalDate.now(CAIRO_ZONE),
     ): String = when (date) {
-        today -> "النهارده"
+        today -> "اليوم"
         today.minusDays(1) -> "أمس"
-        else -> if (date.year == today.year) {
-            date.format(sameYearDateFormatter)
-        } else {
-            date.format(otherYearDateFormatter)
-        }
+        else -> date.format(fullDateFormatter)
     }
 }

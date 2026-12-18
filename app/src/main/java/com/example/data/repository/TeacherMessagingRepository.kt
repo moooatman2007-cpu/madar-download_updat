@@ -4,6 +4,7 @@ import com.example.core.model.TeacherChatMessage
 import com.example.core.model.TeacherChatTimeFormatter
 import com.example.core.model.TeacherFamilyMessageDto
 import com.example.core.model.TeacherMessageAttachment
+import com.example.core.model.TeacherMessageDeliveryStatus
 import com.example.core.model.TeacherMessageThread
 import com.example.core.model.TeacherMessageThreadDto
 import com.example.core.model.TeacherMessageReaction
@@ -364,6 +365,13 @@ class TeacherMessagingRepository : TeacherMessagingDataSource {
             epochMillis = epoch,
             fallbackRaw = createdAt.take(16).replace("T", " "),
         )
+        val read = readAt != null || status.equals("read", ignoreCase = true)
+        val delivered = read || status.equals("delivered", ignoreCase = true)
+        val deliveryState = when {
+            read -> TeacherMessageDeliveryStatus.READ
+            delivered -> TeacherMessageDeliveryStatus.DELIVERED
+            else -> TeacherMessageDeliveryStatus.SENT
+        }
         return TeacherChatMessage(
             id = messageId,
             senderRole = senderRole.uppercase(),
@@ -371,7 +379,7 @@ class TeacherMessagingRepository : TeacherMessagingDataSource {
             createdAt = formattedTime,
             attachmentPath = attachmentPath,
             attachmentName = attachmentPath?.substringAfterLast('/'),
-            isRead = readAt != null || status.equals("read", ignoreCase = true),
+            isRead = read,
             attachmentMimeType = attachmentPath?.substringAfterLast('.')?.lowercase()?.let { extension ->
                 when (extension) {
                     "jpg", "jpeg" -> "image/jpeg"
@@ -392,6 +400,9 @@ class TeacherMessagingRepository : TeacherMessagingDataSource {
             createdAtEpochMillis = epoch,
             clientRequestId = clientRequestId,
             isPending = false,
+            isDelivered = delivered,
+            isFailed = false,
+            deliveryState = deliveryState,
         )
     }
 }
