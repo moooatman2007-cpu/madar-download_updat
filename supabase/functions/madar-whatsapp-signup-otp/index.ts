@@ -1,1 +1,418 @@
-// Dedicated WhatsApp signup OTP endpoint. Implementation follows in this branch.
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+
+const SESSION = "madar";
+const OTP_LENGTH = 8;
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "content-type, apikey, x-client-info",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+  "Cache-Control": "no-store",
+};
+const reply = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
+
+function equalConstantTime(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let n = 0;
+  for (let i = 0; i < a.length; i++) n |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return n === 0;
+}
+
+function allowedClient(req: Request): boolean {
+  const supplied = req.headers.get("apikey") || "";
+  const allowed: string[] = [];
+  const legacy = Deno.env.get("SUPABASE_ANON_KEY") || "";
+  const singular = Deno.env.get("SUPABASE_PUBLISHABLE_KEY") || "";
+  if (legacy) allowed.push(legacy);
+  if (singular) allowed.push(singular);
+  try {
+    const keys = JSON.parse(Deno.env.get("SUPABASE_PUBLISHABLE_KEYS") || "{}");
+    if (keys && typeof keys === "object") {
+      for (const key of Object.values(keys)) if (typeof key === "string") allowed.push(key);
+    }
+  } catch { /* fail closed */ }
+  return Boolean(supplied) && allowed.some((key) => equalConstantTime(supplied, key));
+}
+
+function phoneParts(input: string) {
+  const d = input.replace(/\D/g, "");
+  if (/^01[0125][0-9]{8}$/.test(d)) return { local: d, intl: `20${d.slice(1)}` };
+  if (/^201[0125][0-9]{8}$/.test(d)) return { local: `0${d.slice(2)}`, intl: d };
+  if (/^00201[0125][0-9]{8}$/.test(d)) {
+    const intl = d.slice(2);
+    return { local: `0${intl.slice(2)}`, intl };
+  }
+  return null;
+}
+
+function safeEmail(input: unknown): string | null {
+  if (typeof input !== "string") return null;
+  const value = input.trim().toLowerCase();
+  return value.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) ? value : null;
+}
+
+function chatIdFrom(data: any): string | null {
+  if (data?.numberExists !== true) return null;
+  for (const item of [data.chatId, data.id, data.lid]) {
+    const value = typeof item === "string"
+      ? item.trim()
+      : typeof item?._serialized === "string"
+      ? item._serialized.trim()
+      : typeof item?.id === "string"
+      ? item.id.trim()
+      : "";
+    if (value.endsWith("@lid") || value.endsWith("@c.us")) return value;
+  }
+  return null;
+}
+
+function messageIdFrom(data: any): string | null {
+  if (typeof data?.id === "string" && data.id.trim()) return data.id.trim();
+  if (typeof data?.id?._serialized === "string" && data.id._serialized.trim()) return data.id._serialized.trim();
+  if (typeof data?.id?.id === "string" && data.id.id.trim()) return data.id.id.trim();
+  if (typeof data?.messageId === "string" && data.messageId.trim()) return data.messageId.trim();
+  if (typeof data?.key?.id === "string" && data.key.id.trim()) return data.key.id.trim();
+  if (typeof data?._serialized === "string" && data._serialized.trim()) return data._serialized.trim();
+  return null;
+}
+
+async function timedFetch(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try { return await fetch(url, { ...init, signal: controller.signal }); }
+  finally { clearTimeout(timeout); }
+}
+
+async function sha256(value: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function updateAttempt(admin: any, webhookId: string, patch: Record<string, unknown>) {
+  const { error } = await admin.from("auth_whatsapp_otp_attempts")
+    .update({ ...patch, updated_at: new Date().toISOString() })
+    .eq("webhook_id", webhookId);
+  return !error;
+}
+
+async function findSentMessage(base: string, key: string, jid: string, text: string, startedAt: number) {
+  try {
+    const url = `${base}/api/${SESSION}/chats/${encodeURIComponent(jid)}/messages?limit=20`;
+    const res = await timedFetch(url, { headers: { "X-Api-Key": key, Accept: "application/json" } }, 7000);
+    if (!res.ok) return null;
+    const messages = await res.json();
+    if (!Array.isArray(messages)) return null;
+    for (const item of messages) {
+      if (item?.fromMe !== true || typeof item.timestamp !== "number") continue;
+      if (item.timestamp < Math.floor((startedAt - 120000) / 1000) ||
+          item.timestamp > Math.floor((Date.now() + 30000) / 1000)) continue;
+      if (typeof item.body === "string" && item.body.trim() === text) {
+        const id = messageIdFrom(item);
+        if (id) return id;
+      }
+    }
+  } catch { /* best effort reconciliation; never log OTP content */ }
+  return null;
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+  if (req.method !== "POST") return reply(405, { ok: false, code: "METHOD_NOT_ALLOWED" });
+  if (!allowedClient(req)) return reply(401, { ok: false, code: "UNAUTHORIZED" });
+
+  const length = Number(req.headers.get("content-length") || "0");
+  if (Number.isFinite(length) && length > 16384) return reply(413, { ok: false, code: "REQUEST_TOO_LARGE" });
+
+  const url = Deno.env.get("SUPABASE_URL") || "";
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+  const wahaBase = (Deno.env.get("WAHA_BASE_URL") || "").replace(/\/+$/, "");
+  const wahaKey = Deno.env.get("WAHA_API_KEY") || "";
+  const session = (Deno.env.get("WAHA_OTP_SESSION") || SESSION).trim();
+  if (!url || !serviceKey || !wahaBase || !wahaKey || session !== SESSION) {
+    console.error("Madar OTP endpoint configuration unavailable");
+    return reply(503, { ok: false, code: "SERVICE_UNAVAILABLE" });
+  }
+
+  let body: any;
+  try {
+    const raw = await req.text();
+    if (!raw || raw.length > 16384) return reply(400, { ok: false, code: "INVALID_REQUEST" });
+    body = JSON.parse(raw);
+  } catch { return reply(400, { ok: false, code: "INVALID_JSON" }); }
+
+  const action = body?.action === "signup" ? "signup" : body?.action === "resend" ? "magiclink" : "";
+  const email = safeEmail(body?.email);
+  const phone = typeof body?.phone === "string" ? phoneParts(body.phone) : null;
+  if (!action || !email || !phone) return reply(400, { ok: false, code: "INVALID_INPUT" });
+
+  const isSignup = action === "signup";
+  const userId = typeof body?.user_id === "string" ? body.user_id.trim() : "";
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (!isSignup && !uuidPattern.test(userId)) {
+    return reply(400, { ok: false, code: "INVALID_VERIFICATION_SESSION" });
+  }
+
+  const fullName = typeof body?.full_name === "string" ? body.full_name.trim().replace(/\s+/g, " ").slice(0, 120) : "";
+  const stage = typeof body?.educational_stage === "string" ? body.educational_stage.trim().slice(0, 80) : "";
+  const subject = typeof body?.subject === "string" ? body.subject.trim().slice(0, 120) : "";
+  const subjects = Array.isArray(body?.subjects)
+    ? body.subjects.filter((x: unknown): x is string => typeof x === "string").map((x: string) => x.trim().slice(0, 80)).filter(Boolean).slice(0, 12)
+    : [];
+  const password = typeof body?.password === "string" ? body.password : "";
+  const redirectTo = typeof body?.redirect_url === "string" &&
+      body.redirect_url.startsWith("studentmanager://login-callback")
+    ? body.redirect_url
+    : "studentmanager://login-callback";
+  if (isSignup && (fullName.length < 2 || !stage || !subject || password.length < 8)) {
+    return reply(400, { ok: false, code: "INVALID_SIGNUP_DETAILS" });
+  }
+
+  const admin = createClient(url, serviceKey, { auth: { persistSession: false, autoRefreshToken: false } });
+
+  if (!isSignup) {
+    const { data, error } = await admin.auth.admin.getUserById(userId);
+    const existing = data?.user;
+    const savedPhone = typeof existing?.user_metadata?.phone === "string"
+      ? phoneParts(existing.user_metadata.phone)
+      : null;
+    if (
+      error || !existing || existing.email?.toLowerCase() !== email ||
+      existing.email_confirmed_at || savedPhone?.local !== phone.local
+    ) return reply(403, { ok: false, code: "VERIFICATION_SESSION_INVALID" });
+
+    const { data: teacher, error: teacherError } = await admin.from("teachers")
+      .select("id, phone_number").eq("id", userId).maybeSingle();
+    const teacherPhone = typeof teacher?.phone_number === "string" ? phoneParts(teacher.phone_number) : null;
+    if (teacherError || !teacher || teacherPhone?.local !== phone.local) {
+      return reply(403, { ok: false, code: "VERIFICATION_SESSION_INVALID" });
+    }
+  }
+
+  const webhookId = crypto.randomUUID();
+  const phoneHash = await sha256(phone.intl);
+  const { data: reserveData, error: reserveError } = await admin.rpc("madar_whatsapp_signup_otp_reserve_v1", {
+    p_webhook_id: webhookId,
+    p_user_id: isSignup ? null : userId,
+    p_phone_hash: phoneHash,
+    p_phone_last4: phone.local.slice(-4),
+    p_email_action_type: action,
+  });
+  const reserve = Array.isArray(reserveData) ? reserveData[0] : reserveData;
+  if (reserveError || !reserve?.eligible) {
+    const limited = reserve?.reason === "RATE_LIMITED";
+    return reply(limited ? 429 : 503, {
+      ok: false,
+      code: limited ? "RATE_LIMITED" : "OTP_RESERVATION_FAILED",
+      message: limited ? "وصلت لحد طلبات التحقق. حاول بعد قليل." : "تعذر بدء التحقق. حاول مرة أخرى.",
+    });
+  }
+
+  let chatId: string | null = null;
+  try {
+    const checkUrl = `${wahaBase}/api/contacts/check-exists?phone=${encodeURIComponent(phone.intl)}&session=${SESSION}`;
+    const checkRes = await timedFetch(checkUrl, {
+      headers: { "X-Api-Key": wahaKey, Accept: "application/json" },
+    }, 8000);
+    if (!checkRes.ok) throw new Error(`WAHA_CONTACT_HTTP_${checkRes.status}`);
+    chatId = chatIdFrom(await checkRes.json());
+    if (!chatId) {
+      await updateAttempt(admin, webhookId, {
+        user_id: isSignup ? null : userId,
+        whatsapp_status: "not_eligible",
+        whatsapp_reason: "NUMBER_NOT_ON_WHATSAPP",
+      });
+      return reply(422, {
+        ok: false,
+        user_id: isSignup ? null : userId,
+        code: "WHATSAPP_RECIPIENT_UNAVAILABLE",
+        message: "رقم الهاتف غير متاح على واتساب. راجع الرقم وحاول مرة أخرى.",
+      });
+    }
+  } catch (error) {
+    await updateAttempt(admin, webhookId, {
+      user_id: isSignup ? null : userId,
+      whatsapp_status: "failed",
+      whatsapp_reason: error instanceof Error ? error.message.slice(0, 80) : "WAHA_CONTACT_FAILED",
+    });
+    return reply(503, { ok: false, user_id: isSignup ? null : userId, code: "WHATSAPP_UNAVAILABLE" });
+  }
+
+  let actualUserId = isSignup ? "" : userId;
+  try {
+    let generated: any;
+    if (isSignup) {
+      generated = await admin.auth.admin.generateLink({
+        type: "signup",
+        email,
+        password,
+        options: {
+          data: {
+            full_name: fullName,
+            phone: phone.local,
+            educational_stage: stage,
+            subject,
+            subjects,
+          },
+          redirectTo,
+        },
+      });
+    } else {
+      generated = await admin.auth.admin.generateLink({ type: "magiclink", email, options: { redirectTo } });
+    }
+
+    if (generated.error || !generated.data?.user?.id || !generated.data?.properties?.email_otp) {
+      await updateAttempt(admin, webhookId, {
+        user_id: actualUserId || null,
+        whatsapp_status: isSignup ? "not_eligible" : "failed",
+        whatsapp_reason: "SUPABASE_LINK_GENERATION_FAILED",
+      });
+      return reply(isSignup ? 409 : 503, {
+        ok: false,
+        user_id: actualUserId || null,
+        code: isSignup ? "SIGNUP_NOT_AVAILABLE" : "RESEND_NOT_AVAILABLE",
+        message: isSignup
+          ? "تعذر إنشاء الحساب بهذا البريد. لو لديك حساب بالفعل، سجّل الدخول أو استعد كلمة المرور."
+          : "تعذر إنشاء رمز جديد. حاول بعد قليل.",
+      });
+    }
+
+    actualUserId = generated.data.user.id;
+    const code = generated.data.properties.email_otp;
+    if (typeof code !== "string" || code.length !== OTP_LENGTH || !/^\d+$/.test(code)) {
+      await updateAttempt(admin, webhookId, {
+        user_id: actualUserId,
+        whatsapp_status: "failed",
+        whatsapp_reason: "SUPABASE_OTP_LENGTH_MISMATCH",
+      });
+      return reply(503, { ok: false, user_id: actualUserId, code: "OTP_CONFIGURATION_MISMATCH" });
+    }
+
+    const { data: actualData, error: actualError } = await admin.auth.admin.getUserById(actualUserId);
+    const actual = actualData?.user;
+    const actualPhone = typeof actual?.user_metadata?.phone === "string" ? phoneParts(actual.user_metadata.phone) : null;
+    if (
+      actualError || !actual || actual.email?.toLowerCase() !== email ||
+      actual.email_confirmed_at || actualPhone?.local !== phone.local
+    ) {
+      await updateAttempt(admin, webhookId, {
+        user_id: actualUserId,
+        whatsapp_status: "not_eligible",
+        whatsapp_reason: "SIGNUP_USER_NOT_CREATED_OR_MISMATCHED",
+      });
+      return reply(409, {
+        ok: false,
+        code: "SIGNUP_NOT_AVAILABLE",
+        message: "تعذر إنشاء الحساب بهذا البريد. لو لديك حساب بالفعل، سجّل الدخول أو استعد كلمة المرور.",
+      });
+    }
+
+    const { data: teacher, error: teacherError } = await admin.from("teachers")
+      .select("id, phone_number").eq("id", actualUserId).maybeSingle();
+    const profilePhone = typeof teacher?.phone_number === "string" ? phoneParts(teacher.phone_number) : null;
+    if (teacherError || !teacher || profilePhone?.local !== phone.local) {
+      await updateAttempt(admin, webhookId, {
+        user_id: actualUserId,
+        whatsapp_status: "failed",
+        whatsapp_reason: "TEACHER_PROFILE_NOT_READY",
+      });
+      return reply(503, {
+        ok: false,
+        user_id: actualUserId,
+        code: "TEACHER_PROFILE_NOT_READY",
+        message: "تم إنشاء الحساب لكن ملف المدرس لم يجهز بعد. أعد المحاولة.",
+      });
+    }
+
+    await updateAttempt(admin, webhookId, { user_id: actualUserId });
+
+    const message = `رمز تأكيد حسابك في مدار: ${code}\nلا تشارك هذا الرمز مع أي شخص.`;
+    const startedAt = Date.now();
+    let providerMessageId: string | null = null;
+    let sendReason = "WAHA_SEND_FAILED";
+    try {
+      const sendRes = await timedFetch(`${wahaBase}/api/sendText`, {
+        method: "POST",
+        headers: { "X-Api-Key": wahaKey, "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ session: SESSION, chatId, text: message }),
+      }, 12000);
+      if (sendRes.ok) {
+        try {
+          providerMessageId = messageIdFrom(await sendRes.json());
+          sendReason = providerMessageId ? "SENT" : "WAHA_MESSAGE_ID_MISSING";
+        } catch { sendReason = "WAHA_RESPONSE_INVALID"; }
+      } else {
+        sendReason = `WAHA_SEND_HTTP_${sendRes.status}`;
+      }
+    } catch (error) {
+      sendReason = error instanceof DOMException && error.name === "AbortError"
+        ? "WAHA_SEND_TIMEOUT"
+        : "WAHA_SEND_NETWORK";
+    }
+
+    const elapsedMs = Date.now() - startedAt;
+    if (!providerMessageId && chatId) {
+      providerMessageId = await findSentMessage(wahaBase, wahaKey, chatId, message, startedAt);
+      if (providerMessageId) sendReason = "SENT_RECONCILED";
+    }
+
+    if (!providerMessageId) {
+      await updateAttempt(admin, webhookId, {
+        user_id: actualUserId,
+        chat_id: chatId,
+        whatsapp_status: "failed",
+        whatsapp_reason: sendReason,
+        waha_ms: elapsedMs,
+      });
+      return reply(503, {
+        ok: false,
+        user_id: actualUserId,
+        code: "WHATSAPP_DELIVERY_UNCONFIRMED",
+        message: "تعذر تأكيد إرسال الرمز إلى واتساب. أعد الإرسال بعد قليل.",
+      });
+    }
+
+    const { data: completed, error: completeError } = await admin.rpc("complete_madar_otp_send_v1", {
+      p_webhook_id: webhookId,
+      p_provider_message_id: providerMessageId,
+      p_chat_id: chatId,
+      p_waha_ms: elapsedMs,
+    });
+    if (completeError || completed?.ok !== true) {
+      await updateAttempt(admin, webhookId, {
+        user_id: actualUserId,
+        chat_id: chatId,
+        waha_message_id: providerMessageId,
+        whatsapp_status: "failed",
+        whatsapp_reason: "ACK_LINK_PERSISTENCE_FAILED",
+        waha_ms: elapsedMs,
+      });
+      console.error("Madar OTP delivery succeeded but ACK linkage could not be saved");
+      return reply(503, {
+        ok: false,
+        user_id: actualUserId,
+        code: "DELIVERY_TRACKING_FAILED",
+        message: "تعذر تسجيل متابعة التسليم. أعد المحاولة بعد قليل.",
+      });
+    }
+
+    return reply(200, {
+      ok: true,
+      user_id: actualUserId,
+      delivery_status: "sent",
+      message: isSignup ? "تم إرسال رمز تأكيد الحساب إلى واتساب." : "تم إرسال رمز تحقق جديد إلى واتساب.",
+    });
+  } catch (error) {
+    await updateAttempt(admin, webhookId, {
+      user_id: actualUserId || null,
+      whatsapp_status: "failed",
+      whatsapp_reason: "UNEXPECTED_DELIVERY_ERROR",
+    });
+    console.error("Madar WhatsApp OTP failed", error instanceof Error ? error.name : "unknown_error");
+    return reply(503, {
+      ok: false,
+      user_id: actualUserId || null,
+      code: "WHATSAPP_OTP_FAILED",
+      message: "تعذر إرسال رمز واتساب الآن. حاول مرة أخرى.",
+    });
+  }
+});
