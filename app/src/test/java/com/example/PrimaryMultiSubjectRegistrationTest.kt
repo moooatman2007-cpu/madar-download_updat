@@ -19,6 +19,8 @@ import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.AuthViewModel
 import com.example.ui.auth.RegistrationStep
 import com.example.ui.auth.SignUpMetadata
+import com.example.ui.auth.SignupOtpKind
+import com.example.ui.auth.WhatsAppOtpRequestResult
 import com.example.ui.theme.StudentManagerTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -72,9 +74,21 @@ class PrimaryMultiSubjectRegistrationTest {
             password: String,
             metadata: SignUpMetadata,
             redirectUrl: String
-        ) {
+        ) = Unit
+
+        override suspend fun requestSignupWhatsAppOtp(
+            email: String,
+            password: String,
+            metadata: SignUpMetadata,
+            redirectUrl: String
+        ): WhatsAppOtpRequestResult {
             signUpCalls.incrementAndGet()
             lastMetadata = metadata
+            return WhatsAppOtpRequestResult(
+                userId = "teacher-primary-test",
+                sent = true,
+                otpKind = SignupOtpKind.SIGNUP
+            )
         }
         override suspend fun signOut() {}
         override suspend fun resetPasswordForEmail(email: String, redirectUrl: String) {}
