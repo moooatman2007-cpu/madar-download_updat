@@ -206,9 +206,15 @@ class OfflineClosureVerificationTest {
         assertTrue(offlineList.isSuccess)
         assertEquals("ملاحظة شهر أكتوبر", offlineList.getOrNull()?.first()?.teacherNote)
 
-        val offlineLatest = repo.fetchMonthlyReportResult("stu-1", 2026, 12)
-        assertTrue(offlineLatest.isSuccess)
-        assertEquals("rep-10", offlineLatest.getOrNull()?.reportId)
+        // A cached report is reusable only for the exact requested month.
+        val offlineExact = repo.fetchMonthlyReportResult("stu-1", 2026, 10)
+        assertTrue(offlineExact.isSuccess)
+        assertEquals("rep-10", offlineExact.getOrNull()?.reportId)
+
+        // December was never cached; do not silently show October as December.
+        val offlineUncachedMonth = repo.fetchMonthlyReportResult("stu-1", 2026, 12)
+        assertTrue(offlineUncachedMonth.isFailure)
+        assertTrue(offlineUncachedMonth.getOrNull() == null)
 
         // 3. Uncached student offline returns failure (never fabricates demo report).
         val uncached = repo.fetchReportsForStudentResult("stu-never-cached")
