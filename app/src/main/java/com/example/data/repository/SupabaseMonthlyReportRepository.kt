@@ -208,10 +208,16 @@ class SupabaseMonthlyReportRepository(
             throw e
         } catch (e: Exception) {
             Log.e("SupabaseMonthlyReport", "fetchMonthlyReportResult failed: ${e.message}", e)
+            if (!isStillAuthorized(teacherId)) {
+                return@withContext Result.failure(
+                    IllegalStateException("انتهت الجلسة أثناء استرجاع التقرير الشهري.", e)
+                )
+            }
+            // A cached report is a valid offline fallback only for the exact requested month.
+            // Never return the latest report when it belongs to a different month.
             val cachedExact = dao?.getReport(teacherId, studentId, year, month)?.toMonthlyReport()
-            val cachedFallback = cachedExact ?: dao?.getLatestReportForStudent(teacherId, studentId)?.toMonthlyReport()
-            if (cachedFallback != null) {
-                Result.success(cachedFallback)
+            if (cachedExact != null) {
+                Result.success(cachedExact)
             } else {
                 Result.failure(e)
             }
