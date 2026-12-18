@@ -478,11 +478,8 @@ Deno.serve(async (req: Request) => {
       user_id: actualUserId,
       delivery_status: "sent",
       otp_kind: responseOtpKind,
-      existing_unconfirmed: resumingExistingSignup,
-      message: resumingExistingSignup
-        ? "وجدنا حسابًا سابقًا غير مؤكّد وأرسلنا رمز واتساب لتأكيده. بعد التفعيل استخدم كلمة المرور المسجلة سابقًا."
-        : isSignup
-        ? "تم إرسال رمز تأكيد الحساب إلى واتساب."
+      message: isSignup
+        ? "تم إرسال رمز تأكيد الحساب إلى واتساب. استخدم كلمة المرور التي سجلت بها هذا الحساب."
         : "تم إرسال رمز تحقق جديد إلى واتساب.",
     });
   } catch (error) {
