@@ -76,7 +76,7 @@ jobs:
               raise SystemExit("Update manifest SHA-256 does not match the APK.")
           print("Release APK and update manifest verified.")
           PY
-          find release-input -type f \\( -name '*.aab' -o -name '*.apk' -o -name 'madar-update.json' \\) -print0 | sort -z | xargs -0 sha256sum > release-input/SHA256SUMS.txt
+          find release-input -type f \( -name '*.aab' -o -name '*.apk' -o -name 'madar-update.json' \) -print0 | sort -z | xargs -0 sha256sum > release-input/SHA256SUMS.txt
           test -s release-input/SHA256SUMS.txt
 
       - name: Create draft GitHub release (manual publication required)
