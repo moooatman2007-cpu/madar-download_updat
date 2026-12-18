@@ -1,7 +1,6 @@
 package com.example.data.repository
 
 import com.example.data.SupabaseClientProvider
-import com.example.core.model.Student
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
 import kotlinx.serialization.SerialName
