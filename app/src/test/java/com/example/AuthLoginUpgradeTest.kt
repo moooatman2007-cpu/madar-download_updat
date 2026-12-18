@@ -14,11 +14,13 @@ import androidx.compose.ui.test.performTextReplacement
 import com.example.core.model.EducationalStages
 import com.example.core.model.Teacher
 import com.example.data.auth.AuthFeedbackBus
+import com.example.data.auth.AuthFeedbackEvent
 import com.example.data.auth.LocalOfflineSessionStoreContract
 import com.example.data.auth.LocalSessionSnapshot
 import com.example.data.repository.MockTeacherRepository
 import com.example.ui.auth.AuthGateway
 import com.example.ui.auth.AuthMode
+import com.example.ui.auth.OtpFeedbackKind
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.AuthState
 import com.example.ui.auth.AuthViewModel
@@ -85,11 +87,15 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
         var userEmail: String? = null
         var signInError: Throwable? = null
         var resetError: Throwable? = null
+        var recoveryOtpError: Throwable? = null
         var signInGate: CompletableDeferred<Unit>? = null
 
         val signInEmailCalls = AtomicInteger(0)
         val signInPhoneCalls = AtomicInteger(0)
         val resetPasswordCalls = AtomicInteger(0)
+        val recoveryOtpCalls = AtomicInteger(0)
+        val teacherActivationCalls = AtomicInteger(0)
+        var lastRecoveryToken: String? = null
         var lastEmailUsed: String? = null
         var lastPhoneUsed: String? = null
         var lastResetRedirectUrl: String? = null
@@ -136,6 +142,20 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
             lastResetRedirectUrl = redirectUrl
             resetError?.let { throw it }
         }
+
+        override suspend fun verifyPasswordRecoveryOtp(email: String, token: String) {
+            recoveryOtpCalls.incrementAndGet()
+            lastEmailUsed = email
+            lastRecoveryToken = token
+            recoveryOtpError?.let { throw it }
+            sessionExists = true
+            userId = "teacher-active-1"
+            userEmail = email
+        }
+
+        override suspend fun activateTeacherAfterEmailConfirmation() {
+            teacherActivationCalls.incrementAndGet()
+        }
     }
 
     private fun activeTeacherRepo(status: String = "active") = MockTeacherRepository(
@@ -151,14 +171,16 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
 
     private fun buildViewModel(
         gateway: FakeLoginAuthGateway = FakeLoginAuthGateway(),
-        teacherRepository: MockTeacherRepository = activeTeacherRepo()
+        teacherRepository: MockTeacherRepository = activeTeacherRepo(),
+        nowMs: () -> Long = { System.currentTimeMillis() }
     ) = AuthViewModel(
         teacherRepository = teacherRepository,
         authGateway = gateway,
         onActiveTeacherBound = {},
         onSignOutSession = { Result.success(Unit) },
         checkSessionOnInit = false,
-        offlineSessionStore = ImmediateOfflineSessionStore()
+        offlineSessionStore = ImmediateOfflineSessionStore(),
+        nowMs = nowMs
     )
 
     @Before
@@ -437,7 +459,7 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
     }
 
     @Test
-    fun `login 10 - reset password dialog validates email, keeps recovery deep link, handles errors, and shows success`() {
+    fun `login 10 - reset password dialog validates email and opens recovery OTP after successful request`() {
         val gateway = FakeLoginAuthGateway().apply {
             resetError = UnknownHostException("offline")
         }
@@ -484,7 +506,93 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
 
         assertEquals(2, gateway.resetPasswordCalls.get())
         assertEquals("studentmanager://login-callback?type=recovery", gateway.lastResetRedirectUrl)
-        composeRule.onNodeWithTag("auth_success_banner").assertIsDisplayed()
+        assertEquals("mahmoud@madar.edu.eg", viewModel.pendingPasswordRecoveryEmail.value)
+        composeRule.onNodeWithText("استعادة كلمة المرور").assertIsDisplayed()
+        composeRule.onNodeWithText("أرسلنا رمز استعادة مكوّنًا من 8 أرقام إلى").assertIsDisplayed()
+        composeRule.onNodeWithText("تأكيد الرمز").assertIsDisplayed()
+    }
+
+    @Test
+    fun `login recovery 01 - valid 8 digit recovery OTP creates recovery session without teacher activation`() = runTest(testDispatcher) {
+        val gateway = FakeLoginAuthGateway()
+        val viewModel = buildViewModel(gateway)
+
+        viewModel.resetPassword("mahmoud@madar.edu.eg")
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals("mahmoud@madar.edu.eg", viewModel.pendingPasswordRecoveryEmail.value)
+        viewModel.onPasswordRecoveryCodeChange("١٢٣٤٥٦٧٨")
+        assertEquals("12345678", viewModel.passwordRecoveryCode.value)
+
+        viewModel.verifyPasswordRecoveryOtp()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertEquals(1, gateway.recoveryOtpCalls.get())
+        assertEquals("12345678", gateway.lastRecoveryToken)
+        assertEquals("mahmoud@madar.edu.eg", gateway.lastEmailUsed)
+        assertTrue(viewModel.passwordRecoveryVerified.value)
+        assertTrue(gateway.sessionExists)
+        assertTrue(AuthFeedbackBus.events.replayCache.lastOrNull() is AuthFeedbackEvent.PasswordRecovery)
+        assertEquals(0, gateway.teacherActivationCalls.get())
+    }
+
+    @Test
+    fun `login recovery 02 - invalid recovery OTP stays on verification and allows code clearing`() = runTest(testDispatcher) {
+        val gateway = FakeLoginAuthGateway().apply {
+            recoveryOtpError = Exception("otp_expired")
+        }
+        val viewModel = buildViewModel(gateway)
+
+        viewModel.resetPassword("mahmoud@madar.edu.eg")
+        testDispatcher.scheduler.advanceUntilIdle()
+        viewModel.onPasswordRecoveryCodeChange("12345678")
+        viewModel.verifyPasswordRecoveryOtp()
+        testDispatcher.scheduler.advanceUntilIdle()
+
+        assertFalse(viewModel.passwordRecoveryVerified.value)
+        assertEquals(OtpFeedbackKind.INVALID_OR_EXPIRED, viewModel.recoveryOtpFeedbackKind.value)
+        assertEquals(1, gateway.recoveryOtpCalls.get())
+        viewModel.clearPasswordRecoveryCodeAfterError()
+        assertEquals("", viewModel.passwordRecoveryCode.value)
+        assertEquals(0, gateway.teacherActivationCalls.get())
+    }
+
+    @Test
+    fun `login recovery 03 - resend sends a fresh recovery email after cooldown and ignores duplicate taps`() = runTest(testDispatcher) {
+        var nowMs = 1_000_000L
+        val gateway = FakeLoginAuthGateway()
+        val viewModel = buildViewModel(gateway, nowMs = { nowMs })
+
+        viewModel.resetPassword("mahmoud@madar.edu.eg")
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.resetPasswordCalls.get())
+        assertEquals("studentmanager://login-callback?type=recovery", gateway.lastResetRedirectUrl)
+        val firstResendAt = viewModel.passwordRecoveryResendAvailableAtMs.value
+
+        // The cooldown blocks an early resend without making another network request.
+        viewModel.onPasswordRecoveryCodeChange("١٢٣٤٥٦٧٨")
+        viewModel.resendPasswordRecoveryCode()
+        advanceUntilIdle()
+        assertEquals(1, gateway.resetPasswordCalls.get())
+        assertEquals("12345678", viewModel.passwordRecoveryCode.value)
+
+        // Once the cooldown expires, one tap requests one fresh recovery email.
+        nowMs = firstResendAt
+        viewModel.resendPasswordRecoveryCode()
+        viewModel.resendPasswordRecoveryCode()
+        advanceUntilIdle()
+
+        assertEquals(2, gateway.resetPasswordCalls.get())
+        assertEquals("mahmoud@madar.edu.eg", gateway.lastEmailUsed)
+        assertEquals("studentmanager://login-callback?type=recovery", gateway.lastResetRedirectUrl)
+        assertEquals("", viewModel.passwordRecoveryCode.value)
+        assertTrue(viewModel.passwordRecoveryResendAvailableAtMs.value > nowMs)
+
+        // The new cooldown blocks another immediate request.
+        viewModel.resendPasswordRecoveryCode()
+        advanceUntilIdle()
+        assertEquals(2, gateway.resetPasswordCalls.get())
     }
 
     @Test
