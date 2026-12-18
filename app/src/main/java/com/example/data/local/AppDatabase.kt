@@ -12,6 +12,7 @@ import com.example.data.local.dao.GroupDao
 import com.example.data.local.dao.GroupDayDao
 import com.example.data.local.dao.LessonSessionDao
 import com.example.data.local.dao.HomeworkDao
+import com.example.data.local.dao.HomeworkSubmissionDao
 import com.example.data.local.dao.MonthlyReportDao
 import com.example.data.local.dao.OutboxDao
 import com.example.data.local.dao.PaymentDao
@@ -25,6 +26,7 @@ import com.example.data.local.entity.GroupDayEntity
 import com.example.data.local.entity.LessonSessionEntity
 import com.example.data.local.entity.GroupEntity
 import com.example.data.local.entity.HomeworkEntity
+import com.example.data.local.entity.HomeworkSubmissionEntity
 import com.example.data.local.entity.MonthlyReportEntity
 import com.example.data.local.entity.OutboxEntity
 import com.example.data.local.entity.PaymentEntity
@@ -47,9 +49,10 @@ import com.example.data.local.entity.StudentEntity
         HomeworkEntity::class,
         OutboxEntity::class,
         LessonSessionEntity::class,
-        MonthlyReportEntity::class
+        MonthlyReportEntity::class,
+        HomeworkSubmissionEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -64,6 +67,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun examDao(): ExamDao
     abstract fun recitationDao(): RecitationDao
     abstract fun homeworkDao(): HomeworkDao
+    abstract fun homeworkSubmissionDao(): HomeworkSubmissionDao
     abstract fun monthlyReportDao(): MonthlyReportDao
     abstract fun outboxDao(): OutboxDao
 
@@ -247,6 +251,28 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_monthly_reports_teacherId_studentId` ON `monthly_reports` (`teacherId`, `studentId`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_monthly_reports_teacherId_year_month` ON `monthly_reports` (`teacherId`, `year`, `month`)")
+            }
+        }
+
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `homework_submission_cache` (
+                        `submissionId` TEXT NOT NULL,
+                        `teacherId` TEXT NOT NULL,
+                        `studentId` TEXT NOT NULL,
+                        `payload` TEXT NOT NULL,
+                        `cachedAt` INTEGER NOT NULL,
+                        `attachmentBytesBase64` TEXT,
+                        PRIMARY KEY(`submissionId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_homework_submission_cache_teacherId_studentId_cachedAt` ON `homework_submission_cache` (`teacherId`, `studentId`, `cachedAt`)"
+                )
             }
         }
 

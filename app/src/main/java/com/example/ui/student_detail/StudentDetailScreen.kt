@@ -72,6 +72,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
+import android.net.Uri
+import java.io.File
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
@@ -632,7 +635,23 @@ fun StudentDetailScreen(
                                     onOpenSubmission = { submissionId ->
                                         screenScope.launch {
                                             viewModel.getHomeworkSubmissionSignedUrl(submissionId)
-                                                .onSuccess { url -> uriHandler.openUri(url) }
+                                                .onSuccess { url ->
+                                                    val parsed = Uri.parse(url)
+                                                    if (parsed.scheme.equals("file", ignoreCase = true)) {
+                                                        val localFile = File(requireNotNull(parsed.path))
+                                                        val shareable = FileProvider.getUriForFile(
+                                                            context,
+                                                            "${context.packageName}.fileprovider",
+                                                            localFile,
+                                                        )
+                                                        context.startActivity(
+                                                            Intent(Intent.ACTION_VIEW, shareable)
+                                                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                        )
+                                                    } else {
+                                                        uriHandler.openUri(url)
+                                                    }
+                                                }
                                                 .onFailure { error ->
                                                     snackbarHostState.showSnackbar(
                                                         error.message ?: "تعذر فتح ملف التسليم."

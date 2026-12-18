@@ -246,6 +246,7 @@ class HomeViewModel(
                 val recListDeferred = async { recitationRepository.refreshAllRecitationsForTeacher() }
                 val exListDeferred = async { examRepository.refreshAllExamsForTeacher() }
                 val hwListDeferred = async { homeworkRepository.refreshHomeworkForTeacher() }
+                val homeworkSubmissionsDeferred = async { runCatching { homeworkRepository.refreshHomeworkSubmissionsForTeacher() } }
                 val paymentsDeferred = async {
                     runCatching { paymentRepository.fetchMonthlyPaymentsResult(currentYear, currentMonth) }
                 }
@@ -265,6 +266,7 @@ class HomeViewModel(
                 recListDeferred.await()
                 exListDeferred.await()
                 hwListDeferred.await()
+                homeworkSubmissionsDeferred.await()
                 paymentsDeferred.await()
                 pendingRecsDeferred.await()
                     .getOrNull()

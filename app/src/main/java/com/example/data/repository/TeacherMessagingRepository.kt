@@ -18,9 +18,15 @@ import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.storage.storage
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlin.time.Duration.Companion.minutes
+import java.net.URL
 
 /**
  * Teacher-scoped access to the family messaging RPCs.
@@ -74,6 +80,7 @@ class TeacherMessagingRepository : TeacherMessagingDataSource {
         if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس.")
         val mappedThreads = rows.map { row -> row.toDomain(subject) }
         TeacherChatLocalStore.cacheThreads(teacherId, mappedThreads)
+        prefetchRecentThreadMessages(teacherId, mappedThreads)
         mappedThreads
     }.recoverCatching { error ->
         if (!isConnectivityFailure(error)) throw error
@@ -81,6 +88,60 @@ class TeacherMessagingRepository : TeacherMessagingDataSource {
         val cached = TeacherChatLocalStore.getCachedThreads(teacherId)
         if (cached.isEmpty()) throw error
         cached
+    }
+
+    /**
+     * Prime local storage for recent inbox threads without marking them as read.
+     * Only threads with no local history are fetched, so periodic inbox refreshes stay lightweight.
+     */
+    private suspend fun prefetchRecentThreadMessages(
+        teacherId: String,
+        threads: List<TeacherMessageThread>,
+    ) = coroutineScope {
+        val semaphore = Semaphore(3)
+        threads.take(20)
+            .filterNot { thread -> TeacherChatLocalStore.hasCachedMessages(teacherId, thread.id) }
+            .map { thread ->
+                async {
+                    semaphore.withPermit {
+                        runCatching {
+                            val (rows, reactionRows) = coroutineScope {
+                                val messagesRequest = async {
+                                    client.postgrest.rpc(
+                                        function = "get_family_thread_messages",
+                                        parameters = buildJsonObject {
+                                            put("p_thread_id", thread.id)
+                                            put("p_limit", 100)
+                                            put("p_offset", 0)
+                                        },
+                                    ).decodeList<TeacherFamilyMessageDto>()
+                                }
+                                val reactionsRequest = async {
+                                    runCatching {
+                                        client.postgrest.rpc(
+                                            function = "get_family_thread_message_reactions",
+                                            parameters = buildJsonObject { put("p_thread_id", thread.id) },
+                                        ).decodeList<TeacherMessageReactionDto>()
+                                    }.getOrDefault(emptyList())
+                                }
+                                messagesRequest.await() to reactionsRequest.await()
+                            }
+                            if (activeTeacherId() == teacherId) {
+                                val reactionsByMessage = reactionRows.groupBy { it.messageId }.mapValues { (_, values) ->
+                                    values.map { TeacherMessageReaction(it.reaction, it.reactionCount, it.reactedByMe) }
+                                }
+                                TeacherChatLocalStore.cacheRemoteMessages(
+                                    teacherId,
+                                    thread.id,
+                                    rows.reversed().map { dto ->
+                                        dto.toDomain().copy(reactions = reactionsByMessage[dto.messageId].orEmpty())
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
     }
 
     override suspend fun getThread(threadId: String): Result<TeacherMessageThread> = runCatching {
@@ -328,11 +389,42 @@ class TeacherMessagingRepository : TeacherMessagingDataSource {
 
     override suspend fun createSignedAttachmentUrl(storagePath: String): Result<String> = runCatching {
         require(storagePath.isNotBlank() && !storagePath.contains("..")) { "مسار المرفق غير صالح." }
-        activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
-        client.storage.from("family-message-attachments").createSignedUrl(
+        val teacherId = activeTeacherId() ?: error("جلسة المدرس غير صالحة.")
+        // Use the encrypted local copy first, so previously downloaded files open offline.
+        TeacherChatLocalStore.getCachedAttachmentFileUri(teacherId, storagePath)?.let { return@runCatching it }
+
+        val signedUrl = client.storage.from("family-message-attachments").createSignedUrl(
             storagePath,
             expiresIn = 5.minutes,
         )
+        // Cache first-open downloads (up to 25 MiB) inside the AES-GCM encrypted local store.
+        // If caching fails, keep the signed URL as an online fallback instead of blocking the file.
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val connection = URL(signedUrl).openConnection().apply {
+                    connectTimeout = 15_000
+                    readTimeout = 30_000
+                }
+                connection.getInputStream().use { input ->
+                    val maxBytes = 25 * 1024 * 1024
+                    val declared = connection.contentLengthLong
+                    require(declared < 0 || declared <= maxBytes) { "Attachment exceeds offline cache limit." }
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        require(total <= maxBytes) { "Attachment exceeds offline cache limit." }
+                        output.write(buffer, 0, count)
+                    }
+                    TeacherChatLocalStore.cacheAttachmentBytes(teacherId, storagePath, output.toByteArray())
+                }
+            }
+        }
+        if (activeTeacherId() != teacherId) error("انتهت جلسة المدرس أثناء تجهيز المرفق.")
+        signedUrl
     }
 
     private fun TeacherMessageThreadDto.toDomain(subject: String): TeacherMessageThread {

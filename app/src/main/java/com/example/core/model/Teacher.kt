@@ -29,7 +29,8 @@ data class UpdateTeacherRequest(
     @SerialName("subject") val subject: String? = null,
     @SerialName("center_name") val centerName: String? = null,
     @SerialName("educational_stage") val educationalStage: String? = null,
-    @SerialName("avatar_url") val avatarUrl: String? = null
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("subjects") val subjects: List<String>? = null
 )
 
 @Serializable
@@ -41,7 +42,8 @@ data class UpsertTeacherRequest(
     @SerialName("subject") val subject: String? = null,
     @SerialName("center_name") val centerName: String? = null,
     @SerialName("educational_stage") val educationalStage: String? = null,
-    @SerialName("avatar_url") val avatarUrl: String? = null
+    @SerialName("avatar_url") val avatarUrl: String? = null,
+    @SerialName("subjects") val subjects: List<String>? = null
 )
 
 @Serializable

@@ -504,8 +504,8 @@ class StudentDetailViewModel(
             ).onSuccess {
                 _events.emit(
                     StudentDetailEvent.ShowMessage(
-                        if (shareWithGroup) "تم نشر المادة لطلاب المجموعة المرتبطة."
-                        else "تم نشر المادة في مكتبة الطالب."
+                        if (shareWithGroup) "تم حفظ المادة على الجهاز، وستُنشر لطلاب المجموعة عند عودة الإنترنت."
+                        else "تم حفظ المادة على الجهاز، وستُضاف إلى مكتبة الطالب عند عودة الإنترنت."
                     )
                 )
             }.onFailure { error ->
@@ -550,8 +550,8 @@ class StudentDetailViewModel(
             ).onSuccess {
                 _events.emit(
                     StudentDetailEvent.ShowMessage(
-                        if (returnToStudent) "تم إرجاع الواجب للطالب مع الملاحظات."
-                        else "تم حفظ التصحيح وإرسال النتيجة للطالب."
+                        if (returnToStudent) "تم حفظ إرجاع الواجب على الجهاز، وسيُرسل للطالب عند عودة الإنترنت."
+                        else "تم حفظ التصحيح على الجهاز، وسيتم إرسال النتيجة للطالب عند عودة الإنترنت."
                     )
                 )
                 refreshHomeworkSubmissions(studentId)

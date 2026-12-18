@@ -79,3 +79,25 @@ private fun parseIsoToMillis(isoString: String?): Long {
         }
     }
 }
+
+
+/** Durable payload for a teacher's offline homework review. */
+@Serializable
+data class HomeworkSubmissionReviewRequest(
+    val submissionId: String,
+    val score: Double?,
+    val maxScore: Double?,
+    val feedback: String?,
+    val returnToStudent: Boolean,
+)
+
+/** Idempotent create request for a teacher learning material. */
+@Serializable
+data class CreateTeacherLearningMaterialRequest(
+    val clientRequestId: String,
+    val studentId: String,
+    val title: String,
+    val content: String?,
+    val resourceUrl: String?,
+    val shareWithGroup: Boolean,
+)

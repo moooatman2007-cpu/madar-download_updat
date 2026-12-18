@@ -20,6 +20,8 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.nio.ByteBuffer
+import java.io.File
+import java.security.MessageDigest
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -94,8 +96,11 @@ object TeacherChatLocalStore {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     @Volatile private var helper: ChatDatabase? = null
+    @Volatile private var appContext: Context? = null
+    private const val MAX_CACHED_ATTACHMENT_BYTES = 25 * 1024 * 1024
 
     fun initialize(context: Context) {
+        appContext = context.applicationContext
         if (helper != null) return
         synchronized(this) {
             if (helper == null) helper = ChatDatabase(context.applicationContext)
@@ -199,6 +204,10 @@ object TeacherChatLocalStore {
                     attachmentPath = message.attachmentPath,
                     attachmentName = message.attachmentName,
                     attachmentMimeType = message.attachmentMimeType,
+                    attachmentBytesBase64 = (
+                        findByMessageId(db, teacherId, threadId, message.id)
+                            ?: message.clientRequestId?.let { findByRequestId(db, teacherId, it) }
+                    )?.attachmentBytesBase64,
                     isRead = message.isRead,
                     reactions = message.reactions.map { reaction ->
                         TeacherChatLocalReaction(
@@ -222,6 +231,117 @@ object TeacherChatLocalStore {
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
+        }
+    }
+
+    suspend fun hasCachedMessages(teacherId: String, threadId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            if (teacherId.isBlank() || threadId.isBlank()) return@withContext false
+            val cursor = requireDatabase().readableDatabase.query(
+                TABLE,
+                arrayOf("message_id"),
+                "teacher_id = ? AND thread_id = ?",
+                arrayOf(teacherId, threadId),
+                null,
+                null,
+                "created_at_ms DESC",
+                "1",
+            )
+            cursor.use { it.moveToFirst() }
+        }
+
+    /** Stores received attachment bytes inside the AES-GCM encrypted chat payload. */
+    suspend fun cacheAttachmentBytes(teacherId: String, storagePath: String, bytes: ByteArray): Boolean =
+        withContext(Dispatchers.IO) {
+            require(teacherId.isNotBlank() && storagePath.isNotBlank() && !storagePath.contains(".."))
+            if (bytes.isEmpty() || bytes.size > MAX_CACHED_ATTACHMENT_BYTES) return@withContext false
+            val db = requireDatabase().writableDatabase
+            val cursor = db.query(
+                TABLE,
+                arrayOf("thread_id", "encrypted_payload"),
+                "teacher_id = ?",
+                arrayOf(teacherId),
+                null,
+                null,
+                "created_at_ms DESC",
+            )
+            val match = cursor.use {
+                var found: Pair<String, TeacherChatLocalPayload>? = null
+                while (it.moveToNext()) {
+                    val threadId = it.getString(0)
+                    val payload = runCatching { decryptPayload(it.getBlob(1)) }.getOrNull() ?: continue
+                    if (payload.attachmentPath == storagePath) {
+                        found = threadId to payload
+                        break
+                    }
+                }
+                found
+            } ?: return@withContext false
+            upsertPayload(
+                db,
+                teacherId,
+                match.second.copy(attachmentBytesBase64 = Base64.encodeToString(bytes, Base64.NO_WRAP)),
+            )
+            true
+        }
+
+    /** Decrypts a cached attachment into the app's private cache directory for Android media viewers. */
+    suspend fun getCachedAttachmentFileUri(teacherId: String, storagePath: String): String? =
+        withContext(Dispatchers.IO) {
+            if (teacherId.isBlank() || storagePath.isBlank() || storagePath.contains("..")) return@withContext null
+            val bytes = getCachedAttachmentBytesInternal(teacherId, storagePath) ?: return@withContext null
+            val context = appContext ?: return@withContext null
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(storagePath.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+                .take(32)
+            val extension = storagePath.substringAfterLast('.', "").lowercase()
+                .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "bin"
+            val directory = File(context.cacheDir, "teacher_chat_attachments").apply { mkdirs() }
+            val file = File(directory, "$digest.$extension")
+            if (!file.exists() || file.length() != bytes.size.toLong()) file.writeBytes(bytes)
+            android.net.Uri.fromFile(file).toString()
+        }
+
+    private fun getCachedAttachmentBytesInternal(teacherId: String, storagePath: String): ByteArray? {
+        val cursor = requireDatabase().readableDatabase.query(
+            TABLE,
+            arrayOf("encrypted_payload"),
+            "teacher_id = ?",
+            arrayOf(teacherId),
+            null,
+            null,
+            "created_at_ms DESC",
+        )
+        return cursor.use {
+            while (it.moveToNext()) {
+                val payload = runCatching { decryptPayload(it.getBlob(0)) }.getOrNull() ?: continue
+                if (payload.attachmentPath != storagePath) continue
+                val encoded = payload.attachmentBytesBase64 ?: return@use null
+                return@use runCatching { Base64.decode(encoded, Base64.NO_WRAP) }.getOrNull()
+            }
+            null
+        }
+    }
+
+    private fun findByMessageId(
+        db: SQLiteDatabase,
+        teacherId: String,
+        threadId: String,
+        messageId: String,
+    ): TeacherChatLocalPayload? {
+        val cursor = db.query(
+            TABLE,
+            arrayOf("encrypted_payload"),
+            "teacher_id = ? AND thread_id = ? AND message_id = ?",
+            arrayOf(teacherId, threadId, messageId),
+            null,
+            null,
+            null,
+            "1",
+        )
+        return cursor.use {
+            if (it.moveToFirst()) runCatching { decryptPayload(it.getBlob(0)) }.getOrNull() else null
         }
     }
 
@@ -322,7 +442,6 @@ object TeacherChatLocalStore {
         val sent = payload.copy(
             messageId = serverMessageId,
             attachmentPath = attachmentPath,
-            attachmentBytesBase64 = null,
             state = "SENT",
         )
         upsertPayload(db, teacherId, sent)

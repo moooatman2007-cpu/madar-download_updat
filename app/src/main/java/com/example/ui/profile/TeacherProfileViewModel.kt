@@ -406,12 +406,12 @@ class TeacherProfileViewModel(
 
             result.onSuccess {
                 val newStage = state.educationalStage.trim()
-                gradeRepository.ensureGradesForStage(newStage)
-                gradeRepository.refreshGrades()
+                runCatching { gradeRepository.ensureGradesForStage(newStage) }
+                runCatching { gradeRepository.refreshGrades() }
                 _uiState.update { 
                     it.copy(
                         isSaving = false,
-                        successMessage = "تم حفظ بيانات الحساب بنجاح"
+                        successMessage = "تم حفظ بيانات الحساب على الجهاز، وستتم مزامنتها تلقائيًا عند عودة الإنترنت"
                     ) 
                 }
             }.onFailure { error ->
