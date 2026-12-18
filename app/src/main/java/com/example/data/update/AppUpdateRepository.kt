@@ -119,7 +119,7 @@ object AppUpdateRepository {
                 .header("Accept", "application/vnd.android.package-archive, application/octet-stream")
                 .build()
 
-            val directory = File(appContext.cacheDir, "app_updates")
+            val directory = File(appContext.filesDir, "app_updates")
             if (!directory.exists() && !directory.mkdirs()) {
                 throw IOException("Cannot create update cache directory")
             }
