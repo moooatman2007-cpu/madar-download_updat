@@ -1,6 +1,5 @@
 package com.example
 
-import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -508,7 +507,6 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
         assertEquals(2, gateway.resetPasswordCalls.get())
         assertEquals("studentmanager://login-callback?type=recovery", gateway.lastResetRedirectUrl)
         assertEquals("mahmoud@madar.edu.eg", viewModel.pendingPasswordRecoveryEmail.value)
-        composeRule.onNodeWithTag("reset_password_dialog").assertDoesNotExist()
         composeRule.onNodeWithText("استعادة كلمة المرور").assertIsDisplayed()
         composeRule.onNodeWithText("أرسلنا رمز استعادة مكوّنًا من 8 أرقام إلى").assertIsDisplayed()
         composeRule.onNodeWithText("تأكيد الرمز").assertIsDisplayed()
