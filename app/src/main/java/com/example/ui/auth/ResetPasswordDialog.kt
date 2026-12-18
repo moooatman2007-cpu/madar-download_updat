@@ -140,7 +140,7 @@ fun ResetPasswordDialog(
                 Spacer(modifier = Modifier.height(6.dp))
 
                 Text(
-                    text = "أدخل بريدك الإلكتروني المُسجل وسنرسل لك رابطاً آمناً لإعادة ضبط كلمة المرور.",
+                    text = "أدخل بريدك الإلكتروني المُسجل وسنرسل لك رمز تحقق من 8 أرقام. بعد تأكيده ستتمكن من تعيين كلمة مرور جديدة.",
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp
@@ -266,7 +266,7 @@ fun ResetPasswordDialog(
                             )
                         } else {
                             Text(
-                                text = "إرسال الرابط",
+                                text = "إرسال رمز التحقق",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                                 maxLines = 1,
                                 softWrap = false
