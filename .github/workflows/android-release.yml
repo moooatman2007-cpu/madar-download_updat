@@ -32,7 +32,6 @@ jobs:
       KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
       VERSION_CODE: ${{ inputs.version_code || '202612102' }}
       VERSION_NAME: ${{ inputs.version_name || '1.0.1' }}
     steps:
@@ -60,7 +59,7 @@ jobs:
       - name: Validate required release secrets
         shell: bash
         run: |
-          required=(STORE_PASSWORD KEY_ALIAS ANDROID_KEYSTORE_BASE64 GOOGLE_SERVICES_JSON_BASE64 VERSION_CODE VERSION_NAME)
+          required=(STORE_PASSWORD KEY_ALIAS ANDROID_KEYSTORE_BASE64 VERSION_CODE VERSION_NAME)
           missing=()
           for name in "${required[@]}"; do
             if [[ -z "${!name}" ]]; then missing+=("$name"); fi
@@ -77,44 +76,6 @@ jobs:
             echo "::error::VERSION_NAME format is invalid."
             exit 1
           fi
-
-      - name: Restore and validate production Firebase configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import base64
-          import json
-          import os
-          import pathlib
-          import sys
-
-          encoded = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "").strip()
-          try:
-              raw = base64.b64decode(encoded, validate=True)
-              config = json.loads(raw)
-          except Exception:
-              print("::error::GOOGLE_SERVICES_JSON_BASE64 is missing or is not valid base64-encoded JSON.")
-              sys.exit(1)
-
-          expected_package = "com.aistudio.studentmanager.xpseeg"
-          package_names = {
-              client.get("client_info", {}).get("android_client_info", {}).get("package_name")
-              for client in config.get("client", [])
-          }
-          if expected_package not in package_names:
-              print(f"::error::Firebase config does not contain the production package {expected_package}.")
-              sys.exit(1)
-          if not config.get("project_info", {}).get("project_id"):
-              print("::error::Firebase config is missing project_info.project_id.")
-              sys.exit(1)
-
-          destination = pathlib.Path("app/google-services.json")
-          destination.parent.mkdir(parents=True, exist_ok=True)
-          destination.write_bytes(raw)
-          destination.chmod(0o600)
-          print("Validated and restored the production Firebase Android configuration.")
-          PY
 
       - name: Restore upload keystore
         shell: bash
