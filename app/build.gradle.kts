@@ -61,6 +61,12 @@ val hasReleaseTaskRequested = requestedTaskNames.any {
   it.contains("release", ignoreCase = true)
 }
 
+if (hasReleaseTaskRequested && !hasGoogleServicesConfig) {
+  throw GradleException(
+    "BLOCKED: Release builds require app/google-services.json for the teacher Firebase package 'com.aistudio.studentmanager.xpseeg'. Restore the production Firebase config before building so FCM notifications remain enabled."
+  )
+}
+
 if (useStagingEnv && hasReleaseTaskRequested) {
   throw GradleException(
     "BLOCKED: '-PuseStagingEnv=true' cannot be used with Release/Production tasks ($requestedTaskNames). Production APK must only target '$expectedSupabaseProjectRef'."
