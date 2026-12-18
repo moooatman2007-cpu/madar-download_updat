@@ -342,8 +342,9 @@ fun AppUpdateStartupPrompt() {
                 confirmButton = {
                     androidx.compose.material3.TextButton(
                         onClick = {
-                            promptState = AppUpdatePromptState.Hidden
-                            launchMadarUpdateInstaller(context, current.apk)
+                            if (launchMadarUpdateInstaller(context, current.apk)) {
+                                promptState = AppUpdatePromptState.Hidden
+                            }
                         }
                     ) { Text("تثبيت الآن") }
                 },
@@ -375,7 +376,7 @@ fun AppUpdateStartupPrompt() {
     }
 }
 
-private fun launchMadarUpdateInstaller(context: Context, apk: File) {
+private fun launchMadarUpdateInstaller(context: Context, apk: File): Boolean {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
         !context.packageManager.canRequestPackageInstalls()
     ) {
@@ -383,18 +384,28 @@ private fun launchMadarUpdateInstaller(context: Context, apk: File) {
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
             Uri.parse("package:${context.packageName}")
         )
-        runCatching { context.startActivity(settingsIntent) }
-            .onFailure {
-                Toast.makeText(
-                    context,
-                    "اسمح لمدار بتثبيت التطبيقات من هذا المصدر ثم حاول مرة أخرى.",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        return
+        val openedSettings = runCatching {
+            context.startActivity(settingsIntent)
+            true
+        }.getOrElse {
+            Toast.makeText(
+                context,
+                "اسمح لمدار بتثبيت التطبيقات من هذا المصدر ثم حاول مرة أخرى.",
+                Toast.LENGTH_LONG
+            ).show()
+            false
+        }
+        if (openedSettings) {
+            Toast.makeText(
+                context,
+                "فعّل السماح بتثبيت التطبيقات من هذا المصدر، ثم ارجع إلى مدار واضغط تثبيت الآن.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        return false
     }
 
-    runCatching {
+    return runCatching {
         val apkUri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -405,7 +416,13 @@ private fun launchMadarUpdateInstaller(context: Context, apk: File) {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(installIntent)
-    }.onFailure {
-        Toast.makeText(context, "تعذر فتح مثبت تحديث مدار. حاول تنزيل التحديث مرة أخرى.", Toast.LENGTH_LONG).show()
+        true
+    }.getOrElse {
+        Toast.makeText(
+            context,
+            "تعذر فتح مثبت تحديث مدار. حاول تنزيل التحديث مرة أخرى.",
+            Toast.LENGTH_LONG
+        ).show()
+        false
     }
 }
