@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerialName
 
 class GradeDeletionBlockedException(message: String) : IllegalStateException(message)
 
@@ -47,6 +48,23 @@ interface GradeRemoteDataSource {
 
 @Serializable
 private data class GradeLinkIdRow(val id: String)
+
+@Serializable
+internal data class GradeInsertPayload(
+    val id: String,
+    @SerialName("teacher_id") val teacherId: String,
+    val name: String,
+    @SerialName("display_order") val displayOrder: Int
+)
+
+@Serializable
+internal data class GradeUpdatePayload(
+    val name: String,
+    @SerialName("display_order") val displayOrder: Int
+)
+
+@Serializable
+internal data class GradeNameUpdatePayload(val name: String)
 
 class SupabaseGradeRemoteDataSource(
     private val client: SupabaseClient = SupabaseClientProvider.client
@@ -81,11 +99,11 @@ class SupabaseGradeRemoteDataSource(
     }
 
     override suspend fun insertGrade(teacherId: String, id: String, name: String, displayOrder: Int): Grade {
-        val dto = mapOf(
-            "id" to id,
-            "teacher_id" to teacherId,
-            "name" to name,
-            "display_order" to displayOrder
+        val dto = GradeInsertPayload(
+            id = id,
+            teacherId = teacherId,
+            name = name,
+            displayOrder = displayOrder
         )
         return client.postgrest["grades"]
             .insert(dto) {
@@ -95,9 +113,9 @@ class SupabaseGradeRemoteDataSource(
     }
 
     override suspend fun updateGrade(teacherId: String, id: String, name: String, displayOrder: Int): Grade {
-        val dto = mapOf(
-            "name" to name,
-            "display_order" to displayOrder
+        val dto = GradeUpdatePayload(
+            name = name,
+            displayOrder = displayOrder
         )
         return client.postgrest["grades"]
             .update(dto) {
@@ -111,7 +129,7 @@ class SupabaseGradeRemoteDataSource(
     }
 
     override suspend fun updateGradeName(teacherId: String, id: String, name: String) {
-        client.postgrest["grades"].update(mapOf("name" to name)) {
+        client.postgrest["grades"].update(GradeNameUpdatePayload(name = name)) {
             filter {
                 eq("id", id)
                 eq("teacher_id", teacherId)
