@@ -236,6 +236,145 @@ fun AppUpdateSection(modifier: Modifier = Modifier) {
     }
 }
 
+private sealed interface AppUpdatePromptState {
+    data object Hidden : AppUpdatePromptState
+    data class Available(val manifest: AppUpdateManifest) : AppUpdatePromptState
+    data class Downloading(val manifest: AppUpdateManifest) : AppUpdatePromptState
+    data class Ready(val manifest: AppUpdateManifest, val apk: File) : AppUpdatePromptState
+    data class Failed(val manifest: AppUpdateManifest) : AppUpdatePromptState
+}
+
+@Composable
+fun AppUpdateStartupPrompt() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var promptState by remember { mutableStateOf<AppUpdatePromptState>(AppUpdatePromptState.Hidden) }
+    val preferences = remember(context) {
+        context.getSharedPreferences("madar_app_update", Context.MODE_PRIVATE)
+    }
+
+    LaunchedEffect(Unit) {
+        val result = runCatching { AppUpdateRepository.checkForUpdate() }.getOrNull()
+        val manifest = (result as? AppUpdateCheckResult.UpdateAvailable)?.manifest
+        if (manifest != null &&
+            preferences.getInt("deferred_version_code", 0) != manifest.versionCode
+        ) {
+            promptState = AppUpdatePromptState.Available(manifest)
+        }
+    }
+
+    fun defer(manifest: AppUpdateManifest) {
+        preferences.edit()
+            .putInt("deferred_version_code", manifest.versionCode)
+            .apply()
+        promptState = AppUpdatePromptState.Hidden
+    }
+
+    fun beginDownload(manifest: AppUpdateManifest) {
+        scope.launch {
+            promptState = AppUpdatePromptState.Downloading(manifest)
+            promptState = try {
+                AppUpdatePromptState.Ready(
+                    manifest,
+                    AppUpdateRepository.downloadUpdate(context, manifest)
+                )
+            } catch (_: Exception) {
+                AppUpdatePromptState.Failed(manifest)
+            }
+        }
+    }
+
+    when (val current = promptState) {
+        AppUpdatePromptState.Hidden -> Unit
+
+        is AppUpdatePromptState.Available -> {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { defer(current.manifest) },
+                title = { Text("تحديث جديد متاح لمدار") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("الإصدار ${current.manifest.versionName} متاح الآن.")
+                        if (current.manifest.releaseNotes.isNotBlank()) {
+                            Text(current.manifest.releaseNotes)
+                        }
+                        Text(
+                            "يمكنك تنزيل التحديث الآن أو تأجيله. لن يتم تثبيته إلا بموافقتك.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { beginDownload(current.manifest) }
+                    ) { Text("تنزيل التحديث") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { defer(current.manifest) }
+                    ) { Text("لاحقًا") }
+                }
+            )
+        }
+
+        is AppUpdatePromptState.Downloading -> {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {},
+                title = { Text("جارٍ تنزيل تحديث مدار") },
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp))
+                        Text("جارٍ تنزيل الإصدار ${current.manifest.versionName} وفحص سلامة الملف...")
+                    }
+                },
+                confirmButton = {}
+            )
+        }
+
+        is AppUpdatePromptState.Ready -> {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { defer(current.manifest) },
+                title = { Text("التحديث جاهز للتثبيت") },
+                text = { Text("تم تنزيل التحديث والتحقق من الملف. سيعرض أندرويد شاشة التثبيت لتأكيد العملية.") },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            promptState = AppUpdatePromptState.Hidden
+                            launchMadarUpdateInstaller(context, current.apk)
+                        }
+                    ) { Text("تثبيت الآن") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { defer(current.manifest) }
+                    ) { Text("لاحقًا") }
+                }
+            )
+        }
+
+        is AppUpdatePromptState.Failed -> {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { defer(current.manifest) },
+                title = { Text("تعذر إكمال التحديث") },
+                text = { Text("لم يكتمل تنزيل التحديث أو فحصه. تحقق من الإنترنت ثم حاول مرة أخرى.") },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { beginDownload(current.manifest) }
+                    ) { Text("إعادة المحاولة") }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = { defer(current.manifest) }
+                    ) { Text("لاحقًا") }
+                }
+            )
+        }
+    }
+}
+
 private fun launchMadarUpdateInstaller(context: Context, apk: File) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
         !context.packageManager.canRequestPackageInstalls()
