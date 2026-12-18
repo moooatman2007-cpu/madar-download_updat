@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Density
@@ -360,11 +361,14 @@ class TeacherMessagingViewModelAndUiTest {
 
         // 3. The 320dp / large-font layout shows a scrollable inbox; scroll to each card before
         // asserting its content so the test checks semantics rather than viewport placement.
-        composeRule.onNodeWithTag("teacher_message_thread_th-1").performScrollTo()
+        composeRule.onNodeWithTag("teacher_messages_list").performScrollToIndex(0)
+        composeRule.onNodeWithTag("teacher_message_thread_th-1").assertIsDisplayed()
         composeRule.onNodeWithText("أ").assertIsDisplayed()
-        composeRule.onNodeWithTag("teacher_message_thread_th-2").performScrollTo()
+        composeRule.onNodeWithTag("teacher_messages_list").performScrollToIndex(1)
+        composeRule.onNodeWithTag("teacher_message_thread_th-2").assertIsDisplayed()
         composeRule.onNodeWithText("الصف الأول • بدون مجموعة").assertIsDisplayed()
-        composeRule.onNodeWithTag("teacher_message_thread_th-3").performScrollTo()
+        composeRule.onNodeWithTag("teacher_messages_list").performScrollToIndex(2)
+        composeRule.onNodeWithTag("teacher_message_thread_th-3").assertIsDisplayed()
         composeRule.onNodeWithText("مغلقة").assertIsDisplayed()
         composeRule.onNodeWithText("تحديد الكل (4)").assertIsDisplayed()
 
@@ -461,6 +465,10 @@ class TeacherMessagingViewModelAndUiTest {
 
         // Select another open thread (under ALL) and reopen sheet -> draft was cleared after send
         composeRule.onNodeWithTag("teacher_messages_filter_all").performClick()
+        composeRule.waitForIdle()
+        // The inbox keeps its previous LazyColumn scroll position when the modal sheet closes.
+        // Return to the first visible row before interacting with the first thread checkbox.
+        composeRule.onNodeWithTag("teacher_messages_list").performScrollToIndex(0)
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("teacher_message_select_th-1").performClick()
         composeRule.waitForIdle()

@@ -25,6 +25,9 @@ debug.keystore.base64
 service-account*.json
 credentials*.json
 
+# Firebase app configuration is restored from Actions secrets; never commit it.
+**/google-services.json
+
 # Android / Gradle build output
 .gradle/
 **/build/
