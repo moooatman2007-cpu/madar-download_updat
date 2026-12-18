@@ -40,46 +40,37 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      # This repository intentionally does not store google-services.json.
-      # Unit tests and lint never contact Firebase; provide an ephemeral CI-only config
-      # so the Google Services Gradle plugin can generate the required resources.
-      - name: Create CI-only Firebase configuration
+      - name: Validate shared production Firebase configuration
         run: |
-          mkdir -p app
-          cat > app/google-services.json <<'EOF'
-          {
-            "project_info": {
-              "project_number": "000000000000",
-              "project_id": "madar-ci-only",
-              "storage_bucket": "madar-ci-only.invalid"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:000000000000:android:000000000000000000000000",
-                  "android_client_info": {
-                    "package_name": "com.aistudio.studentmanager.xpseeg"
-                  }
-                },
-                "oauth_client": [],
-                "api_key": [
-                  {
-                    "current_key": "CI_ONLY_NOT_A_REAL_FIREBASE_API_KEY"
-                  }
-                ],
-                "services": {
-                  "appinvite_service": {
-                    "other_platform_oauth_client": []
-                  }
-                }
-              }
-            ],
-            "configuration_version": "1"
-          }
-          EOF
+          python3 - <<'PY'
+          import json
+          import pathlib
+          import sys
 
-      # Unit tests and lint must still execute when repository secrets are not set.
-      # verifySupabaseConfig is a separate conditional gate to avoid masking test results.
+          path = pathlib.Path("app/google-services.json")
+          try:
+              config = json.loads(path.read_text(encoding="utf-8"))
+          except Exception as error:
+              print(f"::error::Committed app/google-services.json is invalid: {type(error).__name__}")
+              sys.exit(1)
+
+          expected = {
+              "com.aistudio.studentmanager.xpseeg",
+              "com.aistudio.madarfamily.xqrmkp",
+          }
+          actual = {
+              client.get("client_info", {}).get("android_client_info", {}).get("package_name")
+              for client in config.get("client", [])
+          }
+          if not expected.issubset(actual):
+              print("::error::Firebase config must include both Madar Teacher and Madar Family Android packages.")
+              sys.exit(1)
+          if config.get("project_info", {}).get("project_id") != "modar-f206f":
+              print("::error::Firebase config targets an unexpected Firebase project.")
+              sys.exit(1)
+          print("Shared production Firebase config validated for Madar Teacher and Madar Family.")
+          PY
+
       - name: Android unit tests
         run: |
           chmod +x ./gradlew
@@ -166,41 +157,6 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-
-      - name: Create CI-only Firebase configuration
-        run: |
-          mkdir -p app
-          cat > app/google-services.json <<'EOF'
-          {
-            "project_info": {
-              "project_number": "000000000000",
-              "project_id": "madar-ci-only",
-              "storage_bucket": "madar-ci-only.invalid"
-            },
-            "client": [
-              {
-                "client_info": {
-                  "mobilesdk_app_id": "1:000000000000:android:000000000000000000000000",
-                  "android_client_info": {
-                    "package_name": "com.aistudio.studentmanager.xpseeg"
-                  }
-                },
-                "oauth_client": [],
-                "api_key": [
-                  {
-                    "current_key": "CI_ONLY_NOT_A_REAL_FIREBASE_API_KEY"
-                  }
-                ],
-                "services": {
-                  "appinvite_service": {
-                    "other_platform_oauth_client": []
-                  }
-                }
-              }
-            ],
-            "configuration_version": "1"
-          }
-          EOF
 
       - name: Make Gradle executable
         run: chmod +x ./gradlew
