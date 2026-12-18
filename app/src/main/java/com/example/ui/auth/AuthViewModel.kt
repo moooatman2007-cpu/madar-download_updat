@@ -1062,7 +1062,8 @@ class AuthViewModel @JvmOverloads constructor(
                 _resendAvailableAtMs.value = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
                 if (otpRequest.sent) {
                     _errorMessage.value = null
-                    _successMessage.value = "أرسلنا رمز تأكيد مكوّنًا من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى واتساب. أدخله داخل مدار لتأكيد الحساب."
+                    _successMessage.value = otpRequest.message
+                        ?: "أرسلنا رمز تأكيد مكوّنًا من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى واتساب. أدخله داخل مدار لتأكيد الحساب."
                 } else {
                     _successMessage.value = null
                     _errorMessage.value = otpRequest.message
@@ -1219,7 +1220,7 @@ class AuthViewModel @JvmOverloads constructor(
                 _verificationCode.value = ""
                 _resendAvailableAtMs.value = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
                 if (otpRequest.sent) {
-                    _successMessage.value = "أرسلنا رمز تحقق جديدًا إلى واتساب."
+                    _successMessage.value = otpRequest.message ?: "أرسلنا رمز تحقق جديدًا إلى واتساب."
                 } else {
                     _successMessage.value = null
                     _errorMessage.value = otpRequest.message
