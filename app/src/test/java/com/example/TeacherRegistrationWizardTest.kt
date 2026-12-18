@@ -114,6 +114,13 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
             signInError?.let { throw it }
         }
 
+        override suspend fun signUpWithEmail(
+            email: String,
+            password: String,
+            metadata: SignUpMetadata,
+            redirectUrl: String
+        ) = Unit
+
         override suspend fun requestSignupWhatsAppOtp(
             email: String,
             password: String,
