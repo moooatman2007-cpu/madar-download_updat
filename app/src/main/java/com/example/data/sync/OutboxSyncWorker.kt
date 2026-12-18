@@ -15,6 +15,7 @@ import com.example.core.model.InsertStudentRequest
 import com.example.core.model.LessonSession
 import com.example.core.model.RestoreStudentRequest
 import com.example.core.model.SetGradeMonthlyFeeRpcRequest
+import com.example.core.model.SupabaseMonthlyReportDto
 import com.example.core.model.SoftDeleteStudentRequest
 import com.example.core.model.SupabaseExamDto
 import com.example.core.model.SupabaseGroupDayDto
@@ -33,12 +34,15 @@ import com.example.data.auth.AccountSessionManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.DatabaseProvider
 import com.example.data.local.entity.OutboxEntity
+import com.example.data.local.entity.MonthlyReportEntity
 import com.example.data.local.mapper.toEntity
 import com.example.data.repository.AttendanceRemoteDataSource
 import com.example.data.repository.ExamRemoteDataSource
 import com.example.data.repository.GradeRemoteDataSource
 import com.example.data.repository.GroupRemoteDataSource
 import com.example.data.repository.HomeworkRemoteDataSource
+import com.example.data.repository.MonthlyReportRemoteDataSource
+import com.example.data.repository.SupabaseMonthlyReportRemoteDataSource
 import com.example.data.repository.LessonSessionRemoteDataSource
 import com.example.data.repository.SupabaseLessonSessionRemoteDataSource
 import com.example.data.repository.PaymentRemoteDataSource
@@ -64,7 +68,10 @@ data class OutboxRemoteDependencies(
     val examRemote: ExamRemoteDataSource = SupabaseExamRemoteDataSource(),
     val homeworkRemote: HomeworkRemoteDataSource = SupabaseHomeworkRemoteDataSource(),
     val paymentRemote: PaymentRemoteDataSource = SupabasePaymentRemoteDataSource(),
-    val lessonSessionRemote: LessonSessionRemoteDataSource = SupabaseLessonSessionRemoteDataSource()
+    val lessonSessionRemote: LessonSessionRemoteDataSource = SupabaseLessonSessionRemoteDataSource(),
+    // Constructed only when a report operation is actually dispatched, so tests/offline startup
+    // never instantiate a remote client merely by creating the dependency bundle.
+    val monthlyReportRemote: MonthlyReportRemoteDataSource? = null
 )
 
 data class OutboxSyncReport(
@@ -130,6 +137,7 @@ class OutboxSyncWorker(
                     "HOMEWORK" -> 9
                     "PAYMENT" -> 10
                     "PAYMENT_TRANSACTION" -> 10
+                    "MONTHLY_REPORT" -> 11
                     "GRADE_FEE_APPLY" -> 11
                     else -> 12
                 }
@@ -536,6 +544,33 @@ class OutboxSyncWorker(
                         db.homeworkDao().upsertSingleHomework(updated.toEntity())
                     }
                     "DELETE" -> remotes.homeworkRemote.deleteHomework(teacherId, op.entityId)
+                }
+
+                "MONTHLY_REPORT" -> if (opType == "UPSERT") {
+                    val dto = json.decodeFromString<SupabaseMonthlyReportDto>(op.payload)
+                        .copy(teacherId = teacherId)
+                    val remote = remotes.monthlyReportRemote ?: SupabaseMonthlyReportRemoteDataSource()
+                    // Fetch-before-write makes a retried operation idempotent if the server committed
+                    // an insert but the client lost the response before marking the outbox row synced.
+                    val existing = remote.fetchMonthlyReport(
+                        teacherId = teacherId,
+                        studentId = dto.studentId,
+                        year = dto.year,
+                        month = dto.month
+                    )
+                    val existingId = existing?.id?.takeIf { it.isNotBlank() }
+                    val saved = if (existingId != null) {
+                        remote.updateMonthlyReport(
+                            teacherId = teacherId,
+                            reportId = existingId,
+                            dto = dto.copy(id = existingId)
+                        )
+                    } else {
+                        remote.insertMonthlyReport(dto)
+                    }
+                    db.monthlyReportDao().upsertReport(
+                        MonthlyReportEntity.fromModel(teacherId, saved)
+                    )
                 }
 
                 "PAYMENT_TRANSACTION" -> if (opType == "INSERT") {

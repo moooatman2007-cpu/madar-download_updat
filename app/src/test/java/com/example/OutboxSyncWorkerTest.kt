@@ -18,6 +18,7 @@ import com.example.core.model.HomeworkSubmission
 import com.example.core.model.HomeworkStatus
 import com.example.core.model.InsertStudentRequest
 import com.example.core.model.LessonPayment
+import com.example.core.model.SupabaseMonthlyReportDto
 import com.example.core.model.Recitation
 import com.example.core.model.RestoreStudentRequest
 import com.example.core.model.SetGradeMonthlyFeeRpcRequest
@@ -41,6 +42,7 @@ import com.example.data.repository.ExamRemoteDataSource
 import com.example.data.repository.GradeRemoteDataSource
 import com.example.data.repository.GroupRemoteDataSource
 import com.example.data.repository.HomeworkRemoteDataSource
+import com.example.data.repository.MonthlyReportRemoteDataSource
 import com.example.data.repository.PaymentRemoteDataSource
 import com.example.data.repository.RecitationRemoteDataSource
 import com.example.data.repository.StudentRemoteDataSource
@@ -712,6 +714,106 @@ class OutboxSyncWorkerTest {
         )
         assertEquals(1, pass3.permanentFailureCount)
         assertEquals("FAILED", db.outboxDao().getOperationById("op_apply_fail")?.status)
+    }
+
+    @Test
+    fun monthlyReportOutboxRetriesUseExistingServerRowInsteadOfDuplicating() = runBlocking {
+        var serverRow: SupabaseMonthlyReportDto? = null
+        var insertCalls = 0
+        var updateCalls = 0
+        val monthlyRemote = object : MonthlyReportRemoteDataSource {
+            override suspend fun fetchMonthlyReport(
+                teacherId: String,
+                studentId: String,
+                year: Int,
+                month: Int
+            ): SupabaseMonthlyReportDto? = serverRow
+
+            override suspend fun updateMonthlyReport(
+                teacherId: String,
+                reportId: String,
+                dto: SupabaseMonthlyReportDto
+            ): com.example.core.model.MonthlyReport {
+                updateCalls++
+                val updated = dto.copy(id = reportId, teacherId = teacherId)
+                serverRow = updated
+                return updated.toMonthlyReport()
+            }
+
+            override suspend fun insertMonthlyReport(dto: SupabaseMonthlyReportDto): com.example.core.model.MonthlyReport {
+                insertCalls++
+                val inserted = dto.copy(id = dto.id ?: "server-generated-report-id", teacherId = "teacher_A")
+                serverRow = inserted
+                return inserted.toMonthlyReport()
+            }
+
+            override suspend fun fetchStudentMonthlyPerformance(
+                studentId: String,
+                year: Int,
+                month: Int
+            ) = null
+
+            override suspend fun fetchGradeMonthlyPerformanceList(
+                gradeId: String?,
+                year: Int,
+                month: Int
+            ) = emptyList<com.example.core.model.StudentMonthlyPerformance>()
+        }
+
+        val dto = SupabaseMonthlyReportDto(
+            id = "stable-report-id",
+            teacherId = "teacher_A",
+            studentId = "student_A",
+            year = 2026,
+            month = 12,
+            teacherNote = "ملاحظة محفوظة أوفلاين"
+        )
+        val remotes = buildFakeRemotes().copy(monthlyReportRemote = monthlyRemote)
+
+        db.outboxDao().insertOperation(
+            outbox(
+                id = "monthly-report-first-attempt",
+                op = "UPSERT",
+                entity = "MONTHLY_REPORT",
+                entityId = "student_A::2026::12",
+                createdAt = 100L
+            ).copy(payload = json.encodeToString(dto))
+        )
+
+        val first = OutboxSyncWorker.syncPendingOperations(
+            teacherId = "teacher_A",
+            db = db,
+            remotes = remotes,
+            sessionChecker = { true }
+        )
+        assertEquals(1, first.syncedCount)
+        assertEquals(1, insertCalls)
+        assertEquals(0, updateCalls)
+
+        // A second delivery for the same month must update the found row, not insert a duplicate.
+        db.outboxDao().insertOperation(
+            outbox(
+                id = "monthly-report-retry-after-lost-ack",
+                op = "UPSERT",
+                entity = "MONTHLY_REPORT",
+                entityId = "student_A::2026::12",
+                createdAt = 200L
+            ).copy(payload = json.encodeToString(dto.copy(teacherNote = "ملاحظة أحدث")))
+        )
+        val second = OutboxSyncWorker.syncPendingOperations(
+            teacherId = "teacher_A",
+            db = db,
+            remotes = remotes,
+            sessionChecker = { true }
+        )
+
+        assertEquals(1, second.syncedCount)
+        assertEquals(1, insertCalls)
+        assertEquals(1, updateCalls)
+        val local = db.monthlyReportDao().getReport("teacher_A", "student_A", 2026, 12)
+        assertNotNull(local)
+        assertEquals("ملاحظة أحدث", local?.teacherNote)
+        assertTrue(db.outboxDao().getUnsyncedOperationsForTeacher("teacher_A").isEmpty())
     }
 
     private fun outbox(id: String, op: String, entity: String, entityId: String, createdAt: Long) =

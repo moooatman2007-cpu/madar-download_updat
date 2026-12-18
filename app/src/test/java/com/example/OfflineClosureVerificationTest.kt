@@ -239,6 +239,90 @@ class OfflineClosureVerificationTest {
         assertEquals("ملاحظة محدثة بعد عودة الإنترنت", persisted.first().teacherNote)
     }
 
+    @Test
+    fun monthlyReport_saveOfflinePersistsLocallyAndQueuesSyncAtomically() = runTest {
+        var remoteCalls = 0
+        val remote = object : MonthlyReportRemoteDataSource {
+            override suspend fun fetchMonthlyReport(
+                teacherId: String,
+                studentId: String,
+                year: Int,
+                month: Int
+            ): SupabaseMonthlyReportDto? {
+                remoteCalls++
+                throw IOException("No internet connection")
+            }
+
+            override suspend fun updateMonthlyReport(
+                teacherId: String,
+                reportId: String,
+                dto: SupabaseMonthlyReportDto
+            ): MonthlyReport = throw IOException("No internet connection")
+
+            override suspend fun insertMonthlyReport(dto: SupabaseMonthlyReportDto): MonthlyReport =
+                throw IOException("No internet connection")
+
+            override suspend fun fetchStudentMonthlyPerformance(
+                studentId: String,
+                year: Int,
+                month: Int
+            ): StudentMonthlyPerformance? = null
+
+            override suspend fun fetchGradeMonthlyPerformanceList(
+                gradeId: String?,
+                year: Int,
+                month: Int
+            ): List<StudentMonthlyPerformance> = emptyList()
+        }
+
+        val repo = SupabaseMonthlyReportRepository(
+            remoteDataSource = remote,
+            teacherIdProvider = { "teacher-offline-report" },
+            sessionActiveChecker = { it == "teacher-offline-report" },
+            ioDispatcher = testDispatcher,
+            localDaoProvider = { db.monthlyReportDao() },
+            databaseProvider = { db }
+        )
+
+        val saved = repo.saveOrUpdateMonthlyReport(
+            studentId = "student-offline-report",
+            year = 2026,
+            month = 12,
+            teacherNote = "يحتاج إلى متابعة الحفظ"
+        )
+
+        assertTrue(saved.isSuccess)
+        assertEquals("يحتاج إلى متابعة الحفظ", saved.getOrThrow().teacherNote)
+        assertTrue(saved.getOrThrow().reportId.isNotBlank())
+        assertEquals("Local save must not call Supabase while offline", 0, remoteCalls)
+
+        val cached = db.monthlyReportDao().getReport(
+            "teacher-offline-report",
+            "student-offline-report",
+            2026,
+            12
+        )
+        assertNotNull(cached)
+        assertEquals("يحتاج إلى متابعة الحفظ", cached?.teacherNote)
+        assertEquals(saved.getOrThrow().reportId, cached?.reportId)
+
+        val pending = db.outboxDao().getPendingOperationsForTeacher("teacher-offline-report")
+        assertEquals(1, pending.size)
+        assertEquals("MONTHLY_REPORT", pending.single().entityType)
+        assertEquals("UPSERT", pending.single().operationType)
+        assertEquals("student-offline-report::2026::12", pending.single().entityId)
+
+        val exactOfflineRead = repo.fetchMonthlyReportResult("student-offline-report", 2026, 12)
+        assertTrue(exactOfflineRead.isSuccess)
+        assertEquals("يحتاج إلى متابعة الحفظ", exactOfflineRead.getOrThrow()?.teacherNote)
+        assertEquals("Pending local report must not be overwritten by a server refresh", 0, remoteCalls)
+
+        val allOfflineReports = repo.fetchReportsForStudentResult("student-offline-report")
+        assertTrue(allOfflineReports.isSuccess)
+        assertEquals(1, allOfflineReports.getOrThrow().size)
+        assertEquals("يحتاج إلى متابعة الحفظ", allOfflineReports.getOrThrow().single().teacherNote)
+    }
+
     private class InMemoryTeacherProfileCache : TeacherProfileCache {
         private val map = mutableMapOf<String, Teacher>()
         override fun get(teacherId: String): Teacher? = map[teacherId]
