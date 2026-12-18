@@ -285,7 +285,7 @@ Deno.serve(async (req: Request) => {
     if (teacherError || !teacher || teacherPhone?.local !== phone.local) {
       return reply(403, { ok: false, code: "VERIFICATION_SESSION_INVALID" });
     }
-    existingUserMetadata = verifiedUser.user_metadata ?? {};
+    existingUserMetadata = existing.user_metadata ?? {};
   }
 
   const reservedUserId = isSignup ? existingSignupUserId : userId;
