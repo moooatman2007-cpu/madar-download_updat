@@ -94,8 +94,8 @@ jobs:
             version code, SHA-256 checksums, and update manifest before publishing it to users.
             Once published as latest, Madar Teacher will discover this release in-app.
           files: |
-            release-input/**/*.aab
-            release-input/**/*.apk
+            release-input/Madar-Teacher.aab
+            release-input/Madar-Teacher.apk
             release-input/madar-update.json
             release-input/SHA256SUMS.txt
           fail_on_unmatched_files: true
