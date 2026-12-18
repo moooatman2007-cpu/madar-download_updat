@@ -25,6 +25,8 @@ import com.example.ui.auth.AuthViewModel
 import com.example.ui.auth.RegistrationStep
 import com.example.ui.auth.RegistrationValidators
 import com.example.ui.auth.SignUpMetadata
+import com.example.ui.auth.SignupOtpKind
+import com.example.ui.auth.WhatsAppOtpRequestResult
 import com.example.ui.auth.checkPasswordRequirements
 import com.example.ui.theme.StudentManagerTheme
 import kotlinx.coroutines.CompletableDeferred
@@ -112,12 +114,12 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
             signInError?.let { throw it }
         }
 
-        override suspend fun signUpWithEmail(
+        override suspend fun requestSignupWhatsAppOtp(
             email: String,
             password: String,
             metadata: SignUpMetadata,
             redirectUrl: String
-        ) {
+        ): WhatsAppOtpRequestResult {
             signUpCalls.incrementAndGet()
             signUpGate?.await()
             signUpError?.let { throw it }
@@ -125,6 +127,11 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
             lastSignUpPassword = password
             lastSignUpMetadata = metadata
             lastRedirectUrl = redirectUrl
+            return WhatsAppOtpRequestResult(
+                userId = "teacher-123",
+                sent = true,
+                otpKind = SignupOtpKind.SIGNUP
+            )
         }
 
         override suspend fun signOut() {
