@@ -1,16 +1,26 @@
-# Live Supabase Auth Send Email Hook mirror
+# MADAR Supabase Auth Email Hook
 
-These files mirror the currently deployed `auth-send-email-hook` Edge Function from TeacherHub as observed on 2026-12-18. This is source archiving only; it does not deploy or alter the live function.
+This folder mirrors the deployed auth-send-email-hook Edge Function and contains the reviewed Arabic RTL email templates used by the custom SMTP transport.
 
-## Important release warning
+## Email layouts
 
-The deployed `email.ts` deliberately fails closed unless SMTP settings are present and `EMAIL_TEMPLATES_CONFIRMED=true`. Its subject/body templates are generic placeholders and explicitly require confirmation against the real Dashboard Auth email templates before enabling that flag. Do not set it merely to make signup pass. If the Supabase Auth Send Email Hook is configured to call this function while these prerequisites are not met, Auth email delivery can fail.
+The templates use the Madar visual identity (navy, gold and ivory), responsive table-based markup for common email clients, clear Arabic RTL copy, and a left-to-right OTP block. Separate copy is provided for:
+- New account confirmation (signup)
+- Password recovery (recovery)
+- Invitations (invite)
+- Sign-in, email change and reauthentication
 
-Before enabling or changing the Auth hook:
+The invite and recovery templates show the token when Supabase supplies one and include the signed Supabase verification link when a token hash is present. User-controlled values are HTML-escaped.
+
+## Production safeguards
+
+The deployed hook replaces Supabase's built-in email sender. It deliberately fails closed until all SMTP settings are present and EMAIL_TEMPLATES_CONFIRMED=true. Do not enable that flag simply because these templates have been added to source control.
+
+Before deploying or enabling the hook:
 1. Verify SMTP host/port/user/from and credentials in Supabase secrets.
-2. Replace/confirm all templates against the actual Auth email templates.
-3. Test signup, resend signup OTP, magic link/login, password recovery, reauthentication, and email change in a staging environment.
+2. Confirm the desired expiry and redirect behavior in Supabase Auth settings.
+3. Test signup, resend signup OTP, magic link/login, password recovery, invitation and email change in a staging environment.
 4. Verify the Standard Webhooks signature secret and retry/idempotency behavior.
-5. Only then enable the hook in Auth Hooks settings and run an end-to-end test.
+5. Run a real end-to-end delivery check and confirm inbox placement for each message type.
 
-No secret values are included in this mirror.
+No secret values are included in this folder.

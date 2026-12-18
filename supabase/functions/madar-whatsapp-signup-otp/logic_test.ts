@@ -7,11 +7,17 @@ Deno.test("signup OTP accepts exactly eight numeric digits", () => {
   }
 });
 
-Deno.test("email and WhatsApp render the same supplied OTP", () => {
+Deno.test("email and WhatsApp render the same supplied OTP with branded copy", () => {
   const code = "01234567";
   const email = buildSignupOtpEmail(code, "مدرس مدار");
   const whatsapp = buildWhatsAppOtpText(code);
   if (!email.html.includes(code) || !whatsapp.includes(code)) throw new Error("OTP mismatch");
+  if (!email.html.includes("MADAR") || !email.html.includes("#0f2347") || !email.html.includes("#a97b1e")) {
+    throw new Error("signup email branding missing");
+  }
+  if (!whatsapp.includes("*مدار | MADAR*") || !whatsapp.includes("*تأكيد الحساب*")) {
+    throw new Error("WhatsApp signup branding missing");
+  }
 });
 
 Deno.test("signup email safely escapes user-provided name", () => {

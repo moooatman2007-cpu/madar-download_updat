@@ -2,7 +2,7 @@
 // reproduce the project's real provider and templates. Neither could be read with the
 // available tools, so sending is fail-closed until EMAIL_TEMPLATES_CONFIRMED=true.
 import { SMTPClient } from "https://deno.land/x/denomailer@1.6.0/mod.ts";
-import type { EmailJob } from "./logic.ts";
+import { renderAuthEmail, type EmailJob } from "./logic.ts";
 
 export type EmailEnv = {
   host: string; port: number; user: string; pass: string; secure: boolean;
@@ -25,20 +25,8 @@ export function emailConfigured(e: EmailEnv): boolean {
   return !!(e.host && e.user && e.pass && e.fromEmail && e.templatesConfirmed);
 }
 
-// PLACEHOLDER TEMPLATES: replace with the exact subjects/bodies from Dashboard > Auth > Email
-// Templates BEFORE setting EMAIL_TEMPLATES_CONFIRMED=true. Kept intentionally generic.
-const SUBJECTS: Record<string, string> = {
-  signup: "تأكيد حسابك", magiclink: "رمز تسجيل الدخول", email: "رمز تسجيل الدخول",
-  recovery: "استعادة كلمة المرور", invite: "دعوة", email_change: "تأكيد تغيير البريد",
-  reauthentication: "رمز التأكيد",
-};
-
 export function renderEmail(job: EmailJob, siteUrl: string, redirectTo: string, apiUrl: string) {
-  const link = `${apiUrl}/auth/v1/verify?token=${encodeURIComponent(job.tokenHash)}&type=${encodeURIComponent(job.type)}&redirect_to=${encodeURIComponent(redirectTo || siteUrl)}`;
-  const subject = SUBJECTS[job.type] ?? "إشعار من الحساب";
-  const hasToken = !!job.token;
-  const html = `<div dir="rtl"><h2>${subject}</h2>${hasToken ? `<p>الرمز: <b>${job.token}</b></p>` : ""}${job.tokenHash ? `<p><a href="${link}">اضغط هنا للمتابعة</a></p>` : ""}</div>`;
-  return { subject, html };
+  return renderAuthEmail(job, siteUrl, redirectTo, apiUrl);
 }
 
 export async function sendEmails(

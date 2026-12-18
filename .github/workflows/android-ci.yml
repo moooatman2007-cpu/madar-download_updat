@@ -156,6 +156,7 @@ jobs:
             supabase/functions/madar-whatsapp-signup-otp/index.ts \
             supabase/functions/dispatch-family-notifications/index.ts
           deno test supabase/functions/madar-whatsapp-signup-otp/logic_test.ts
+          deno test supabase/functions/auth-send-email-hook/logic_test.ts
 
       - name: Upload test and lint reports
         if: always()
