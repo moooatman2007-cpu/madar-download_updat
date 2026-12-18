@@ -1,4 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
+import { isSmtpConfigured, sendSignupOtpEmail } from "./email.ts";
+import { buildWhatsAppOtpText } from "./logic.ts";
 
 const SESSION = "madar";
 const OTP_LENGTH = 8;
@@ -144,6 +146,17 @@ Deno.serve(async (req: Request) => {
   const email = safeEmail(body?.email);
   const phone = typeof body?.phone === "string" ? phoneParts(body.phone) : null;
   if (!action || !email || !phone) return reply(400, { ok: false, code: "INVALID_INPUT" });
+
+  // Do not create or rotate a Supabase OTP unless both delivery channels can be attempted.
+  if (!isSmtpConfigured()) {
+    return reply(503, {
+      ok: false,
+      code: "EMAIL_NOT_CONFIGURED",
+      delivery_status: "failed",
+      channels: { email: "not_configured", whatsapp: "not_started" },
+      message: "خدمة البريد الإلكتروني غير مهيأة حاليًا. لم يتم إنشاء رمز جديد. يرجى مراجعة إعدادات البريد.",
+    });
+  }
 
   const isSignup = action === "signup";
   const userId = typeof body?.user_id === "string" ? body.user_id.trim() : "";
@@ -459,75 +472,116 @@ Deno.serve(async (req: Request) => {
 
     await updateAttempt(admin, webhookId, { user_id: actualUserId });
 
-    const message = `رمز تأكيد حسابك في مدار: ${code}\nلا تشارك هذا الرمز مع أي شخص.`;
-    const startedAt = Date.now();
-    let providerMessageId: string | null = null;
-    let sendReason = "WAHA_SEND_FAILED";
-    try {
-      const sendRes = await timedFetch(`${wahaBase}/api/sendText`, {
-        method: "POST",
-        headers: { "X-Api-Key": wahaKey, "Content-Type": "application/json", Accept: "application/json" },
-        body: JSON.stringify({ session: SESSION, chatId, text: message }),
-      }, 12000);
-      if (sendRes.ok) {
+    const recipientName = typeof actual.user_metadata?.full_name === "string"
+      ? actual.user_metadata.full_name
+      : fullName;
+    const deliveryStartedAt = Date.now();
+
+    // Start both providers together with the exact same Supabase-generated OTP.
+    const [emailDelivery, whatsappDelivery] = await Promise.all([
+      sendSignupOtpEmail(email, code, recipientName),
+      (async () => {
+        const startedAt = Date.now();
+        const message = buildWhatsAppOtpText(code);
+        let providerMessageId: string | null = null;
+        let reason = "WAHA_SEND_FAILED";
         try {
-          providerMessageId = messageIdFrom(await sendRes.json());
-          sendReason = providerMessageId ? "SENT" : "WAHA_MESSAGE_ID_MISSING";
-        } catch { sendReason = "WAHA_RESPONSE_INVALID"; }
-      } else {
-        sendReason = `WAHA_SEND_HTTP_${sendRes.status}`;
+          const sendRes = await timedFetch(`${wahaBase}/api/sendText`, {
+            method: "POST",
+            headers: { "X-Api-Key": wahaKey, "Content-Type": "application/json", Accept: "application/json" },
+            body: JSON.stringify({ session: SESSION, chatId, text: message }),
+          }, 12000);
+          if (sendRes.ok) {
+            try {
+              providerMessageId = messageIdFrom(await sendRes.json());
+              reason = providerMessageId ? "SENT" : "WAHA_MESSAGE_ID_MISSING";
+            } catch {
+              reason = "WAHA_RESPONSE_INVALID";
+            }
+          } else {
+            reason = `WAHA_SEND_HTTP_${sendRes.status}`;
+          }
+        } catch (error) {
+          reason = error instanceof DOMException && error.name === "AbortError"
+            ? "WAHA_SEND_TIMEOUT"
+            : "WAHA_SEND_NETWORK";
+        }
+
+        const elapsedMs = Date.now() - startedAt;
+        if (!providerMessageId && chatId) {
+          providerMessageId = await findSentMessage(wahaBase, wahaKey, chatId, message, startedAt);
+          if (providerMessageId) reason = "SENT_RECONCILED";
+        }
+        return { providerMessageId, reason, elapsedMs };
+      })(),
+    ]);
+
+    let whatsappConfirmed = false;
+    let whatsappReason = whatsappDelivery.reason;
+    if (whatsappDelivery.providerMessageId) {
+      try {
+        const { data: completed, error: completeError } = await admin.rpc("complete_madar_otp_send_v1", {
+          p_webhook_id: webhookId,
+          p_provider_message_id: whatsappDelivery.providerMessageId,
+          p_chat_id: chatId,
+          p_waha_ms: whatsappDelivery.elapsedMs,
+        });
+        whatsappConfirmed = !completeError && completed?.ok === true && completed?.ack !== -1;
+        if (!whatsappConfirmed) whatsappReason = "ACK_LINK_PERSISTENCE_FAILED";
+      } catch {
+        whatsappReason = "ACK_LINK_PERSISTENCE_FAILED";
       }
-    } catch (error) {
-      sendReason = error instanceof DOMException && error.name === "AbortError"
-        ? "WAHA_SEND_TIMEOUT"
-        : "WAHA_SEND_NETWORK";
     }
 
-    const elapsedMs = Date.now() - startedAt;
-    if (!providerMessageId && chatId) {
-      providerMessageId = await findSentMessage(wahaBase, wahaKey, chatId, message, startedAt);
-      if (providerMessageId) sendReason = "SENT_RECONCILED";
-    }
-
-    if (!providerMessageId) {
-      await updateAttempt(admin, webhookId, {
-        user_id: actualUserId,
-        chat_id: chatId,
-        whatsapp_status: "failed",
-        whatsapp_reason: sendReason,
-        waha_ms: elapsedMs,
-      });
-      return reply(503, {
-        ok: false,
-        user_id: actualUserId,
-        code: "WHATSAPP_DELIVERY_UNCONFIRMED",
-        otp_kind: responseOtpKind,
-        message: "تعذر تأكيد إرسال الرمز إلى واتساب. أعد الإرسال بعد قليل.",
-      });
-    }
-
-    const { data: completed, error: completeError } = await admin.rpc("complete_madar_otp_send_v1", {
-      p_webhook_id: webhookId,
-      p_provider_message_id: providerMessageId,
-      p_chat_id: chatId,
-      p_waha_ms: elapsedMs,
+    const trackingSaved = await updateAttempt(admin, webhookId, {
+      user_id: actualUserId,
+      email_status: emailDelivery.ok ? "sent" : "failed",
+      email_reason: emailDelivery.reason,
+      email_ms: emailDelivery.elapsedMs,
+      ...(whatsappConfirmed
+        ? {}
+        : {
+            whatsapp_status: "failed",
+            whatsapp_reason: whatsappReason,
+            chat_id: chatId,
+            waha_message_id: whatsappDelivery.providerMessageId,
+            waha_ms: whatsappDelivery.elapsedMs,
+          }),
     });
-    if (completeError || completed?.ok !== true) {
-      await updateAttempt(admin, webhookId, {
-        user_id: actualUserId,
-        chat_id: chatId,
-        waha_message_id: providerMessageId,
-        whatsapp_status: "failed",
-        whatsapp_reason: "ACK_LINK_PERSISTENCE_FAILED",
-        waha_ms: elapsedMs,
-      });
-      console.error("Madar OTP delivery succeeded but ACK linkage could not be saved");
+
+    if (!trackingSaved) {
+      console.error("Madar dual-channel OTP status could not be persisted");
       return reply(503, {
         ok: false,
         user_id: actualUserId,
         code: "DELIVERY_TRACKING_FAILED",
+        delivery_status: "unknown",
+        channels: {
+          email: emailDelivery.ok ? "sent" : "failed",
+          whatsapp: whatsappConfirmed ? "sent" : "failed",
+        },
+        message: "تم تنفيذ محاولات الإرسال لكن تعذر حفظ حالة التسليم. أعد إرسال رمز جديد.",
+      });
+    }
+
+    if (!emailDelivery.ok || !whatsappConfirmed) {
+      const emailState = emailDelivery.ok ? "sent" : "failed";
+      const whatsappState = whatsappConfirmed ? "sent" : "failed";
+      const message = !emailDelivery.ok && !whatsappConfirmed
+        ? "تعذر إرسال رمز التحقق إلى البريد الإلكتروني وواتساب. أعد المحاولة بعد قليل."
+        : !emailDelivery.ok
+        ? "تم إرسال الرمز إلى واتساب، لكن تعذر إرساله إلى البريد الإلكتروني. أعد إرسال رمز جديد للمحاولة على القناتين."
+        : "تم إرسال الرمز إلى البريد الإلكتروني، لكن تعذر تأكيد إرساله إلى واتساب. أعد إرسال رمز جديد للمحاولة على القناتين.";
+      return reply(503, {
+        ok: false,
+        user_id: actualUserId,
+        code: "DUAL_CHANNEL_DELIVERY_FAILED",
+        delivery_status: "partial",
+        channels: { email: emailState, whatsapp: whatsappState },
+        email_reason: emailDelivery.reason,
+        whatsapp_reason: whatsappReason,
         otp_kind: responseOtpKind,
-        message: "تعذر تسجيل متابعة التسليم. أعد المحاولة بعد قليل.",
+        message,
       });
     }
 
@@ -535,10 +589,12 @@ Deno.serve(async (req: Request) => {
       ok: true,
       user_id: actualUserId,
       delivery_status: "sent",
+      channels: { email: "sent", whatsapp: "sent" },
       otp_kind: responseOtpKind,
+      elapsed_ms: Date.now() - deliveryStartedAt,
       message: isSignup
-        ? "تم إرسال رمز تأكيد الحساب إلى واتساب. استخدم كلمة المرور التي سجلت بها هذا الحساب."
-        : "تم إرسال رمز تحقق جديد إلى واتساب.",
+        ? "تم إرسال نفس رمز التحقق المكوّن من 8 أرقام إلى البريد الإلكتروني وواتساب."
+        : "تم إرسال رمز تحقق جديد إلى البريد الإلكتروني وواتساب.",
     });
   } catch (error) {
     await updateAttempt(admin, webhookId, {
