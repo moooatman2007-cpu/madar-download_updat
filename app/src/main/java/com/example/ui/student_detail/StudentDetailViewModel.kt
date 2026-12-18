@@ -504,8 +504,8 @@ class StudentDetailViewModel(
             ).onSuccess {
                 _events.emit(
                     StudentDetailEvent.ShowMessage(
-                        if (shareWithGroup) "تم نشر المادة لطلاب المجموعة المرتبطة."
-                        else "تم نشر المادة في مكتبة الطالب."
+                        if (shareWithGroup) "تم حفظ المادة على الجهاز، وستُنشر لطلاب المجموعة عند عودة الإنترنت."
+                        else "تم حفظ المادة على الجهاز، وستُضاف إلى مكتبة الطالب عند عودة الإنترنت."
                     )
                 )
             }.onFailure { error ->

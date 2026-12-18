@@ -7,6 +7,9 @@ import com.example.core.model.UpdateTeacherRequest
 import com.example.core.model.UpsertTeacherRequest
 import com.example.data.SupabaseClientProvider
 import com.example.data.auth.AccountSessionManager
+import com.example.data.local.DatabaseProvider
+import com.example.data.local.entity.OutboxEntity
+import com.example.data.sync.OutboxSyncScheduler
 import io.github.jan.supabase.SupabaseClient
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.postgrest.postgrest
@@ -31,6 +34,10 @@ import kotlinx.serialization.json.Json
 interface TeacherProfileCache {
     fun get(teacherId: String): Teacher?
     fun save(teacher: Teacher)
+    fun saveAndVerify(teacher: Teacher): Boolean {
+        save(teacher)
+        return get(teacher.id) == teacher
+    }
     fun clear(teacherId: String)
 }
 
@@ -342,78 +349,52 @@ class SupabaseTeacherRepository(
     ): Result<Teacher> = withContext(ioDispatcher) {
         val teacherId = resolveActiveTeacherId()
             ?: return@withContext Result.failure(IllegalStateException("جلسة تسجيل الدخول غير صحيحة أو انتهت."))
-
+        if (!isStillAuthorized(teacherId)) {
+            clearCache()
+            return@withContext Result.failure(IllegalStateException("جلسة تسجيل الدخول غير صحيحة أو انتهت."))
+        }
+        val cache = localCache
+            ?: return@withContext Result.failure(IllegalStateException("التخزين المحلي الآمن لبيانات المدرس غير متاح."))
+        val existing = _currentTeacher.value?.takeIf { it.id == teacherId } ?: cache.get(teacherId)
+            ?: return@withContext Result.failure(IllegalStateException("تعذر تحميل بيانات المدرس المحفوظة على الجهاز. افتح الحساب بالإنترنت مرة واحدة ثم حاول مجددًا."))
+        val updated = existing.copy(
+            fullName = fullName.trim(),
+            phoneNumber = phoneNumber?.ifBlank { null },
+            subject = subject?.ifBlank { null },
+            centerName = centerName?.ifBlank { null },
+            educationalStage = educationalStage?.ifBlank { null },
+            avatarUrl = avatarUrl,
+            subjects = parseTeacherSubjects(subject),
+        )
+        val outboxDao = runCatching { DatabaseProvider.getDatabase().outboxDao() }.getOrNull()
+            ?: return@withContext Result.failure(IllegalStateException("تعذر الوصول إلى سجل المزامنة المحلي."))
+        val now = System.currentTimeMillis()
         try {
-            val user = client.auth.currentUserOrNull()
-            if (!isStillAuthorized(teacherId)) {
-                clearCache()
-                return@withContext Result.failure(IllegalStateException("جلسة تسجيل الدخول غير صحيحة أو انتهت."))
+            if (!cache.saveAndVerify(updated)) {
+                return@withContext Result.failure(IllegalStateException("تعذر حفظ بيانات المدرس في التخزين المحلي الآمن."))
             }
-
-            val updateDto = UpdateTeacherRequest(
-                fullName = fullName,
-                phoneNumber = phoneNumber?.ifBlank { null },
-                subject = subject?.ifBlank { null },
-                centerName = centerName?.ifBlank { null },
-                educationalStage = educationalStage?.ifBlank { null },
-                avatarUrl = avatarUrl
-            )
-
-            try {
-                client.postgrest["teachers"]
-                    .update(updateDto) {
-                        filter {
-                            eq("id", teacherId)
-                        }
-                    }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w("SupabaseTeacherRepo", "Update failed, falling back to upsert: ${e.message}")
-                val upsertDto = UpsertTeacherRequest(
-                    id = teacherId,
-                    email = user?.email ?: _currentTeacher.value?.email ?: "",
-                    fullName = fullName,
-                    phoneNumber = phoneNumber?.ifBlank { null },
-                    subject = subject?.ifBlank { null },
-                    centerName = centerName?.ifBlank { null },
-                    educationalStage = educationalStage?.ifBlank { null },
-                    avatarUrl = avatarUrl
+            outboxDao.insertOperation(
+                OutboxEntity(
+                    id = "TEACHER_PROFILE_UPSERT_$teacherId",
+                    operationType = "UPSERT",
+                    entityType = "TEACHER_PROFILE",
+                    entityId = teacherId,
+                    payload = kotlinx.serialization.json.Json.encodeToString(Teacher.serializer(), updated),
+                    createdAt = now,
+                    status = "PENDING",
+                    teacherId = teacherId,
                 )
-                client.postgrest["teachers"].upsert(upsertDto)
-            }
-
-            if (!isStillAuthorized(teacherId)) {
-                clearCache()
-                return@withContext Result.failure(IllegalStateException("انتهت الجلسة أثناء حفظ البيانات."))
-            }
-
-            val existing = _currentTeacher.value?.takeIf { it.id == teacherId } ?: localCache?.get(teacherId)
-            val updated = Teacher(
-                id = teacherId,
-                email = user?.email ?: existing?.email ?: "",
-                fullName = fullName,
-                phoneNumber = phoneNumber?.ifBlank { null },
-                subject = subject?.ifBlank { null },
-                centerName = centerName?.ifBlank { null },
-                educationalStage = educationalStage?.ifBlank { null },
-                avatarUrl = avatarUrl,
-                themeMode = existing?.themeMode ?: "SYSTEM",
-                accountStatus = existing?.accountStatus ?: "pending",
-                planId = existing?.planId,
-                subscriptionStatus = existing?.subscriptionStatus,
-                subscriptionEndDate = existing?.subscriptionEndDate,
-                subjects = parseTeacherSubjects(subject)
             )
-
-            localCache?.save(updated)
             _currentTeacher.value = updated
+            runCatching { OutboxSyncScheduler.scheduleSync() }
             Result.success(updated)
         } catch (e: CancellationException) {
+            cache.save(existing)
             throw e
         } catch (e: Exception) {
-            SafeSupabaseLogger.logError("SupabaseTeacherRepository", "updateTeacherProfile", e)
-            Result.failure(Exception(e.toArabicErrorMessage()))
+            cache.save(existing)
+            SafeSupabaseLogger.logError("SupabaseTeacherRepository", "queueTeacherProfileUpdate", e)
+            Result.failure(Exception("تعذر حفظ بيانات الحساب محليًا للمزامنة."))
         }
     }
 

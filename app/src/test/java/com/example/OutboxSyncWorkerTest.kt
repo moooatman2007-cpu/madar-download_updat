@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.core.model.ApplyGradeFeeResult
+import com.example.core.model.CreateTeacherLearningMaterialRequest
+import com.example.core.model.HomeworkSubmissionReviewRequest
 import com.example.core.model.ApplyGradeMonthlyFeeToPeriodRpcRequest
 import com.example.core.model.Attendance
 import com.example.core.model.AttendanceStatus
@@ -24,6 +26,7 @@ import com.example.core.model.RestoreStudentRequest
 import com.example.core.model.SetGradeMonthlyFeeRpcRequest
 import com.example.core.model.SoftDeleteStudentRequest
 import com.example.core.model.Student
+import com.example.core.model.Teacher
 import com.example.core.model.SupabaseExamDto
 import com.example.core.model.SupabaseGroupDayDto
 import com.example.core.model.SupabaseGroupDto
@@ -46,6 +49,7 @@ import com.example.data.repository.MonthlyReportRemoteDataSource
 import com.example.data.repository.PaymentRemoteDataSource
 import com.example.data.repository.RecitationRemoteDataSource
 import com.example.data.repository.StudentRemoteDataSource
+import com.example.data.repository.TeacherProfileOutboxRemoteDataSource
 import com.example.data.sync.OutboxRemoteDependencies
 import com.example.data.sync.OutboxSyncWorker
 import kotlinx.coroutines.runBlocking
@@ -818,6 +822,85 @@ class OutboxSyncWorkerTest {
 
     private fun outbox(id: String, op: String, entity: String, entityId: String, createdAt: Long) =
         OutboxEntity(id = id, operationType = op, entityType = entity, entityId = entityId, payload = "{}", createdAt = createdAt, status = "PENDING", teacherId = "teacher_A")
+
+    @Test
+    fun syncsOfflineProfileHomeworkReviewAndLearningMaterialOperations() = runBlocking {
+        val events = mutableListOf<String>()
+        val base = buildFakeRemotes()
+        val homeworkRemote = object : HomeworkRemoteDataSource by base.homeworkRemote {
+            override suspend fun reviewHomeworkSubmission(
+                submissionId: String,
+                score: Double?,
+                maxScore: Double?,
+                feedback: String?,
+                returnToStudent: Boolean,
+            ) {
+                events.add("review:$submissionId:$score:$returnToStudent")
+            }
+
+            override suspend fun createLearningMaterial(request: CreateTeacherLearningMaterialRequest): String {
+                events.add("material:${request.clientRequestId}")
+                return "material-saved"
+            }
+        }
+        val teacher = Teacher(
+            id = "teacher_A",
+            email = "offline@madar.test",
+            fullName = "مدرس دون إنترنت",
+            accountStatus = "active",
+        )
+        val review = HomeworkSubmissionReviewRequest(
+            submissionId = "submission_1",
+            score = 8.0,
+            maxScore = 10.0,
+            feedback = "أحسنت",
+            returnToStudent = false,
+        )
+        val material = CreateTeacherLearningMaterialRequest(
+            clientRequestId = "request-material-1",
+            studentId = "student_1",
+            title = "مراجعة",
+            content = "محتوى المادة",
+            resourceUrl = null,
+            shareWithGroup = true,
+        )
+        db.outboxDao().insertOperations(
+            listOf(
+                outbox("profile-offline", "UPSERT", "TEACHER_PROFILE", "teacher_A", 100L)
+                    .copy(payload = json.encodeToString(teacher)),
+                outbox("review-offline", "REVIEW", "HOMEWORK_SUBMISSION", "submission_1", 200L)
+                    .copy(payload = json.encodeToString(review)),
+                outbox("material-offline", "CREATE", "LEARNING_MATERIAL", material.clientRequestId, 300L)
+                    .copy(payload = json.encodeToString(material)),
+            )
+        )
+        val remotes = base.copy(
+            homeworkRemote = homeworkRemote,
+            teacherProfileRemote = object : TeacherProfileOutboxRemoteDataSource {
+                override suspend fun upsertProfile(teacher: Teacher) {
+                    events.add("profile:${teacher.id}:${teacher.fullName}")
+                }
+            },
+        )
+
+        val report = OutboxSyncWorker.syncPendingOperations(
+            teacherId = "teacher_A",
+            db = db,
+            remotes = remotes,
+            sessionChecker = { true },
+        )
+
+        assertEquals(3, report.syncedCount)
+        assertEquals(0, report.retryableFailureCount)
+        assertEquals(0, report.permanentFailureCount)
+        assertTrue(events.contains("profile:teacher_A:مدرس دون إنترنت"))
+        assertTrue(events.contains("review:submission_1:8.0:false"))
+        assertTrue(events.contains("material:request-material-1"))
+        assertTrue(db.outboxDao().getUnsyncedOperationsForTeacher("teacher_A").isEmpty())
+        assertTrue(listOf("profile-offline", "review-offline", "material-offline").all { id ->
+            db.outboxDao().getOperationById(id)?.status == "SYNCED"
+        })
+    }
 
     private fun buildFakeRemotes(
         log: MutableList<String> = mutableListOf(),

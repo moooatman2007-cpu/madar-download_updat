@@ -16,6 +16,9 @@ import com.example.core.model.LessonSession
 import com.example.core.model.RestoreStudentRequest
 import com.example.core.model.SetGradeMonthlyFeeRpcRequest
 import com.example.core.model.SupabaseMonthlyReportDto
+import com.example.core.model.HomeworkSubmissionReviewRequest
+import com.example.core.model.CreateTeacherLearningMaterialRequest
+import com.example.core.model.Teacher
 import com.example.core.model.SoftDeleteStudentRequest
 import com.example.core.model.SupabaseExamDto
 import com.example.core.model.SupabaseGroupDayDto
@@ -48,6 +51,8 @@ import com.example.data.repository.SupabaseLessonSessionRemoteDataSource
 import com.example.data.repository.PaymentRemoteDataSource
 import com.example.data.repository.RecitationRemoteDataSource
 import com.example.data.repository.StudentRemoteDataSource
+import com.example.data.repository.TeacherProfileOutboxRemoteDataSource
+import com.example.data.repository.SupabaseTeacherProfileOutboxRemoteDataSource
 import com.example.data.repository.SupabaseAttendanceRemoteDataSource
 import com.example.data.repository.SupabaseExamRemoteDataSource
 import com.example.data.repository.SupabaseGradeRemoteDataSource
@@ -71,7 +76,8 @@ data class OutboxRemoteDependencies(
     val lessonSessionRemote: LessonSessionRemoteDataSource = SupabaseLessonSessionRemoteDataSource(),
     // Constructed only when a report operation is actually dispatched, so tests/offline startup
     // never instantiate a remote client merely by creating the dependency bundle.
-    val monthlyReportRemote: MonthlyReportRemoteDataSource? = null
+    val monthlyReportRemote: MonthlyReportRemoteDataSource? = null,
+    val teacherProfileRemote: TeacherProfileOutboxRemoteDataSource? = null
 )
 
 data class OutboxSyncReport(
@@ -125,6 +131,7 @@ class OutboxSyncWorker(
             if (entity == "STUDENT" && (isDelete || isRestore)) return 16
             return if (!isDelete) {
                 when (entity) {
+                    "TEACHER_PROFILE" -> 0
                     "GRADE" -> 1
                     "GRADE_MONTHLY_FEE" -> 2
                     "GROUP" -> 3
@@ -135,6 +142,8 @@ class OutboxSyncWorker(
                     "RECITATION" -> 7
                     "EXAM" -> 8
                     "HOMEWORK" -> 9
+                    "HOMEWORK_SUBMISSION" -> 10
+                    "LEARNING_MATERIAL" -> 11
                     "PAYMENT" -> 10
                     "PAYMENT_TRANSACTION" -> 10
                     "MONTHLY_REPORT" -> 11
@@ -319,6 +328,30 @@ class OutboxSyncWorker(
             val opType = op.operationType.uppercase()
 
             when (entityType) {
+                "TEACHER_PROFILE" -> if (opType == "UPSERT") {
+                    val teacher = json.decodeFromString<Teacher>(op.payload)
+                    require(teacher.id == teacherId) { "Teacher profile outbox tenant mismatch." }
+                    (remotes.teacherProfileRemote ?: SupabaseTeacherProfileOutboxRemoteDataSource()).upsertProfile(teacher)
+                }
+
+                "HOMEWORK_SUBMISSION" -> if (opType == "REVIEW") {
+                    val request = json.decodeFromString<HomeworkSubmissionReviewRequest>(op.payload)
+                    require(request.submissionId == op.entityId) { "Homework review outbox id mismatch." }
+                    remotes.homeworkRemote.reviewHomeworkSubmission(
+                        submissionId = request.submissionId,
+                        score = request.score,
+                        maxScore = request.maxScore,
+                        feedback = request.feedback,
+                        returnToStudent = request.returnToStudent,
+                    )
+                }
+
+                "LEARNING_MATERIAL" -> if (opType == "CREATE") {
+                    val request = json.decodeFromString<CreateTeacherLearningMaterialRequest>(op.payload)
+                    require(request.clientRequestId == op.entityId) { "Learning material outbox id mismatch." }
+                    remotes.homeworkRemote.createLearningMaterial(request)
+                }
+
                 "GRADE" -> when (opType) {
                     "INSERT" -> {
                         val grade = json.decodeFromString<Grade>(op.payload)

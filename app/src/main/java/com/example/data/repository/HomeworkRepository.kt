@@ -25,6 +25,8 @@ interface HomeworkRepository {
     suspend fun updateHomework(homework: Homework): Result<Homework>
     suspend fun deleteHomework(homeworkId: String): Result<Unit>
     suspend fun getHomeworkById(homeworkId: String): Homework?
+    suspend fun refreshHomeworkSubmissionsForTeacher(): Result<List<com.example.core.model.HomeworkSubmission>> = Result.success(emptyList())
+
     suspend fun fetchHomeworkSubmissionsForStudent(studentId: String): Result<List<com.example.core.model.HomeworkSubmission>> =
         Result.success(emptyList())
 

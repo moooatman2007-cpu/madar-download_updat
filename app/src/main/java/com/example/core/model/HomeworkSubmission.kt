@@ -47,6 +47,7 @@ data class HomeworkSubmissionDto(
     )
 }
 
+@Serializable
 data class HomeworkSubmission(
     val id: String,
     val homeworkId: String,
