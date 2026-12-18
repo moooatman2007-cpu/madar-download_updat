@@ -38,6 +38,7 @@ import com.example.data.sync.OutboxOperationUiItem
 import com.example.data.sync.OutboxSyncErrorClassifier
 import com.example.data.sync.OutboxSyncScheduler
 import com.example.data.sync.toSafeUiItem
+import com.example.notifications.LessonReminderScheduler
 import com.example.util.isOfflineOrNetworkError
 import com.example.util.toArabicErrorMessage
 import kotlinx.coroutines.CancellationException
@@ -238,7 +239,7 @@ class HomeViewModel(
                 }
                 val sessionsDeferred = teacher?.id?.takeIf { it.isNotBlank() }?.let { teacherId ->
                     resolvedSessionRepo?.let { repo ->
-                        async { runCatching { repo.refreshSessions(teacherId, today.toString(), today.toString()) } }
+                        async { runCatching { repo.refreshSessions(teacherId, today.toString(), today.plusDays(14).toString()) } }
                     }
                 }
                 val attListDeferred = async { attendanceRepository.refreshAllAttendanceForTeacher() }
@@ -256,6 +257,10 @@ class HomeViewModel(
                 val studentsRes = studentsDeferred.await()
                 val groupsRes = groupsDeferred?.await()
                 sessionsDeferred?.await()
+                // Keep lesson reminders ready even when the teacher never opens the calendar.
+                // Groups and their days are refreshed into Room above; saved future sessions are
+                // fetched for the same 14-day horizon before the scheduler reads the local database.
+                teacher?.id?.takeIf { it.isNotBlank() }?.let(LessonReminderScheduler::scheduleForTeacher)
                 attListDeferred.await()
                 recListDeferred.await()
                 exListDeferred.await()

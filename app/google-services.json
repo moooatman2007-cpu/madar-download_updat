@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "388423342413",
+    "project_id": "modar-f206f",
+    "storage_bucket": "modar-f206f.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:388423342413:android:433e8e484056969e1e7f04",
+        "android_client_info": {
+          "package_name": "com.aistudio.madarfamily.xqrmkp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDaVFO9wYvn9hGeqr3WFea3fme_uSbLLDI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:388423342413:android:7fcd5c945542d03a1e7f04",
+        "android_client_info": {
+          "package_name": "com.aistudio.studentmanager.xpseeg"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDaVFO9wYvn9hGeqr3WFea3fme_uSbLLDI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
