@@ -248,7 +248,8 @@ class AuthViewModel @JvmOverloads constructor(
     private val onActiveTeacherBound: (String) -> Unit = { AccountSessionManager.setActiveTeacherId(it) },
     private val onSignOutSession: suspend () -> Result<Unit> = { AccountSessionManager.logout() },
     private val checkSessionOnInit: Boolean = true,
-    private val offlineSessionStore: LocalOfflineSessionStoreContract = LocalOfflineSessionStore
+    private val offlineSessionStore: LocalOfflineSessionStoreContract = LocalOfflineSessionStore,
+    private val nowMs: () -> Long = { System.currentTimeMillis() }
 ) : ViewModel() {
 
     private val _authState = MutableStateFlow<AuthState>(AuthState.Loading)
@@ -1160,7 +1161,7 @@ class AuthViewModel @JvmOverloads constructor(
                 _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.NONE
                 _passwordRecoveryOtpErrorGeneration.value = 0
                 _passwordRecoveryResendAvailableAtMs.value =
-                    System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                    nowMs() + OtpInputState.RESEND_COOLDOWN_MS
                 // Keep the response neutral so the screen does not reveal whether an email exists.
                 _successMessage.value = "إذا كان البريد مسجلاً في مدار، فستصلك رسالة برمز من ${OtpInputState.DEFAULT_LENGTH} أرقام لاستعادة كلمة المرور."
                 onSuccess?.invoke()
@@ -1227,7 +1228,7 @@ class AuthViewModel @JvmOverloads constructor(
                     }
                     OtpFeedbackKind.RATE_LIMITED -> {
                         _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.RATE_LIMITED
-                        val cooldownUntil = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                        val cooldownUntil = nowMs() + OtpInputState.RESEND_COOLDOWN_MS
                         if (cooldownUntil > _passwordRecoveryResendAvailableAtMs.value) {
                             _passwordRecoveryResendAvailableAtMs.value = cooldownUntil
                         }
@@ -1248,7 +1249,7 @@ class AuthViewModel @JvmOverloads constructor(
 
     fun resendPasswordRecoveryCode() {
         if (_isLoading.value || _passwordRecoveryVerified.value) return
-        if (System.currentTimeMillis() < _passwordRecoveryResendAvailableAtMs.value) return
+        if (nowMs() < _passwordRecoveryResendAvailableAtMs.value) return
 
         val email = _pendingPasswordRecoveryEmail.value?.trim().orEmpty()
         if (email.isBlank()) {
@@ -1269,7 +1270,7 @@ class AuthViewModel @JvmOverloads constructor(
                 )
                 _passwordRecoveryCode.value = ""
                 _passwordRecoveryResendAvailableAtMs.value =
-                    System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                    nowMs() + OtpInputState.RESEND_COOLDOWN_MS
                 _successMessage.value = "إذا كان البريد مسجلاً في مدار، فقد أرسلنا رمز استعادة جديدًا."
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
@@ -1278,7 +1279,7 @@ class AuthViewModel @JvmOverloads constructor(
                     OtpFeedbackKind.RATE_LIMITED -> {
                         _passwordRecoveryOtpFeedbackKind.value = OtpFeedbackKind.RATE_LIMITED
                         _passwordRecoveryResendAvailableAtMs.value =
-                            System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
+                            nowMs() + OtpInputState.RESEND_COOLDOWN_MS
                         _errorMessage.value = "تم تجاوز عدد محاولات الإرسال. انتظر قليلًا ثم حاول مرة أخرى."
                     }
                     OtpFeedbackKind.OFFLINE -> {
