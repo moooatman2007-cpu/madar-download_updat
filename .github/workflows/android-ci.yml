@@ -77,8 +77,8 @@ jobs:
               )
               print(f"::warning::{message}")
               with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
-                  summary.write("### Firebase configuration check skipped\\n\\n")
-                  summary.write(message + "\\n")
+                  summary.write("### Firebase configuration check skipped\n\n")
+                  summary.write(message + "\n")
               sys.exit(0)
 
           try:
