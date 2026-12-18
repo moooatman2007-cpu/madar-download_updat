@@ -122,8 +122,6 @@ $function$;
 
 REVOKE ALL ON FUNCTION private.can_access_teacher_chat_group(uuid, uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION private.is_teacher_for_chat_group(uuid, uuid) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION private.sync_teacher_chat_group_student_link() FROM PUBLIC, anon, authenticated;
-REVOKE ALL ON FUNCTION private.sync_teacher_chat_group_student_account() FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION private.can_access_teacher_chat_group(uuid, uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION private.is_teacher_for_chat_group(uuid, uuid) TO authenticated;
 
@@ -204,6 +202,8 @@ BEGIN
     RETURN NEW;
 END;
 $function$;
+REVOKE ALL ON FUNCTION private.sync_teacher_chat_group_student_link() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION private.sync_teacher_chat_group_student_account() FROM PUBLIC, anon, authenticated;
 
 DROP TRIGGER IF EXISTS teacher_chat_group_student_link_sync ON public.student_teacher_links;
 CREATE TRIGGER teacher_chat_group_student_link_sync
