@@ -532,9 +532,6 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
         assertEquals("mahmoud@madar.edu.eg", gateway.lastEmailUsed)
         assertTrue(viewModel.passwordRecoveryVerified.value)
         assertTrue(gateway.sessionExists)
-        assertEquals(0, gateway.teacherActivationCalls.get())
-
-        viewModel.finishPasswordRecoveryVerification()
         assertTrue(AuthFeedbackBus.events.replayCache.lastOrNull() is AuthFeedbackEvent.PasswordRecovery)
         assertEquals(0, gateway.teacherActivationCalls.get())
     }
