@@ -24,6 +24,15 @@ import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.providers.builtin.Email
 import io.github.jan.supabase.auth.providers.builtin.Phone
 import io.github.jan.supabase.postgrest.postgrest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -121,6 +130,18 @@ data class RegistrationWizardState(
         get() = confirmPassword.isNotEmpty() && password == confirmPassword
 }
 
+enum class SignupOtpKind(val serverValue: String) {
+    SIGNUP("signup"),
+    MAGIC_LINK("magiclink")
+}
+
+data class WhatsAppOtpRequestResult(
+    val userId: String?,
+    val sent: Boolean,
+    val message: String? = null,
+    val otpKind: SignupOtpKind? = null
+)
+
 interface AuthGateway {
     suspend fun awaitInitialization(timeoutMs: Long)
     fun currentSessionExists(): Boolean
@@ -136,7 +157,26 @@ interface AuthGateway {
     )
     suspend fun signOut()
     suspend fun resetPasswordForEmail(email: String, redirectUrl: String)
-    suspend fun verifySignupEmailOtp(email: String, token: String) {
+    suspend fun requestSignupWhatsAppOtp(
+        email: String,
+        password: String,
+        metadata: SignUpMetadata,
+        redirectUrl: String
+    ): WhatsAppOtpRequestResult {
+        throw UnsupportedOperationException("WhatsApp signup OTP is not implemented by this gateway")
+    }
+    suspend fun resendSignupWhatsAppOtp(
+        email: String,
+        userId: String,
+        phone: String
+    ): WhatsAppOtpRequestResult {
+        throw UnsupportedOperationException("WhatsApp OTP resend is not implemented by this gateway")
+    }
+    suspend fun verifySignupEmailOtp(
+        email: String,
+        token: String,
+        otpKind: SignupOtpKind
+    ) {
         throw UnsupportedOperationException("Signup email OTP verification is not implemented by this gateway")
     }
     suspend fun activateTeacherAfterEmailConfirmation() {
@@ -148,6 +188,88 @@ interface AuthGateway {
 }
 
 class SupabaseAuthGateway : AuthGateway {
+    private val whatsappOtpHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private suspend fun requestWhatsAppOtp(payload: JSONObject): WhatsAppOtpRequestResult =
+        withContext(Dispatchers.IO) {
+            val endpoint = SupabaseClientProvider.getEdgeFunctionUrl("madar-whatsapp-signup-otp")
+            val publishableKey = SupabaseClientProvider.getPublishableKey()
+            if (endpoint.isBlank() || publishableKey.isBlank()) {
+                throw IllegalStateException("إعدادات الاتصال بخدمة التحقق غير مكتملة.")
+            }
+
+            val requestBody = payload.toString().toRequestBody(
+                "application/json; charset=utf-8".toMediaType()
+            )
+            val request = Request.Builder()
+                .url(endpoint)
+                .header("apikey", publishableKey)
+                .header("Accept", "application/json")
+                .post(requestBody)
+                .build()
+
+            whatsappOtpHttpClient.newCall(request).execute().use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                val json = runCatching { JSONObject(rawBody) }.getOrNull()
+                val userId = json?.optString("user_id")
+                    ?.takeIf { !it.isNullOrBlank() && it != "null" }
+                val sent = response.isSuccessful && json?.optBoolean("ok", false) == true
+                val rawMessage = json?.optString("message")
+                    ?.takeIf { !it.isNullOrBlank() && it != "null" }
+                val otpKind = when (json?.optString("otp_kind")) {
+                    SignupOtpKind.SIGNUP.serverValue -> SignupOtpKind.SIGNUP
+                    SignupOtpKind.MAGIC_LINK.serverValue -> SignupOtpKind.MAGIC_LINK
+                    else -> null
+                }
+                WhatsAppOtpRequestResult(
+                    userId = userId,
+                    sent = sent,
+                    message = rawMessage ?: if (sent) null else "تعذر إرسال رمز واتساب. حاول مرة أخرى بعد قليل.",
+                    otpKind = otpKind
+                )
+            }
+        }
+
+    override suspend fun requestSignupWhatsAppOtp(
+        email: String,
+        password: String,
+        metadata: SignUpMetadata,
+        redirectUrl: String
+    ): WhatsAppOtpRequestResult {
+        val subjects = JSONArray().apply {
+            metadata.subjects.forEach { put(it) }
+        }
+        val payload = JSONObject()
+            .put("action", SignupOtpKind.SIGNUP.serverValue)
+            .put("email", email)
+            .put("password", password)
+            .put("full_name", metadata.fullName)
+            .put("phone", metadata.phone)
+            .put("educational_stage", metadata.educationalStage)
+            .put("subject", metadata.subject)
+            .put("subjects", subjects)
+            .put("redirect_url", redirectUrl)
+        return requestWhatsAppOtp(payload)
+    }
+
+    override suspend fun resendSignupWhatsAppOtp(
+        email: String,
+        userId: String,
+        phone: String
+    ): WhatsAppOtpRequestResult {
+        val payload = JSONObject()
+            .put("action", "resend")
+            .put("email", email)
+            .put("user_id", userId)
+            .put("phone", phone)
+            .put("redirect_url", "studentmanager://login-callback")
+        val result = requestWhatsAppOtp(payload)
+        return if (result.userId.isNullOrBlank()) result.copy(userId = userId) else result
+    }
     override suspend fun awaitInitialization(timeoutMs: Long) {
         withTimeoutOrNull(timeoutMs) {
             SupabaseClientProvider.client.auth.awaitInitialization()
@@ -201,9 +323,17 @@ class SupabaseAuthGateway : AuthGateway {
         }
     }
 
-    override suspend fun verifySignupEmailOtp(email: String, token: String) {
+    override suspend fun verifySignupEmailOtp(
+        email: String,
+        token: String,
+        otpKind: SignupOtpKind
+    ) {
+        val verifyType = when (otpKind) {
+            SignupOtpKind.SIGNUP -> OtpType.Email.SIGNUP
+            SignupOtpKind.MAGIC_LINK -> OtpType.Email.MAGIC_LINK
+        }
         SupabaseClientProvider.client.auth.verifyEmailOtp(
-            type = OtpType.Email.SIGNUP,
+            type = verifyType,
             email = email,
             token = token
         )
@@ -257,6 +387,11 @@ class AuthViewModel @JvmOverloads constructor(
 
     private val _pendingVerificationEmail = MutableStateFlow<String?>(null)
     val pendingVerificationEmail: StateFlow<String?> = _pendingVerificationEmail.asStateFlow()
+
+    private val _pendingVerificationPhone = MutableStateFlow<String?>(null)
+    val pendingVerificationPhone: StateFlow<String?> = _pendingVerificationPhone.asStateFlow()
+    private var pendingVerificationUserId: String? = null
+    private var pendingSignupOtpKind: SignupOtpKind = SignupOtpKind.SIGNUP
 
     private val _verificationCode = MutableStateFlow("")
     val verificationCode: StateFlow<String> = _verificationCode.asStateFlow()
@@ -898,25 +1033,42 @@ class AuthViewModel @JvmOverloads constructor(
                     subjects = cleanedSubjects
                 )
 
-                authGateway.signUpWithEmail(
+                val otpRequest = authGateway.requestSignupWhatsAppOtp(
                     email = trimmedEmail,
                     password = passwordInput,
                     metadata = metadata,
                     redirectUrl = "studentmanager://login-callback"
                 )
+                val createdUserId = otpRequest.userId?.takeIf { it.isNotBlank() }
+                if (createdUserId == null) {
+                    _errorMessage.value = otpRequest.message
+                        ?: "تعذر إنشاء الحساب. راجع البيانات أو سجّل الدخول إذا كان لديك حساب بالفعل."
+                    return@launch
+                }
 
                 try {
                     authGateway.signOut()
                 } catch (_: Exception) {
-                    // Ignore post-signup cleanup error
+                    // The service creates the unconfirmed user without creating a local session.
                 }
                 _authState.value = AuthState.LoggedOut
+                pendingVerificationUserId = createdUserId
+                pendingSignupOtpKind = otpRequest.otpKind ?: SignupOtpKind.SIGNUP
                 _pendingVerificationEmail.value = trimmedEmail
+                _pendingVerificationPhone.value = phoneResult.normalizedPhone
                 _verificationCode.value = ""
                 _emailVerificationVerified.value = false
                 _otpFeedbackKind.value = OtpFeedbackKind.NONE
                 _resendAvailableAtMs.value = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
-                _successMessage.value = "أرسلنا رمز تحقق من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى بريدك الإلكتروني. أدخله داخل مدار لتأكيد الحساب."
+                if (otpRequest.sent) {
+                    _errorMessage.value = null
+                    _successMessage.value = otpRequest.message
+                        ?: "أرسلنا رمز تأكيد مكوّنًا من ${OtpInputState.DEFAULT_LENGTH} أرقام إلى واتساب. أدخله داخل مدار لتأكيد الحساب."
+                } else {
+                    _successMessage.value = null
+                    _errorMessage.value = otpRequest.message
+                        ?: "تم إنشاء الحساب لكن تعذر إرسال الرمز. اضغط إعادة الإرسال للمحاولة."
+                }
                 onSignUpSuccess()
             } catch (e: Exception) {
                 SafeAuthLogger.logAuthError("AuthViewModel", "signUp", e)
@@ -957,7 +1109,7 @@ class AuthViewModel @JvmOverloads constructor(
         val token = _verificationCode.value
 
         if (email.isBlank()) {
-            _errorMessage.value = "انتهت جلسة تأكيد البريد. أعد إنشاء الحساب أو اطلب رمزًا جديدًا."
+            _errorMessage.value = "انتهت جلسة تأكيد الحساب. أعد إنشاء الحساب أو اطلب رمزًا جديدًا."
             return
         }
         if (!otpAcceptedPendingActivation &&
@@ -974,7 +1126,7 @@ class AuthViewModel @JvmOverloads constructor(
             val otpWasAlreadyAccepted = otpAcceptedPendingActivation
             try {
                 if (!otpAcceptedPendingActivation) {
-                    authGateway.verifySignupEmailOtp(email, token)
+                    authGateway.verifySignupEmailOtp(email, token, pendingSignupOtpKind)
                     otpAcceptedPendingActivation = true
                     _otpActivationPending.value = true
                 }
@@ -982,7 +1134,7 @@ class AuthViewModel @JvmOverloads constructor(
                 authGateway.activateTeacherAfterEmailConfirmation()
 
                 val userId = authGateway.currentUserId()?.takeIf { it.isNotBlank() }
-                    ?: throw IllegalStateException("تم تأكيد البريد لكن جلسة الحساب لم تكتمل. أعد المحاولة.")
+                    ?: throw IllegalStateException("تم تأكيد الحساب لكن جلسة الدخول لم تكتمل. أعد المحاولة.")
                 val verifiedEmail = authGateway.currentUserEmail()?.takeIf { it.isNotBlank() } ?: email
 
                 onActiveTeacherBound(userId)
@@ -997,7 +1149,7 @@ class AuthViewModel @JvmOverloads constructor(
                 verifiedSignupUserId = userId
                 verifiedSignupEmail = verifiedEmail
                 _errorMessage.value = null
-                _successMessage.value = "تم تأكيد بريدك وتفعيل حسابك. جارٍ فتح مدار..."
+                _successMessage.value = "تم تأكيد حسابك وتفعيله. جارٍ فتح مدار..."
                 _otpFeedbackKind.value = OtpFeedbackKind.NONE
                 _emailVerificationVerified.value = true
                 onSuccess()
@@ -1005,13 +1157,13 @@ class AuthViewModel @JvmOverloads constructor(
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 SafeAuthLogger.logAuthError("AuthViewModel", "verifySignupEmailOtpOrActivate", e)
                 if (otpAcceptedPendingActivation || otpWasAlreadyAccepted) {
-                    // The email is already verified and the session must stay alive for retry.
+                    // The Auth OTP is already accepted and the session must stay alive for retry.
                     _otpFeedbackKind.value = if (OtpInputState.classifyError(e) == OtpFeedbackKind.OFFLINE) {
                         OtpFeedbackKind.OFFLINE
                     } else {
                         OtpFeedbackKind.NONE
                     }
-                    _errorMessage.value = "تم تأكيد البريد بالفعل، لكن تعذر تجهيز حسابك الآن. اضغط «إعادة المحاولة» لإكمال الدخول دون إعادة إدخال الرمز."
+                    _errorMessage.value = "تم تأكيد الحساب بالفعل، لكن تعذر تجهيزه الآن. اضغط «إعادة المحاولة» لإكمال الدخول دون إعادة إدخال الرمز."
                 } else {
                     when (OtpInputState.classifyError(e)) {
                         OtpFeedbackKind.OFFLINE -> {
@@ -1047,8 +1199,10 @@ class AuthViewModel @JvmOverloads constructor(
             return
         }
         val email = _pendingVerificationEmail.value?.trim().orEmpty()
-        if (email.isBlank()) {
-            _errorMessage.value = "لا يوجد بريد إلكتروني ينتظر التأكيد."
+        val phone = _pendingVerificationPhone.value?.trim().orEmpty()
+        val userId = pendingVerificationUserId.orEmpty()
+        if (email.isBlank() || phone.isBlank() || userId.isBlank()) {
+            _errorMessage.value = "انتهت جلسة التحقق. ابدأ التسجيل مرة أخرى."
             return
         }
 
@@ -1057,13 +1211,24 @@ class AuthViewModel @JvmOverloads constructor(
         _otpFeedbackKind.value = OtpFeedbackKind.NONE
         viewModelScope.launch {
             try {
-                authGateway.resendSignupEmailOtp(email)
+                val otpRequest = authGateway.resendSignupWhatsAppOtp(
+                    email = email,
+                    userId = userId,
+                    phone = phone
+                )
+                otpRequest.otpKind?.let { pendingSignupOtpKind = it }
                 _verificationCode.value = ""
                 _resendAvailableAtMs.value = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
-                _successMessage.value = "أرسلنا رمز تحقق جديدًا إلى بريدك الإلكتروني."
+                if (otpRequest.sent) {
+                    _successMessage.value = otpRequest.message ?: "أرسلنا رمز تحقق جديدًا إلى واتساب."
+                } else {
+                    _successMessage.value = null
+                    _errorMessage.value = otpRequest.message
+                        ?: "تعذر إرسال الرمز. حاول مرة أخرى بعد قليل."
+                }
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                SafeAuthLogger.logAuthError("AuthViewModel", "resendSignupEmailOtp", e)
+                SafeAuthLogger.logAuthError("AuthViewModel", "resendSignupWhatsAppOtp", e)
                 if (OtpInputState.classifyError(e) == OtpFeedbackKind.RATE_LIMITED) {
                     _otpFeedbackKind.value = OtpFeedbackKind.RATE_LIMITED
                     val cooldownUntil = System.currentTimeMillis() + OtpInputState.RESEND_COOLDOWN_MS
@@ -1089,6 +1254,9 @@ class AuthViewModel @JvmOverloads constructor(
         val email = verifiedSignupEmail
         _emailVerificationVerified.value = false
         _pendingVerificationEmail.value = null
+        _pendingVerificationPhone.value = null
+        pendingVerificationUserId = null
+        pendingSignupOtpKind = SignupOtpKind.SIGNUP
         _verificationCode.value = ""
         _otpFeedbackKind.value = OtpFeedbackKind.NONE
         _resendAvailableAtMs.value = 0L
@@ -1102,7 +1270,7 @@ class AuthViewModel @JvmOverloads constructor(
             _successMessage.value = "تم تفعيل حسابك بنجاح."
         } else {
             _authState.value = AuthState.LoggedOut
-            _errorMessage.value = "تم التحقق من البريد لكن لم تكتمل جلسة الدخول. سجّل الدخول مرة أخرى."
+            _errorMessage.value = "تم التحقق من الحساب لكن لم تكتمل جلسة الدخول. سجّل الدخول مرة أخرى."
         }
     }
 

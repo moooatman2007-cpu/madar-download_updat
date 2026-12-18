@@ -51,6 +51,13 @@ internal object OtpInputState {
         return "$maskedLocal@$domain"
     }
 
+    fun maskPhone(phone: String): String {
+        val digits = normalize(phone, maxLength = 20)
+        if (digits.length < 7) return "••••"
+        val hiddenCount = (digits.length - 6).coerceAtMost(8)
+        return "${digits.take(3)}${"•".repeat(hiddenCount)}${digits.takeLast(3)}"
+    }
+
     fun classifyError(error: Throwable): OtpFeedbackKind {
         if (error.isOfflineOrNetworkError()) return OtpFeedbackKind.OFFLINE
         val message = error.message.orEmpty().lowercase()

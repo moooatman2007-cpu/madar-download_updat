@@ -10,6 +10,8 @@ import com.example.ui.auth.AuthState
 import com.example.ui.auth.AuthViewModel
 import com.example.ui.auth.OtpInputState
 import com.example.ui.auth.SignUpMetadata
+import com.example.ui.auth.SignupOtpKind
+import com.example.ui.auth.WhatsAppOtpRequestResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -39,13 +41,19 @@ class EmailSignupOtpTest {
 
     private class RecordingAuthGateway : AuthGateway {
         val signUpCalls = AtomicInteger()
+        val whatsappSignupCalls = AtomicInteger()
         val verifyCalls = AtomicInteger()
         val resendCalls = AtomicInteger()
+        val whatsappResendCalls = AtomicInteger()
         val signOutCalls = AtomicInteger()
         val activationCalls = AtomicInteger()
         var verifiedEmail: String? = null
         var verifiedToken: String? = null
         var resentEmail: String? = null
+        var verifiedOtpKind: SignupOtpKind? = null
+        var requestedPhone: String? = null
+        var signupOtpResult = WhatsAppOtpRequestResult("teacher-verified-id", sent = true, otpKind = SignupOtpKind.SIGNUP)
+        var resendOtpResult = WhatsAppOtpRequestResult("teacher-verified-id", sent = true, otpKind = SignupOtpKind.MAGIC_LINK)
         var verifyFailure: Throwable? = null
         var activationFailure: Throwable? = null
         private var sessionCreated = false
@@ -69,10 +77,37 @@ class EmailSignupOtpTest {
         }
         override suspend fun resetPasswordForEmail(email: String, redirectUrl: String) = Unit
 
-        override suspend fun verifySignupEmailOtp(email: String, token: String) {
+        override suspend fun requestSignupWhatsAppOtp(
+            email: String,
+            password: String,
+            metadata: SignUpMetadata,
+            redirectUrl: String
+        ): WhatsAppOtpRequestResult {
+            whatsappSignupCalls.incrementAndGet()
+            requestedPhone = metadata.phone
+            return signupOtpResult
+        }
+
+        override suspend fun resendSignupWhatsAppOtp(
+            email: String,
+            userId: String,
+            phone: String
+        ): WhatsAppOtpRequestResult {
+            whatsappResendCalls.incrementAndGet()
+            resentEmail = email
+            requestedPhone = phone
+            return resendOtpResult
+        }
+
+        override suspend fun verifySignupEmailOtp(
+            email: String,
+            token: String,
+            otpKind: SignupOtpKind
+        ) {
             verifyCalls.incrementAndGet()
             verifiedEmail = email
             verifiedToken = token
+            verifiedOtpKind = otpKind
             verifyFailure?.let { throw it }
             sessionCreated = true
         }
@@ -189,13 +224,39 @@ class EmailSignupOtpTest {
         viewModel.submitRegistration { callbackCount++ }
         advanceUntilIdle()
 
-        assertEquals(1, gateway.signUpCalls.get())
+        assertEquals(1, gateway.whatsappSignupCalls.get())
         assertEquals(1, callbackCount)
         assertEquals("teacher@madar.app", viewModel.pendingVerificationEmail.value)
+        assertEquals("01012345678", viewModel.pendingVerificationPhone.value)
+        assertEquals("01012345678", gateway.requestedPhone)
         assertEquals("", viewModel.verificationCode.value)
         assertEquals(AuthState.LoggedOut, viewModel.authState.value)
         assertTrue(viewModel.successMessage.value.orEmpty().contains("8 أرقام"))
+        assertTrue(viewModel.successMessage.value.orEmpty().contains("واتساب"))
         assertTrue(viewModel.resendAvailableAtMs.value > System.currentTimeMillis())
+    }
+
+    @Test
+    fun `signup send failure still keeps user verification state for resend`() = runTest(dispatcher) {
+        val gateway = RecordingAuthGateway().apply {
+            signupOtpResult = WhatsAppOtpRequestResult(
+                userId = "teacher-verified-id",
+                sent = false,
+                message = "تعذر إرسال الرمز. أعد الإرسال.",
+                otpKind = SignupOtpKind.SIGNUP
+            )
+        }
+        val viewModel = buildViewModel(gateway)
+        var callbackCount = 0
+        prepareSignup(viewModel)
+        viewModel.submitRegistration { callbackCount++ }
+        advanceUntilIdle()
+
+        assertEquals(1, callbackCount)
+        assertEquals("teacher@madar.app", viewModel.pendingVerificationEmail.value)
+        assertEquals("01012345678", viewModel.pendingVerificationPhone.value)
+        assertTrue(viewModel.errorMessage.value.orEmpty().contains("تعذر إرسال الرمز"))
+        assertEquals(AuthState.LoggedOut, viewModel.authState.value)
     }
 
     @Test
@@ -221,6 +282,7 @@ class EmailSignupOtpTest {
         assertEquals(1, gateway.verifyCalls.get())
         assertEquals("teacher@madar.app", gateway.verifiedEmail)
         assertEquals("12345678", gateway.verifiedToken)
+        assertEquals(SignupOtpKind.SIGNUP, gateway.verifiedOtpKind)
         assertEquals(1, gateway.activationCalls.get())
         // signUp intentionally clears any previous session before and after creating the account;
         // OTP verification itself must not issue another sign-out or tear down the accepted session.
@@ -259,7 +321,7 @@ class EmailSignupOtpTest {
         assertEquals("12345678", viewModel.verificationCode.value)
         assertFalse(viewModel.emailVerificationVerified.value)
         assertTrue(viewModel.otpActivationPending.value)
-        assertTrue(viewModel.errorMessage.value.orEmpty().contains("تم تأكيد البريد بالفعل"))
+        assertTrue(viewModel.errorMessage.value.orEmpty().contains("تم تأكيد الحساب بالفعل"))
 
         gateway.activationFailure = null
         viewModel.verifySignupEmail {}
@@ -367,7 +429,7 @@ class EmailSignupOtpTest {
         viewModel.resendSignupVerificationCode()
         advanceUntilIdle()
 
-        assertEquals(0, gateway.resendCalls.get())
+        assertEquals(0, gateway.whatsappResendCalls.get())
     }
 
     @Test
@@ -393,6 +455,7 @@ class EmailSignupOtpTest {
         viewModel.finishSignupEmailVerification()
 
         assertNull(viewModel.pendingVerificationEmail.value)
+        assertNull(viewModel.pendingVerificationPhone.value)
         assertEquals("", viewModel.verificationCode.value)
         assertFalse(viewModel.emailVerificationVerified.value)
         assertTrue(viewModel.successMessage.value.orEmpty().contains("تفعيل حسابك"))

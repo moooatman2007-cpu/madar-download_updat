@@ -220,14 +220,6 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ ok: false, error: "Server misconfiguration" }, 500);
   }
 
-  // PATCH 1a: Fail-closed — reject ALL requests if WAHA_WEBHOOK_SECRET is not configured.
-  // Previously: the block was entered only when webhookSecret was present, meaning
-  // a missing secret would skip verification entirely and accept any request.
-  if (!webhookSecret || !webhookSecret.trim()) {
-    console.error("waha-webhook: WAHA_WEBHOOK_SECRET is not configured — rejecting request");
-    return jsonResponse({ ok: false, error: "Server misconfiguration" }, 500);
-  }
-
   const supabase = createClient(supabaseUrl, serviceRoleKey, {
     auth: {
       persistSession: false,
@@ -236,13 +228,34 @@ Deno.serve(async (req: Request) => {
   });
 
   try {
-    // 4. Read raw request body for HMAC verification & JSON parsing
+    // 4. Read and parse the payload only to select the correct isolated HMAC secret.
+    // The raw body is still what gets signed and verified; no payload content is logged.
     const rawBody = await req.text();
     if (!rawBody) {
       return jsonResponse({ ok: false, error: "Empty request body" }, 400);
     }
 
-    // 5. HMAC Signature Verification — always required (secret presence already checked above)
+    let body: any;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return jsonResponse({ ok: false, error: "Invalid JSON payload" }, 400);
+    }
+
+    const incomingSessionName =
+      typeof body?.session === "string" ? body.session.trim() : "";
+    const requestWebhookSecret = incomingSessionName === "madar"
+      ? Deno.env.get("WAHA_MADAR_WEBHOOK_SECRET")
+      : webhookSecret;
+
+    if (!requestWebhookSecret || !requestWebhookSecret.trim()) {
+      console.error(incomingSessionName === "madar"
+        ? "waha-webhook: dedicated madar HMAC secret is not configured"
+        : "waha-webhook: teacher HMAC secret is not configured");
+      return jsonResponse({ ok: false, error: "Server misconfiguration" }, 500);
+    }
+
+    // 5. HMAC Signature Verification — secret is selected strictly by session.
     const signatureHeader =
       req.headers.get("X-Webhook-Hmac") ||
       req.headers.get("X-Hub-Signature") ||
@@ -273,7 +286,7 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: false, error: "Unrecognized webhook signature format" }, 401);
     }
 
-    const computedHex = await computeHmacHex(webhookSecret.trim(), rawBody, hash);
+    const computedHex = await computeHmacHex(requestWebhookSecret.trim(), rawBody, hash);
 
     if (!timingSafeEqual(computedHex, cleanSig)) {
       console.warn("WAHA webhook rejected: invalid signature", {
@@ -281,14 +294,6 @@ Deno.serve(async (req: Request) => {
         sig_length: cleanSig.length,
       });
       return jsonResponse({ ok: false, error: "Invalid webhook signature" }, 401);
-    }
-
-    // 6. Parse JSON Body
-    let body: any;
-    try {
-      body = JSON.parse(rawBody);
-    } catch {
-      return jsonResponse({ ok: false, error: "Invalid JSON payload" }, 400);
     }
 
     // 7. Event Validation
@@ -321,6 +326,7 @@ Deno.serve(async (req: Request) => {
 
       const providerMessageId =
         typeof payload.id === "string" ? payload.id.trim() :
+        typeof payload.id?._serialized === "string" ? payload.id._serialized.trim() :
         typeof payload?._serialized === "string" ? payload._serialized.trim() : "";
       const ack = Number(payload.ack);
       if (!providerMessageId || !Number.isInteger(ack) || ack < -1 || ack > 4) {
@@ -336,6 +342,38 @@ Deno.serve(async (req: Request) => {
         4: "PLAYED",
       };
       const ackName = ackNames[ack];
+
+      // Dedicated shared OTP session: never create or impersonate a teacher session.
+      // Match only the exact WAHA message ID stored by the authenticated OTP flow.
+      // Dedicated shared OTP session: buffer early ACKs until the OTP message ID
+      // has been persisted. This path never reads or writes teacher session records.
+      if (sessionName === "madar") {
+        const { data: otpAckResult, error: otpAckError } = await supabase.rpc(
+          "record_madar_otp_ack_v1",
+          {
+            p_provider_message_id: providerMessageId,
+            p_ack: ack,
+            p_ack_name: ackName,
+          },
+        );
+
+        if (otpAckError) {
+          console.error("WAHA OTP ACK persistence failed:", otpAckError.message);
+          return jsonResponse({ ok: false, error: "OTP acknowledgement persistence failed" }, 503);
+        }
+
+        return jsonResponse({
+          ok: true,
+          processed: otpAckResult?.processed ?? false,
+          unmatched: otpAckResult?.unmatched ?? false,
+          buffered: otpAckResult?.buffered ?? false,
+          event: "message.ack",
+          session: "madar",
+          ack,
+          ack_name: ackName,
+          matched_attempts: otpAckResult?.matched_attempts ?? 0,
+        });
+      }
 
       // Verify that the session exists before writing. Unknown session events are
       // harmless; database transport failures return 503 so WAHA can retry.
