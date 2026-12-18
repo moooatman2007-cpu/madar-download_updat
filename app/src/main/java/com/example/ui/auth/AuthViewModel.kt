@@ -1214,6 +1214,9 @@ class AuthViewModel @JvmOverloads constructor(
                 authGateway.verifyPasswordRecoveryOtp(email, token)
                 _passwordRecoveryVerified.value = true
                 _successMessage.value = "تم التحقق من الرمز. جارٍ فتح شاشة تعيين كلمة المرور الجديدة."
+                // Navigate immediately after the recovery session exists, matching the
+                // existing deep-link recovery route and avoiding an auth-state redirect race.
+                AuthFeedbackBus.emitPasswordRecovery()
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 SafeAuthLogger.logAuthError("AuthViewModel", "verifyPasswordRecoveryOtp", e)
@@ -1293,11 +1296,6 @@ class AuthViewModel @JvmOverloads constructor(
                 _isLoading.value = false
             }
         }
-    }
-
-    fun finishPasswordRecoveryVerification() {
-        if (!_passwordRecoveryVerified.value) return
-        AuthFeedbackBus.emitPasswordRecovery()
     }
 
     fun clearPasswordRecoveryState() {
