@@ -85,7 +85,7 @@ class TeacherChatGroupsRepository {
         return client.postgrest.rpc(
             function = "get_teacher_chat_group_settings",
             parameters = buildJsonObject { put("p_group_id", groupId) },
-        ).decodeSingle()
+        ).decodeSingle<TeacherChatGroupSettingsDto>()
     }
 
     suspend fun addMembers(groupId: String, studentIds: List<String>): Int {
