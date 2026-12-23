@@ -22,6 +22,13 @@ data class TeacherChatGroupDto(
     @SerialName("last_message_at") val lastMessageAt: String? = null,
     @SerialName("source_group_id") val sourceGroupId: String? = null,
     @SerialName("is_archived") val isArchived: Boolean = false,
+)
+
+@Serializable
+data class TeacherChatGroupSettingsDto(
+    val name: String,
+    val description: String? = null,
+    @SerialName("posting_policy") val postingPolicy: String = "ALL_MEMBERS",
     @SerialName("members_can_add") val membersCanAdd: Boolean = false,
 )
 
@@ -67,9 +74,18 @@ class TeacherChatGroupsRepository {
         requireTeacherId()
         requireUuid(groupId)
         return client.postgrest.rpc(
-            function = "get_teacher_chat_group_members",
+            function = "get_teacher_chat_group_members_with_roles",
             parameters = buildJsonObject { put("p_group_id", groupId) },
         ).decodeList()
+    }
+
+    suspend fun getSettings(groupId: String): TeacherChatGroupSettingsDto {
+        requireTeacherId()
+        requireUuid(groupId)
+        return client.postgrest.rpc(
+            function = "get_teacher_chat_group_settings",
+            parameters = buildJsonObject { put("p_group_id", groupId) },
+        ).decodeSingle()
     }
 
     suspend fun addMembers(groupId: String, studentIds: List<String>): Int {
