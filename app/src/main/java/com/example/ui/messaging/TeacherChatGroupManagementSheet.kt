@@ -101,18 +101,19 @@ internal fun TeacherChatGroupManagementSheet(
                 val loadedGroup = repository.getGroups().firstOrNull { it.groupId == groupId }
                     ?: throw NoSuchElementException("المجموعة غير موجودة أو تم أرشفتها.")
                 val loadedMembers = repository.getMembers(groupId)
+                val loadedSettings = repository.getSettings(groupId)
                 val loadedStudents = RepositoryProvider.studentRepository.getStudents().first()
                     .filter { it.teacherId == teacherId && it.deletedAt == null }
                     .distinctBy { it.studentId }
-                Triple(loadedGroup, loadedMembers, loadedStudents)
+                Triple(loadedGroup, loadedMembers, loadedStudents) to loadedSettings
             }.onSuccess { result ->
-                group = result.first
-                members = result.second
-                students = result.third
-                name = result.first.name
-                description = result.first.description.orEmpty()
-                teacherOnly = result.first.postingPolicy == "TEACHER_ONLY"
-                membersCanAdd = result.first.membersCanAdd
+                group = result.first.first
+                members = result.first.second
+                students = result.first.third
+                name = result.second.name
+                description = result.second.description.orEmpty()
+                teacherOnly = result.second.postingPolicy == "TEACHER_ONLY"
+                membersCanAdd = result.second.membersCanAdd
             }.onFailure {
                 error = it.message ?: "تعذر تحميل معلومات المجموعة."
             }
