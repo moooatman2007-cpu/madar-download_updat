@@ -178,7 +178,7 @@ internal fun TeacherChatGroupManagementSheet(
                         Column(Modifier.weight(1f)) {
                             Text("معلومات المجموعة", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Text(
-                                "\${members.size} عضو • أنت مدير المجموعة",
+                                "${members.size} عضو • أنت مدير المجموعة",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -391,7 +391,7 @@ internal fun TeacherChatGroupManagementSheet(
             onDismissRequest = { if (!isRemovingMember) memberToRemove = null },
             title = { Text("حذف عضو من المجموعة؟", fontWeight = FontWeight.Bold) },
             text = {
-                Text("سيتم إزالة \${member.studentName} من هذه المحادثة فقط. لن يتم حذف الطالب أو سجله الدراسي.")
+                Text("سيتم إزالة ${member.studentName} من هذه المحادثة فقط. لن يتم حذف الطالب أو سجله الدراسي.")
             },
             confirmButton = {
                 Button(
@@ -487,7 +487,7 @@ private fun TeacherChatGroupMemberRow(
                         }
                     }
                 }
-                Text("كود الطالب: \${member.studentCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("كود الطالب: ${member.studentCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     if (member.hasFamilyAccount) "حساب مدار فاميلي مرتبط" else "لم يربط حساب مدار فاميلي بعد",
                     style = MaterialTheme.typography.labelSmall,
@@ -556,7 +556,7 @@ private fun AddTeacherChatGroupMembersDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("\${selectedIds.size} طالب محدد", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                    Text("${selectedIds.size} طالب محدد", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = {
@@ -596,7 +596,7 @@ private fun AddTeacherChatGroupMembersDialog(
                                 )
                                 Column(Modifier.weight(1f)) {
                                     Text(student.fullName, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("كود \${student.studentCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("كود ${student.studentCode}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -613,7 +613,7 @@ private fun AddTeacherChatGroupMembersDialog(
                     CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(8.dp))
                 }
-                Text("إضافة (\${selectedIds.size})")
+                Text("إضافة (${selectedIds.size})")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss, enabled = !isSaving) { Text("إلغاء") } },
