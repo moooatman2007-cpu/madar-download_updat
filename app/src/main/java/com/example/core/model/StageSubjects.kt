@@ -291,7 +291,7 @@ object StageSubjectCatalog {
         SubjectOption(
             id = "الإحصاء",
             name = "الإحصاء",
-            subtitle = "الصف الثالث — مسار الآداب والفنون، ومسار الأعمال",
+            subtitle = "الصف الثالث — مسار الآداب والفنون",
             iconType = SubjectIconType.MATH
         ),
         SubjectOption(
