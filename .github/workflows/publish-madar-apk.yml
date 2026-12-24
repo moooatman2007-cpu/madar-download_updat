@@ -91,7 +91,7 @@ jobs:
           actual_hash = hashlib.sha256(apk.read_bytes()).hexdigest()
           if manifest.get("packageName") != "com.aistudio.studentmanager.xpseeg":
               raise SystemExit("Update manifest package name is invalid.")
-          if not isinstance(manifest.get("versionCode"), int) or manifest["versionCode"] <= 202612101:
+          if not isinstance(manifest.get("versionCode"), int) or manifest["versionCode"] <= 202612102:
               raise SystemExit("Update manifest versionCode is missing or invalid.")
           if manifest.get("apkUrl") != "https://github.com/moooatman2007-cpu/madar-download_updat/releases/latest/download/Madar-Teacher.apk":
               raise SystemExit("Update manifest download URL is invalid.")
