@@ -35,6 +35,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,7 +53,9 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +67,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.core.model.Grade
+import com.example.core.model.EducationalStages
+import com.example.core.model.EgyptianBaccalaureateCatalog
 import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
 import com.example.ui.theme.DangerRed
@@ -79,6 +85,7 @@ fun GradesScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
+    var baccalaureatePresetsExpanded by remember { mutableStateOf(false) }
 
     BackHandler {
         when {
@@ -312,6 +319,82 @@ fun GradesScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)) {
+                    if (uiState.educationalStage == EducationalStages.SECONDARY) {
+                        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing8)) {
+                            Text(
+                                text = "قوالب البكالوريا المصرية",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "اختَر الصف الثاني أو الثالث والمسار، وسيُضاف كصف مستقل يمكن ربط الطلاب والمجموعات والتقارير به.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Box {
+                                OutlinedButton(
+                                    onClick = { baccalaureatePresetsExpanded = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("baccalaureate_grade_preset_picker")
+                                ) {
+                                    Text("اختيار الصف والمسار")
+                                }
+                                DropdownMenu(
+                                    expanded = baccalaureatePresetsExpanded,
+                                    onDismissRequest = { baccalaureatePresetsExpanded = false }
+                                ) {
+                                    EgyptianBaccalaureateCatalog.gradePresets.forEach { preset ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(
+                                                        text = preset.pickerLabel,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                                    )
+                                                    Text(
+                                                        text = preset.trackName,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            },
+                                            onClick = {
+                                                viewModel.onGradeNameChange(preset.gradeName)
+                                                baccalaureatePresetsExpanded = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            EgyptianBaccalaureateCatalog.gradePresets
+                                .firstOrNull { it.gradeName == uiState.gradeNameInput }
+                                ?.let { preset ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "مواد هذا الصف والمسار",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                            Text(
+                                                text = preset.subjectsSummary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
+                                    }
+                                }
+                        }
+                    }
+
                     OutlinedTextField(
                         value = uiState.gradeNameInput,
                         onValueChange = viewModel::onGradeNameChange,

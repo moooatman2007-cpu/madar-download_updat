@@ -220,6 +220,97 @@ object StageSubjectCatalog {
             id = "علم النفس والاجتماع",
             name = "علم النفس والاجتماع",
             iconType = SubjectIconType.PSYCHOLOGY
+        ),
+        // Egyptian Baccalaureate subjects (Ministerial Decision 156/2026).
+        SubjectOption(
+            id = "التاريخ المصري",
+            name = "التاريخ المصري",
+            subtitle = "مادة مشتركة في الصف الثاني بكالوريا",
+            iconType = SubjectIconType.HISTORY
+        ),
+        SubjectOption(
+            id = "البرمجة والذكاء الاصطناعي",
+            name = "البرمجة والذكاء الاصطناعي",
+            subtitle = "الصف الثاني — مسار الهندسة وعلوم الحاسب",
+            iconType = SubjectIconType.ICT
+        ),
+        SubjectOption(
+            id = "المحاسبة",
+            name = "المحاسبة",
+            subtitle = "الصف الثاني — مسار الأعمال",
+            iconType = SubjectIconType.SKILLS
+        ),
+        SubjectOption(
+            id = "إدارة الأعمال",
+            name = "إدارة الأعمال",
+            subtitle = "الصف الثاني — مسار الأعمال",
+            iconType = SubjectIconType.SKILLS
+        ),
+        SubjectOption(
+            id = "علم النفس",
+            name = "علم النفس",
+            subtitle = "الصف الثاني — مسار الآداب والفنون",
+            iconType = SubjectIconType.PSYCHOLOGY
+        ),
+        SubjectOption(
+            id = "الأحياء (مستوى متقدم)",
+            name = "الأحياء (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الطب وعلوم الحياة",
+            iconType = SubjectIconType.BIOLOGY
+        ),
+        SubjectOption(
+            id = "الكيمياء (مستوى متقدم)",
+            name = "الكيمياء (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الطب وعلوم الحياة",
+            iconType = SubjectIconType.CHEMISTRY
+        ),
+        SubjectOption(
+            id = "الرياضيات (مستوى متقدم)",
+            name = "الرياضيات (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الهندسة وعلوم الحاسب",
+            iconType = SubjectIconType.MATH
+        ),
+        SubjectOption(
+            id = "الفيزياء (مستوى متقدم)",
+            name = "الفيزياء (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الهندسة وعلوم الحاسب",
+            iconType = SubjectIconType.PHYSICS
+        ),
+        SubjectOption(
+            id = "الاقتصاد (مستوى متقدم)",
+            name = "الاقتصاد (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الأعمال",
+            iconType = SubjectIconType.MATH
+        ),
+        SubjectOption(
+            id = "الجغرافيا (مستوى متقدم)",
+            name = "الجغرافيا (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الآداب والفنون",
+            iconType = SubjectIconType.GEOGRAPHY
+        ),
+        SubjectOption(
+            id = "الإحصاء",
+            name = "الإحصاء",
+            subtitle = "الصف الثالث — مسار الآداب والفنون، ومسار الأعمال",
+            iconType = SubjectIconType.MATH
+        ),
+        SubjectOption(
+            id = "التربية الدينية",
+            name = "التربية الدينية",
+            subtitle = "الصف الثالث — شرط النجاح 70% ولا تضاف للمجموع",
+            iconType = SubjectIconType.RELIGION
+        ),
+        SubjectOption(
+            id = "الثقافة المالية",
+            name = "الثقافة المالية",
+            subtitle = "الصف الثاني — لا تضاف للمجموع",
+            iconType = SubjectIconType.SKILLS
+        ),
+        SubjectOption(
+            id = "نشاط التربية الرياضية",
+            name = "نشاط التربية الرياضية",
+            subtitle = "نشاط عملي إجباري — لا تضاف درجاته للمجموع",
+            iconType = SubjectIconType.SKILLS
         )
     )
 

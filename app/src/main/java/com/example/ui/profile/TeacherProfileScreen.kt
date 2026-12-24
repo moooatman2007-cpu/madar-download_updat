@@ -485,10 +485,19 @@ fun TeacherProfileScreen(
                                             selected = option.id in uiState.selectedSubjectIds,
                                             onClick = { viewModel.onSubjectSelected(option.id) },
                                             label = {
-                                                Text(
-                                                    text = option.name,
-                                                    fontWeight = if (option.id in uiState.selectedSubjectIds) FontWeight.Bold else FontWeight.Medium
-                                                )
+                                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                    Text(
+                                                        text = option.name,
+                                                        fontWeight = if (option.id in uiState.selectedSubjectIds) FontWeight.Bold else FontWeight.Medium
+                                                    )
+                                                    if (!option.subtitle.isNullOrBlank()) {
+                                                        Text(
+                                                            text = option.subtitle,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
                                             },
                                             leadingIcon = if (option.id in uiState.selectedSubjectIds) {
                                                 {
