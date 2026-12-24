@@ -25,6 +25,7 @@ class MockGradeRepository(
             val stagePrefix = when (stage) {
                 EducationalStages.PRIMARY -> "primary"
                 EducationalStages.SECONDARY -> "sec"
+                EducationalStages.BACCALAUREATE -> "bacc"
                 else -> "prep"
             }
             val gradeId = "grade_${stagePrefix}_${index + 1}"

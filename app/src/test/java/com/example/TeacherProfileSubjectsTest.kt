@@ -110,6 +110,25 @@ class TeacherProfileSubjectsTest {
     }
 
     @Test
+    fun `baccalaureate advanced subject restores in the baccalaureate curriculum`() {
+        val restored = TeacherProfileSubjects.restore(
+            educationalStage = EducationalStages.BACCALAUREATE,
+            structuredSubjects = listOf("الأحياء (مستوى متقدم)"),
+            legacySubject = null
+        )
+
+        assertEquals(setOf("الأحياء (مستوى متقدم)"), restored.selectedSubjectIds)
+        assertEquals(
+            listOf("الأحياء (مستوى متقدم)"),
+            TeacherProfileSubjects.resolve(
+                EducationalStages.BACCALAUREATE,
+                restored.selectedSubjectIds,
+                restored.customSubject
+            )
+        )
+    }
+
+    @Test
     fun `missing legacy subject stays empty instead of guessing a subject`() {
         val restored = TeacherProfileSubjects.restore(
             educationalStage = EducationalStages.PREPARATORY,

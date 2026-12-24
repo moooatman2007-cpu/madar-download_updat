@@ -486,7 +486,7 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
     }
 
     @Test
-    fun `test 10 - secondary stage exposes exact secondary subjects plus other`() {
+    fun `test 10 - general secondary stage exposes only general secondary subjects plus other`() {
         val secSubjects = StageSubjectCatalog.getSubjectsForStage(EducationalStages.SECONDARY).map { it.id }
         assertEquals(
             listOf(
@@ -509,10 +509,45 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
     }
 
     @Test
+    fun `test 10a - Baccalaureate stage exposes its separate subject catalog plus other`() {
+        val baccalaureateSubjects = StageSubjectCatalog
+            .getSubjectsForStage(EducationalStages.BACCALAUREATE)
+            .map { it.id }
+        assertEquals(
+            listOf(
+                "اللغة العربية",
+                "التاريخ المصري",
+                "الرياضيات",
+                "العلوم المتكاملة",
+                "الفلسفة والمنطق",
+                "اللغة الأجنبية الأولى",
+                "التربية الدينية",
+                "اللغة الأجنبية الثانية",
+                "البرمجة والذكاء الاصطناعي",
+                "نشاط التربية الرياضية",
+                "المحاسبة",
+                "إدارة الأعمال",
+                "علم النفس",
+                "الثقافة المالية",
+                "الأحياء (مستوى متقدم)",
+                "الكيمياء (مستوى متقدم)",
+                "الرياضيات (مستوى متقدم)",
+                "الفيزياء (مستوى متقدم)",
+                "الاقتصاد (مستوى متقدم)",
+                "الجغرافيا (مستوى متقدم)",
+                "الإحصاء",
+                StageSubjectCatalog.CUSTOM_SUBJECT_ID
+            ),
+            baccalaureateSubjects
+        )
+    }
+
+    @Test
     fun `test 11 - subjects do not leak between primary, preparatory, and secondary stages`() {
         val primary = StageSubjectCatalog.getSubjectsForStage(EducationalStages.PRIMARY, includeOtherOption = false).map { it.id }.toSet()
         val prep = StageSubjectCatalog.getSubjectsForStage(EducationalStages.PREPARATORY, includeOtherOption = false).map { it.id }.toSet()
         val secondary = StageSubjectCatalog.getSubjectsForStage(EducationalStages.SECONDARY, includeOtherOption = false).map { it.id }.toSet()
+        val baccalaureate = StageSubjectCatalog.getSubjectsForStage(EducationalStages.BACCALAUREATE, includeOtherOption = false).map { it.id }.toSet()
 
         val secondaryOnly = listOf(
             "الفيزياء", "الكيمياء", "الأحياء", "الجيولوجيا وعلوم البيئة",
@@ -533,6 +568,16 @@ private class ImmediateOfflineSessionStore : LocalOfflineSessionStoreContract {
 
         assertFalse("Primary must not include second foreign language", primary.contains("اللغة الأجنبية الثانية"))
         assertTrue("Preparatory must include second foreign language", prep.contains("اللغة الأجنبية الثانية"))
+
+        val baccalaureateOnly = listOf(
+            "التاريخ المصري", "العلوم المتكاملة", "البرمجة والذكاء الاصطناعي",
+            "الثقافة المالية", "الأحياء (مستوى متقدم)", "الإحصاء"
+        )
+        baccalaureateOnly.forEach { subject ->
+            assertFalse("General secondary must not contain $subject", secondary.contains(subject))
+            assertTrue("Baccalaureate must contain $subject", baccalaureate.contains(subject))
+        }
+        assertFalse("Baccalaureate must not contain General Secondary geology", baccalaureate.contains("الجيولوجيا وعلوم البيئة"))
     }
 
     // =========================================================================

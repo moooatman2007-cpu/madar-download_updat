@@ -89,6 +89,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
+import com.example.core.model.EducationalStages
 import com.example.core.model.StageSubjectCatalog
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.ElectricBlue
@@ -473,35 +474,67 @@ fun TeacherProfileScreen(
                                     modifier = Modifier.testTag("profile_subjects_stage_hint")
                                 )
                             } else {
-                                FlowRow(
+                                val subjectGroups = when (
+                                    StageSubjectCatalog.canonicalStageId(uiState.educationalStage)
+                                ) {
+                                    EducationalStages.SECONDARY -> listOf("مواد الثانوية العامة" to subjectOptions)
+                                    EducationalStages.BACCALAUREATE -> listOf("مواد البكالوريا المصرية" to subjectOptions)
+                                    else -> listOf("" to subjectOptions)
+                                }
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("profile_subjects_choices"),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
                                 ) {
-                                    subjectOptions.forEach { option ->
-                                        FilterChip(
-                                            selected = option.id in uiState.selectedSubjectIds,
-                                            onClick = { viewModel.onSubjectSelected(option.id) },
-                                            label = {
+                                    subjectGroups.forEach { (groupTitle, groupSubjects) ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing8)) {
+                                            if (groupTitle.isNotBlank()) {
                                                 Text(
-                                                    text = option.name,
-                                                    fontWeight = if (option.id in uiState.selectedSubjectIds) FontWeight.Bold else FontWeight.Medium
+                                                    text = groupTitle,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.primary
                                                 )
-                                            },
-                                            leadingIcon = if (option.id in uiState.selectedSubjectIds) {
-                                                {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Check,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp)
+                                            }
+                                            FlowRow(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                groupSubjects.forEach { option ->
+                                                    FilterChip(
+                                                        selected = option.id in uiState.selectedSubjectIds,
+                                                        onClick = { viewModel.onSubjectSelected(option.id) },
+                                                        label = {
+                                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                                Text(
+                                                                    text = option.name,
+                                                                    fontWeight = if (option.id in uiState.selectedSubjectIds) FontWeight.Bold else FontWeight.Medium
+                                                                )
+                                                                if (!option.subtitle.isNullOrBlank()) {
+                                                                    Text(
+                                                                        text = option.subtitle,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                    )
+                                                                }
+                                                            }
+                                                        },
+                                                        leadingIcon = if (option.id in uiState.selectedSubjectIds) {
+                                                            {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.Check,
+                                                                    contentDescription = null,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                        } else null,
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        modifier = Modifier.testTag("profile_subject_option_${option.id}")
                                                     )
                                                 }
-                                            } else null,
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.testTag("profile_subject_option_${option.id}")
-                                        )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -583,7 +616,12 @@ fun TeacherProfileScreen(
 
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 OutlinedTextField(
-                                    value = if (uiState.educationalStage.isBlank()) "اختر المرحلة التعليمية..." else uiState.educationalStage,
+                                    value = if (uiState.educationalStage.isBlank()) {
+                                        "اختر المرحلة التعليمية..."
+                                    } else {
+                                        StageSubjectCatalog.getStageOption(uiState.educationalStage)?.title
+                                            ?: uiState.educationalStage
+                                    },
                                     onValueChange = {},
                                     readOnly = true,
                                     label = { Text("المرحلة التعليمية") },
@@ -616,7 +654,7 @@ fun TeacherProfileScreen(
                                 ) {
                                     PREDEFINED_STAGES.forEach { item ->
                                         DropdownMenuItem(
-                                            text = { Text(item) },
+                                            text = { Text(StageSubjectCatalog.getStageOption(item)?.title ?: item) },
                                             onClick = {
                                                 viewModel.onEducationalStageChange(item)
                                                 expandedStageMenu = false
