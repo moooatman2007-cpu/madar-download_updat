@@ -110,9 +110,9 @@ class TeacherProfileSubjectsTest {
     }
 
     @Test
-    fun `baccalaureate advanced subject restores as a real secondary specialization`() {
+    fun `baccalaureate advanced subject restores in the baccalaureate curriculum`() {
         val restored = TeacherProfileSubjects.restore(
-            educationalStage = EducationalStages.SECONDARY,
+            educationalStage = EducationalStages.BACCALAUREATE,
             structuredSubjects = listOf("الأحياء (مستوى متقدم)"),
             legacySubject = null
         )
@@ -121,7 +121,7 @@ class TeacherProfileSubjectsTest {
         assertEquals(
             listOf("الأحياء (مستوى متقدم)"),
             TeacherProfileSubjects.resolve(
-                EducationalStages.SECONDARY,
+                EducationalStages.BACCALAUREATE,
                 restored.selectedSubjectIds,
                 restored.customSubject
             )
