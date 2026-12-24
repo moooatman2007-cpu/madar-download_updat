@@ -376,7 +376,7 @@ internal fun TeacherChatGroupManagementSheet(
                     info = null
                     runCatching { repository.addMembers(groupId, selectedIds) }
                         .onSuccess { added ->
-                            info = if (added == 0) "الطلاب المختارون أعضاء بالفعل." else "تمت إضافة \$added طالب للمجموعة."
+                            info = if (added == 0) "الطلاب المختارون أعضاء بالفعل." else "تمت إضافة $added طالب للمجموعة."
                             showAddDialog = false
                             reload()
                         }
