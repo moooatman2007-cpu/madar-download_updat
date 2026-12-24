@@ -1,0 +1,1 @@
+Temporary GitHub Actions trigger for rebuilding the Madar Teacher APK from the merged main source. Not used by the Android application.
