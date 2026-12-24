@@ -89,6 +89,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
+import com.example.core.model.EducationalStages
 import com.example.core.model.StageSubjectCatalog
 import com.example.core.model.SubjectCurriculum
 import com.example.ui.theme.Dimens
