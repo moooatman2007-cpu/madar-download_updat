@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -399,6 +400,7 @@ fun TeacherChatGroupThreadScreen(
     var isLoading by remember(groupId) { mutableStateOf(true) }
     var isSending by remember(groupId) { mutableStateOf(false) }
     var error by remember(groupId) { mutableStateOf<String?>(null) }
+    var showGroupManagement by remember(groupId) { mutableStateOf(false) }
 
     fun refresh() {
         scope.launch {
@@ -432,6 +434,11 @@ fun TeacherChatGroupThreadScreen(
             TopAppBar(
                 title = { Column { Text("محادثة المجموعة", fontWeight = FontWeight.Bold); Text("رسائل مشتركة لكل الأعضاء", style = MaterialTheme.typography.labelSmall) } },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "رجوع") } },
+                actions = {
+                    IconButton(onClick = { showGroupManagement = true }) {
+                        Icon(Icons.Default.Info, contentDescription = "معلومات وإدارة المجموعة")
+                    }
+                },
             )
         },
         bottomBar = {
@@ -515,5 +522,13 @@ fun TeacherChatGroupThreadScreen(
                 }
             }
         }
+    }
+
+    if (showGroupManagement) {
+        TeacherChatGroupManagementSheet(
+            groupId = groupId,
+            repository = repository,
+            onDismiss = { showGroupManagement = false },
+        )
     }
 }

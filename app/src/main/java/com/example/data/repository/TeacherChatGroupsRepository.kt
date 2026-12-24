@@ -25,6 +25,14 @@ data class TeacherChatGroupDto(
 )
 
 @Serializable
+data class TeacherChatGroupSettingsDto(
+    val name: String,
+    val description: String? = null,
+    @SerialName("posting_policy") val postingPolicy: String = "ALL_MEMBERS",
+    @SerialName("members_can_add") val membersCanAdd: Boolean = false,
+)
+
+@Serializable
 data class TeacherChatGroupMemberDto(
     @SerialName("student_id") val studentId: String,
     @SerialName("student_name") val studentName: String,
@@ -32,6 +40,7 @@ data class TeacherChatGroupMemberDto(
     @SerialName("has_family_account") val hasFamilyAccount: Boolean,
     val status: String,
     @SerialName("joined_at") val joinedAt: String,
+    @SerialName("member_role") val memberRole: String = "MEMBER",
 )
 
 @Serializable
@@ -65,9 +74,74 @@ class TeacherChatGroupsRepository {
         requireTeacherId()
         requireUuid(groupId)
         return client.postgrest.rpc(
-            function = "get_teacher_chat_group_members",
+            function = "get_teacher_chat_group_members_with_roles",
             parameters = buildJsonObject { put("p_group_id", groupId) },
         ).decodeList()
+    }
+
+    suspend fun getSettings(groupId: String): TeacherChatGroupSettingsDto {
+        requireTeacherId()
+        requireUuid(groupId)
+        return client.postgrest.rpc(
+            function = "get_teacher_chat_group_settings",
+            parameters = buildJsonObject { put("p_group_id", groupId) },
+        ).decodeSingle<TeacherChatGroupSettingsDto>()
+    }
+
+    suspend fun addMembers(groupId: String, studentIds: List<String>): Int {
+        requireTeacherId()
+        requireUuid(groupId)
+        val uniqueIds = studentIds.distinct()
+        require(uniqueIds.isNotEmpty()) { "اختر طالبًا واحدًا على الأقل." }
+        require(uniqueIds.size <= 100) { "يمكن إضافة 100 طالب كحد أقصى في العملية الواحدة." }
+        uniqueIds.forEach(::requireUuid)
+        return client.postgrest.rpc(
+            function = "add_teacher_chat_group_members",
+            parameters = buildJsonObject {
+                put("p_group_id", groupId)
+                put("p_student_ids", buildJsonArray {
+                    uniqueIds.forEach { add(JsonPrimitive(it)) }
+                })
+            },
+        ).decodeAs<Int>()
+    }
+
+    suspend fun setMemberRole(groupId: String, studentId: String, memberRole: String) {
+        requireTeacherId()
+        requireUuid(groupId)
+        requireUuid(studentId)
+        require(memberRole == "ADMIN" || memberRole == "MEMBER") { "صلاحية العضو غير صحيحة." }
+        client.postgrest.rpc(
+            function = "set_teacher_chat_group_member_role",
+            parameters = buildJsonObject {
+                put("p_group_id", groupId)
+                put("p_student_id", studentId)
+                put("p_member_role", memberRole)
+            },
+        )
+    }
+
+    suspend fun updateSettings(
+        groupId: String,
+        name: String,
+        description: String,
+        teacherOnly: Boolean,
+        membersCanAdd: Boolean,
+    ) {
+        requireTeacherId()
+        requireUuid(groupId)
+        require(name.trim().length in 2..80) { "اسم المجموعة يجب أن يكون من حرفين إلى 80 حرفًا." }
+        require(description.length <= 500) { "وصف المجموعة أطول من الحد المسموح." }
+        client.postgrest.rpc(
+            function = "update_teacher_chat_group_settings",
+            parameters = buildJsonObject {
+                put("p_group_id", groupId)
+                put("p_name", name.trim())
+                put("p_description", description.trim().ifBlank { null })
+                put("p_posting_policy", if (teacherOnly) "TEACHER_ONLY" else "ALL_MEMBERS")
+                put("p_members_can_add", membersCanAdd)
+            },
+        )
     }
 
     suspend fun createGroup(
