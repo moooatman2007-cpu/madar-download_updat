@@ -78,7 +78,6 @@ import com.example.core.model.EducationalStageOption
 import com.example.core.model.EducationalStages
 import com.example.core.model.StageSubjectCatalog
 import com.example.core.model.SubjectOption
-import com.example.core.model.SubjectCurriculum
 
 @Composable
 internal fun WizardStepTitleBlock(
@@ -395,13 +394,10 @@ internal fun SubjectSelectionStep(
     val selectedIds = state.effectiveSelectedSubjectIds
     val selectedCount = selectedIds.size
     val subjectGroups = remember(subjects, state.educationalStage) {
-        if (StageSubjectCatalog.canonicalStageId(state.educationalStage) == EducationalStages.SECONDARY) {
-            listOf(
-                "مواد الثانوية العامة" to subjects.filter { it.curriculum == SubjectCurriculum.GENERAL },
-                "مواد البكالوريا المصرية" to subjects.filter { it.curriculum == SubjectCurriculum.EGYPTIAN_BACCALAUREATE }
-            )
-        } else {
-            listOf("" to subjects)
+        when (StageSubjectCatalog.canonicalStageId(state.educationalStage)) {
+            EducationalStages.SECONDARY -> listOf("مواد الثانوية العامة" to subjects)
+            EducationalStages.BACCALAUREATE -> listOf("مواد البكالوريا المصرية" to subjects)
+            else -> listOf("" to subjects)
         }
     }
 

@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.model.EducationalStages
 import com.example.core.model.Grade
 import com.example.core.model.Teacher
 import com.example.core.model.StageSubjectCatalog
@@ -45,11 +46,7 @@ data class TeacherProfileUiState(
     val isOfflineError: Boolean = false
 )
 
-val PREDEFINED_STAGES = listOf(
-    "ابتدائي",
-    "إعدادي",
-    "ثانوي"
-)
+val PREDEFINED_STAGES = EducationalStages.ALL_STAGES
 
 val PREDEFINED_SUBJECTS = listOf(
     "قرآن كريم",

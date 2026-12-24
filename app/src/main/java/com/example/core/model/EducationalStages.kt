@@ -4,8 +4,9 @@ object EducationalStages {
     const val PRIMARY = "ابتدائي"
     const val PREPARATORY = "إعدادي"
     const val SECONDARY = "ثانوي"
+    const val BACCALAUREATE = "بكالوريا"
 
-    val ALL_STAGES = listOf(PRIMARY, PREPARATORY, SECONDARY)
+    val ALL_STAGES = listOf(PRIMARY, PREPARATORY, SECONDARY, BACCALAUREATE)
 
     val PRIMARY_GRADES = listOf(
         "الأول الابتدائي",
@@ -42,6 +43,8 @@ object EducationalStages {
     fun getGradeNamesForStage(stage: String?): List<String> {
         val normStage = normalizeArabic(stage)
         return when {
+            normStage.contains("بكالوريا") || normStage.contains("باكالوريا") ->
+                EgyptianBaccalaureateCatalog.gradePresets.map { it.gradeName }
             normStage.contains("ابتدائي") -> PRIMARY_GRADES
             normStage.contains("ثانوي") -> SECONDARY_GRADES
             else -> PREPARATORY_GRADES
@@ -57,10 +60,15 @@ object EducationalStages {
         val normStage = normalizeArabic(stage)
         val normGrade = normalizeArabic(gradeName)
 
-        // Direct stage substring match
+        // Baccalaureate grade names contain "الثانوي" in the year label.
+        // Resolve this distinct curriculum before General Secondary.
+        val gradeIsBaccalaureate = normGrade.contains("بكالوريا") || normGrade.contains("باكالوريا")
+        val stageIsBaccalaureate = normStage.contains("بكالوريا") || normStage.contains("باكالوريا")
+        if (stageIsBaccalaureate) return gradeIsBaccalaureate
+
         if (normStage.contains("ابتدائي") && normGrade.contains("ابتدائي")) return true
         if (normStage.contains("اعدادي") && normGrade.contains("اعدادي")) return true
-        if (normStage.contains("ثانوي") && normGrade.contains("ثانوي")) return true
+        if (normStage.contains("ثانوي") && normGrade.contains("ثانوي") && !gradeIsBaccalaureate) return true
 
         val expected = getGradeNamesForStage(stage)
         val normalized = normalizeGradeName(gradeName)

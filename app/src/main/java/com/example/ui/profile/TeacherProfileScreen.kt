@@ -91,7 +91,6 @@ import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
 import com.example.core.model.EducationalStages
 import com.example.core.model.StageSubjectCatalog
-import com.example.core.model.SubjectCurriculum
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.PrimaryIndigo
@@ -475,19 +474,12 @@ fun TeacherProfileScreen(
                                     modifier = Modifier.testTag("profile_subjects_stage_hint")
                                 )
                             } else {
-                                val subjectGroups = if (
-                                    StageSubjectCatalog.canonicalStageId(uiState.educationalStage) == EducationalStages.SECONDARY
+                                val subjectGroups = when (
+                                    StageSubjectCatalog.canonicalStageId(uiState.educationalStage)
                                 ) {
-                                    listOf(
-                                        "مواد الثانوية العامة" to subjectOptions.filter {
-                                            it.curriculum == SubjectCurriculum.GENERAL
-                                        },
-                                        "مواد البكالوريا المصرية" to subjectOptions.filter {
-                                            it.curriculum == SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-                                        }
-                                    )
-                                } else {
-                                    listOf("" to subjectOptions)
+                                    EducationalStages.SECONDARY -> listOf("مواد الثانوية العامة" to subjectOptions)
+                                    EducationalStages.BACCALAUREATE -> listOf("مواد البكالوريا المصرية" to subjectOptions)
+                                    else -> listOf("" to subjectOptions)
                                 }
                                 Column(
                                     modifier = Modifier
@@ -624,7 +616,12 @@ fun TeacherProfileScreen(
 
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 OutlinedTextField(
-                                    value = if (uiState.educationalStage.isBlank()) "اختر المرحلة التعليمية..." else uiState.educationalStage,
+                                    value = if (uiState.educationalStage.isBlank()) {
+                                        "اختر المرحلة التعليمية..."
+                                    } else {
+                                        StageSubjectCatalog.getStageOption(uiState.educationalStage)?.title
+                                            ?: uiState.educationalStage
+                                    },
                                     onValueChange = {},
                                     readOnly = true,
                                     label = { Text("المرحلة التعليمية") },
@@ -657,7 +654,7 @@ fun TeacherProfileScreen(
                                 ) {
                                     PREDEFINED_STAGES.forEach { item ->
                                         DropdownMenuItem(
-                                            text = { Text(item) },
+                                            text = { Text(StageSubjectCatalog.getStageOption(item)?.title ?: item) },
                                             onClick = {
                                                 viewModel.onEducationalStageChange(item)
                                                 expandedStageMenu = false

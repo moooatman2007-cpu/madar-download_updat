@@ -29,13 +29,16 @@ object EgyptianBaccalaureateCatalog {
     private const val THIRD_YEAR_NOT_SCORED =
         "التربية الدينية مادة نجاح ورسوب ويشترط للنجاح 70%، ونشاط التربية الرياضية لا يضاف للمجموع."
 
+    private const val FIRST_YEAR_COMMON =
+        "المواد المضافة للمجموع: اللغة العربية، التاريخ المصري، الرياضيات، العلوم المتكاملة، الفلسفة والمنطق، واللغة الأجنبية الأولى. ومواد النجاح والرسوب أو غير المضافة للمجموع تشمل التربية الدينية واللغة الأجنبية الثانية والبرمجة والذكاء الاصطناعي والتربية الرياضية."
+
     val gradePresets: List<EgyptianBaccalaureateGradePreset> = listOf(
         EgyptianBaccalaureateGradePreset(
             gradeName = "$FIRST_YEAR — البكالوريا المصرية — السنة التمهيدية المشتركة",
             pickerLabel = "الأول الثانوي — السنة التمهيدية المشتركة",
             yearLabel = FIRST_YEAR,
             trackName = "مرحلة مشتركة قبل اختيار المسار",
-            subjectsSummary = "مرحلة تأسيسية مشتركة قبل اختيار أحد المسارات في الصف الثاني؛ لا توجد مواد تخصصية لمسار بعينه في هذا الصف."
+            subjectsSummary = "$FIRST_YEAR_COMMON لا يوجد مسار تخصصي في السنة الأولى."
         ),
         EgyptianBaccalaureateGradePreset(
             gradeName = "$SECOND_YEAR — البكالوريا المصرية — مسار الطب وعلوم الحياة",

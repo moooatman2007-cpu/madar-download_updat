@@ -319,7 +319,7 @@ fun GradesScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)) {
-                    if (uiState.educationalStage == EducationalStages.SECONDARY) {
+                    if (uiState.educationalStage == EducationalStages.BACCALAUREATE) {
                         Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing8)) {
                             Text(
                                 text = "قوالب البكالوريا المصرية",

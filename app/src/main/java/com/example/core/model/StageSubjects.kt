@@ -68,9 +68,15 @@ object StageSubjectCatalog {
         ),
         EducationalStageOption(
             id = EducationalStages.SECONDARY,
-            title = "المرحلة الثانوية",
-            description = "الصفوف الأول حتى الثالث الثانوي",
+            title = "الثانوية العامة",
+            description = "الصفوف الأول حتى الثالث الثانوي بالنظام العام",
             gradeRangeLabel = "3 صفوف دراسية"
+        ),
+        EducationalStageOption(
+            id = EducationalStages.BACCALAUREATE,
+            title = "البكالوريا المصرية",
+            description = "سنة تمهيدية مشتركة، ثم أربعة مسارات تخصصية في الصفين الثاني والثالث",
+            gradeRangeLabel = "3 سنوات دراسية"
         )
     )
 
@@ -230,111 +236,152 @@ object StageSubjectCatalog {
     )
 
     private val BACCALAUREATE_SUBJECTS: List<SubjectOption> = listOf(
-        // Egyptian Baccalaureate subjects (Ministerial Decision 156/2026).
+        SubjectOption(
+            id = "اللغة العربية",
+            name = "اللغة العربية",
+            subtitle = "مادة مشتركة في السنوات الثلاث",
+            iconType = SubjectIconType.ARABIC,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
         SubjectOption(
             id = "التاريخ المصري",
             name = "التاريخ المصري",
-            subtitle = "مادة مشتركة في الصف الثاني بكالوريا",
+            subtitle = "مادة مشتركة في السنة التمهيدية والصف الثاني",
             iconType = SubjectIconType.HISTORY,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "الرياضيات",
+            name = "الرياضيات",
+            subtitle = "مادة أساسية في السنة التمهيدية واختيار تخصصي في بعض المسارات",
+            iconType = SubjectIconType.MATH,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "العلوم المتكاملة",
+            name = "العلوم المتكاملة",
+            subtitle = "مادة أساسية في السنة التمهيدية",
+            iconType = SubjectIconType.SCIENCE,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "الفلسفة والمنطق",
+            name = "الفلسفة والمنطق",
+            subtitle = "مادة أساسية في السنة التمهيدية",
+            iconType = SubjectIconType.PHILOSOPHY,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "اللغة الأجنبية الأولى",
+            name = "اللغة الأجنبية الأولى",
+            subtitle = "مادة مشتركة في السنوات الثلاث",
+            iconType = SubjectIconType.FOREIGN_LANG_1,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "التربية الدينية",
+            name = "التربية الدينية",
+            subtitle = "مادة نجاح ورسوب؛ يشترط النجاح بنسبة 70%",
+            iconType = SubjectIconType.RELIGION,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "اللغة الأجنبية الثانية",
+            name = "اللغة الأجنبية الثانية",
+            subtitle = "مادة إضافية في السنة التمهيدية واختيار تخصصي في مسار الآداب والفنون",
+            iconType = SubjectIconType.FOREIGN_LANG_2,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "البرمجة والذكاء الاصطناعي",
             name = "البرمجة والذكاء الاصطناعي",
-            subtitle = "الصف الثاني — مسار الهندسة وعلوم الحاسب",
+            subtitle = "مادة إضافية في السنة التمهيدية واختيار تخصصي في مسار الهندسة وعلوم الحاسب",
             iconType = SubjectIconType.ICT,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "نشاط التربية الرياضية",
+            name = "نشاط التربية الرياضية",
+            subtitle = "نشاط عملي إجباري لا تضاف درجاته للمجموع",
+            iconType = SubjectIconType.SKILLS,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "المحاسبة",
             name = "المحاسبة",
             subtitle = "الصف الثاني — مسار الأعمال",
             iconType = SubjectIconType.SKILLS,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "إدارة الأعمال",
             name = "إدارة الأعمال",
             subtitle = "الصف الثاني — مسار الأعمال",
             iconType = SubjectIconType.SKILLS,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "علم النفس",
             name = "علم النفس",
             subtitle = "الصف الثاني — مسار الآداب والفنون",
             iconType = SubjectIconType.PSYCHOLOGY,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-        ),
-        SubjectOption(
-            id = "الأحياء (مستوى متقدم)",
-            name = "الأحياء (مستوى متقدم)",
-            subtitle = "الصف الثالث — مسار الطب وعلوم الحياة",
-            iconType = SubjectIconType.BIOLOGY,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-        ),
-        SubjectOption(
-            id = "الكيمياء (مستوى متقدم)",
-            name = "الكيمياء (مستوى متقدم)",
-            subtitle = "الصف الثالث — مسار الطب وعلوم الحياة",
-            iconType = SubjectIconType.CHEMISTRY,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-        ),
-        SubjectOption(
-            id = "الرياضيات (مستوى متقدم)",
-            name = "الرياضيات (مستوى متقدم)",
-            subtitle = "الصف الثالث — مسار الهندسة وعلوم الحاسب",
-            iconType = SubjectIconType.MATH,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-        ),
-        SubjectOption(
-            id = "الفيزياء (مستوى متقدم)",
-            name = "الفيزياء (مستوى متقدم)",
-            subtitle = "الصف الثالث — مسار الهندسة وعلوم الحاسب",
-            iconType = SubjectIconType.PHYSICS,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-        ),
-        SubjectOption(
-            id = "الاقتصاد (مستوى متقدم)",
-            name = "الاقتصاد (مستوى متقدم)",
-            subtitle = "الصف الثالث — مسار الأعمال",
-            iconType = SubjectIconType.MATH,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-        ),
-        SubjectOption(
-            id = "الجغرافيا (مستوى متقدم)",
-            name = "الجغرافيا (مستوى متقدم)",
-            subtitle = "الصف الثالث — مسار الآداب والفنون",
-            iconType = SubjectIconType.GEOGRAPHY,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-        ),
-        SubjectOption(
-            id = "الإحصاء",
-            name = "الإحصاء",
-            subtitle = "الصف الثالث — مسار الآداب والفنون",
-            iconType = SubjectIconType.MATH,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-        ),
-        SubjectOption(
-            id = "التربية الدينية",
-            name = "التربية الدينية",
-            subtitle = "الصف الثالث — شرط النجاح 70% ولا تضاف للمجموع",
-            iconType = SubjectIconType.RELIGION,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "الثقافة المالية",
             name = "الثقافة المالية",
             subtitle = "الصف الثاني — لا تضاف للمجموع",
             iconType = SubjectIconType.SKILLS,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
-            id = "نشاط التربية الرياضية",
-            name = "نشاط التربية الرياضية",
-            subtitle = "نشاط عملي إجباري — لا تضاف درجاته للمجموع",
-            iconType = SubjectIconType.SKILLS,
-        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+            id = "الأحياء (مستوى متقدم)",
+            name = "الأحياء (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الطب وعلوم الحياة",
+            iconType = SubjectIconType.BIOLOGY,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "الكيمياء (مستوى متقدم)",
+            name = "الكيمياء (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الطب وعلوم الحياة",
+            iconType = SubjectIconType.CHEMISTRY,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "الرياضيات (مستوى متقدم)",
+            name = "الرياضيات (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الهندسة وعلوم الحاسب",
+            iconType = SubjectIconType.MATH,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "الفيزياء (مستوى متقدم)",
+            name = "الفيزياء (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الهندسة وعلوم الحاسب",
+            iconType = SubjectIconType.PHYSICS,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "الاقتصاد (مستوى متقدم)",
+            name = "الاقتصاد (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الأعمال",
+            iconType = SubjectIconType.MATH,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "الجغرافيا (مستوى متقدم)",
+            name = "الجغرافيا (مستوى متقدم)",
+            subtitle = "الصف الثالث — مسار الآداب والفنون",
+            iconType = SubjectIconType.GEOGRAPHY,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        ),
+        SubjectOption(
+            id = "الإحصاء",
+            name = "الإحصاء",
+            subtitle = "الصف الثالث — مسار الآداب والفنون",
+            iconType = SubjectIconType.MATH,
+            curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         )
     )
 
@@ -363,6 +410,7 @@ object StageSubjectCatalog {
     fun canonicalStageId(stage: String?): String? {
         val norm = EducationalStages.normalizeArabic(stage)
         return when {
+            norm.contains("بكالوريا") || norm.contains("باكالوريا") -> EducationalStages.BACCALAUREATE
             norm.contains("ابتدائي") -> EducationalStages.PRIMARY
             norm.contains("اعدادي") -> EducationalStages.PREPARATORY
             norm.contains("ثانوي") -> EducationalStages.SECONDARY
@@ -387,15 +435,11 @@ object StageSubjectCatalog {
             EducationalStages.PRIMARY -> PRIMARY_SUBJECTS
             EducationalStages.PREPARATORY -> PREPARATORY_SUBJECTS
             EducationalStages.SECONDARY -> SECONDARY_SUBJECTS
+            EducationalStages.BACCALAUREATE -> BACCALAUREATE_SUBJECTS
             else -> emptyList()
         }
         if (base.isEmpty()) return emptyList()
-        val curriculumSubjects = if (canonicalStageId(stage) == EducationalStages.SECONDARY) {
-            base + BACCALAUREATE_SUBJECTS
-        } else {
-            base
-        }
-        return if (includeOtherOption) curriculumSubjects + OTHER_SUBJECT_OPTION else curriculumSubjects
+        return if (includeOtherOption) base + OTHER_SUBJECT_OPTION else base
     }
 
     fun getCatalogSubjectIds(stage: String?): List<String> {
