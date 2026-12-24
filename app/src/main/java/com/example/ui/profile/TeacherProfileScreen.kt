@@ -90,6 +90,7 @@ import coil.request.ImageRequest
 import com.example.ui.components.OnlineInlineErrorBanner
 import com.example.ui.components.OnlineStatusStateView
 import com.example.core.model.StageSubjectCatalog
+import com.example.core.model.SubjectCurriculum
 import com.example.ui.theme.Dimens
 import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.PrimaryIndigo
@@ -473,44 +474,74 @@ fun TeacherProfileScreen(
                                     modifier = Modifier.testTag("profile_subjects_stage_hint")
                                 )
                             } else {
-                                FlowRow(
+                                val subjectGroups = if (
+                                    StageSubjectCatalog.canonicalStageId(uiState.educationalStage) == EducationalStages.SECONDARY
+                                ) {
+                                    listOf(
+                                        "مواد الثانوية العامة" to subjectOptions.filter {
+                                            it.curriculum == SubjectCurriculum.GENERAL
+                                        },
+                                        "مواد البكالوريا المصرية" to subjectOptions.filter {
+                                            it.curriculum == SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+                                        }
+                                    )
+                                } else {
+                                    listOf("" to subjectOptions)
+                                }
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("profile_subjects_choices"),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    verticalArrangement = Arrangement.spacedBy(Dimens.Spacing12)
                                 ) {
-                                    subjectOptions.forEach { option ->
-                                        FilterChip(
-                                            selected = option.id in uiState.selectedSubjectIds,
-                                            onClick = { viewModel.onSubjectSelected(option.id) },
-                                            label = {
-                                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                    Text(
-                                                        text = option.name,
-                                                        fontWeight = if (option.id in uiState.selectedSubjectIds) FontWeight.Bold else FontWeight.Medium
+                                    subjectGroups.forEach { (groupTitle, groupSubjects) ->
+                                        Column(verticalArrangement = Arrangement.spacedBy(Dimens.Spacing8)) {
+                                            if (groupTitle.isNotBlank()) {
+                                                Text(
+                                                    text = groupTitle,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            FlowRow(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                groupSubjects.forEach { option ->
+                                                    FilterChip(
+                                                        selected = option.id in uiState.selectedSubjectIds,
+                                                        onClick = { viewModel.onSubjectSelected(option.id) },
+                                                        label = {
+                                                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                                Text(
+                                                                    text = option.name,
+                                                                    fontWeight = if (option.id in uiState.selectedSubjectIds) FontWeight.Bold else FontWeight.Medium
+                                                                )
+                                                                if (!option.subtitle.isNullOrBlank()) {
+                                                                    Text(
+                                                                        text = option.subtitle,
+                                                                        style = MaterialTheme.typography.labelSmall,
+                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                                    )
+                                                                }
+                                                            }
+                                                        },
+                                                        leadingIcon = if (option.id in uiState.selectedSubjectIds) {
+                                                            {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.Check,
+                                                                    contentDescription = null,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                        } else null,
+                                                        shape = RoundedCornerShape(12.dp),
+                                                        modifier = Modifier.testTag("profile_subject_option_${option.id}")
                                                     )
-                                                    if (!option.subtitle.isNullOrBlank()) {
-                                                        Text(
-                                                            text = option.subtitle,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
                                                 }
-                                            },
-                                            leadingIcon = if (option.id in uiState.selectedSubjectIds) {
-                                                {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Check,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                }
-                                            } else null,
-                                            shape = RoundedCornerShape(12.dp),
-                                            modifier = Modifier.testTag("profile_subject_option_${option.id}")
-                                        )
+                                            }
+                                        }
                                     }
                                 }
 

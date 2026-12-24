@@ -2,6 +2,8 @@ package com.example
 
 import com.example.core.model.EducationalStages
 import com.example.core.model.EgyptianBaccalaureateCatalog
+import com.example.core.model.StageSubjectCatalog
+import com.example.core.model.SubjectCurriculum
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -10,7 +12,9 @@ import org.junit.Test
 class EgyptianBaccalaureateCatalogTest {
     @Test
     fun `catalog exposes each of the four tracks in years two and three`() {
-        assertEquals(8, EgyptianBaccalaureateCatalog.gradePresets.size)
+        assertEquals(9, EgyptianBaccalaureateCatalog.gradePresets.size)
+        val specializationYears = EgyptianBaccalaureateCatalog.gradePresets
+            .filter { it.yearLabel == "الثاني الثانوي" || it.yearLabel == "الثالث الثانوي" }
         assertEquals(
             setOf(
                 "مسار الطب وعلوم الحياة",
@@ -18,10 +22,40 @@ class EgyptianBaccalaureateCatalogTest {
                 "مسار الأعمال",
                 "مسار الآداب والفنون"
             ),
-            EgyptianBaccalaureateCatalog.gradePresets.map { it.trackName }.toSet()
+            specializationYears.map { it.trackName }.toSet()
         )
+        assertEquals(1, EgyptianBaccalaureateCatalog.gradePresets.count { it.yearLabel == "الأول الثانوي" })
         assertEquals(4, EgyptianBaccalaureateCatalog.gradePresets.count { it.yearLabel == "الثاني الثانوي" })
         assertEquals(4, EgyptianBaccalaureateCatalog.gradePresets.count { it.yearLabel == "الثالث الثانوي" })
+    }
+
+    @Test
+    fun `first year is a shared preparatory year without an early track assignment`() {
+        val firstYear = EgyptianBaccalaureateCatalog.gradePresets.single {
+            it.yearLabel == "الأول الثانوي"
+        }
+        assertTrue(firstYear.gradeName.contains("السنة التمهيدية المشتركة"))
+        assertTrue(firstYear.subjectsSummary.contains("لا توجد مواد تخصصية"))
+        assertTrue(firstYear.trackName.contains("قبل اختيار المسار"))
+    }
+
+    @Test
+    fun `general secondary and Baccalaureate subjects are separated in the catalog`() {
+        val allSecondary = StageSubjectCatalog.getSubjectsForStage(
+            EducationalStages.SECONDARY,
+            includeOtherOption = false
+        )
+        val general = allSecondary.filter { it.curriculum == SubjectCurriculum.GENERAL }.map { it.id }.toSet()
+        val baccalaureate = allSecondary.filter {
+            it.curriculum == SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        }.map { it.id }.toSet()
+
+        assertTrue(general.contains("اللغة العربية"))
+        assertTrue(general.contains("الفيزياء"))
+        assertFalse(general.contains("التاريخ المصري"))
+        assertTrue(baccalaureate.contains("التاريخ المصري"))
+        assertTrue(baccalaureate.contains("البرمجة والذكاء الاصطناعي"))
+        assertTrue(general.intersect(baccalaureate).isEmpty())
     }
 
     @Test

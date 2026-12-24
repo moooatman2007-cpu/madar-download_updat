@@ -78,6 +78,7 @@ import com.example.core.model.EducationalStageOption
 import com.example.core.model.EducationalStages
 import com.example.core.model.StageSubjectCatalog
 import com.example.core.model.SubjectOption
+import com.example.core.model.SubjectCurriculum
 
 @Composable
 internal fun WizardStepTitleBlock(
@@ -393,7 +394,16 @@ internal fun SubjectSelectionStep(
     val isMultiSelect = state.isMultiSubjectStage
     val selectedIds = state.effectiveSelectedSubjectIds
     val selectedCount = selectedIds.size
-    val rows = remember(subjects) { subjects.chunked(2) }
+    val subjectGroups = remember(subjects, state.educationalStage) {
+        if (StageSubjectCatalog.canonicalStageId(state.educationalStage) == EducationalStages.SECONDARY) {
+            listOf(
+                "مواد الثانوية العامة" to subjects.filter { it.curriculum == SubjectCurriculum.GENERAL },
+                "مواد البكالوريا المصرية" to subjects.filter { it.curriculum == SubjectCurriculum.EGYPTIAN_BACCALAUREATE }
+            )
+        } else {
+            listOf("" to subjects)
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -519,24 +529,35 @@ internal fun SubjectSelectionStep(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            rows.forEach { rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    rowItems.forEach { subject ->
-                        WizardSubjectCard(
-                            option = subject,
-                            isSelected = subject.id in selectedIds,
-                            isMultiSelect = isMultiSelect,
-                            palette = palette,
-                            onClick = { onSubjectSelected(subject.id) },
-                            modifier = Modifier.weight(1f)
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            subjectGroups.forEach { (groupTitle, groupSubjects) ->
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                    if (groupTitle.isNotBlank()) {
+                        Text(
+                            text = groupTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.textPrimary
                         )
                     }
-                    if (rowItems.size == 1) {
-                        Spacer(modifier = Modifier.weight(1f))
+                    groupSubjects.chunked(2).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowItems.forEach { subject ->
+                                WizardSubjectCard(
+                                    option = subject,
+                                    isSelected = subject.id in selectedIds,
+                                    isMultiSelect = isMultiSelect,
+                                    palette = palette,
+                                    onClick = { onSubjectSelected(subject.id) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (rowItems.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
             }

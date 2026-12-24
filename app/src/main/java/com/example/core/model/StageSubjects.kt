@@ -29,12 +29,18 @@ data class EducationalStageOption(
     val gradeRangeLabel: String
 )
 
+enum class SubjectCurriculum {
+    GENERAL,
+    EGYPTIAN_BACCALAUREATE
+}
+
 data class SubjectOption(
     val id: String,
     val name: String,
     val subtitle: String? = null,
     val iconType: SubjectIconType = SubjectIconType.ARABIC,
-    val isCustomOption: Boolean = false
+    val isCustomOption: Boolean = false,
+    val curriculum: SubjectCurriculum = SubjectCurriculum.GENERAL
 )
 
 /**
@@ -220,97 +226,115 @@ object StageSubjectCatalog {
             id = "علم النفس والاجتماع",
             name = "علم النفس والاجتماع",
             iconType = SubjectIconType.PSYCHOLOGY
-        ),
+        )
+    )
+
+    private val BACCALAUREATE_SUBJECTS: List<SubjectOption> = listOf(
         // Egyptian Baccalaureate subjects (Ministerial Decision 156/2026).
         SubjectOption(
             id = "التاريخ المصري",
             name = "التاريخ المصري",
             subtitle = "مادة مشتركة في الصف الثاني بكالوريا",
-            iconType = SubjectIconType.HISTORY
+            iconType = SubjectIconType.HISTORY,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "البرمجة والذكاء الاصطناعي",
             name = "البرمجة والذكاء الاصطناعي",
             subtitle = "الصف الثاني — مسار الهندسة وعلوم الحاسب",
-            iconType = SubjectIconType.ICT
+            iconType = SubjectIconType.ICT,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "المحاسبة",
             name = "المحاسبة",
             subtitle = "الصف الثاني — مسار الأعمال",
-            iconType = SubjectIconType.SKILLS
+            iconType = SubjectIconType.SKILLS,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "إدارة الأعمال",
             name = "إدارة الأعمال",
             subtitle = "الصف الثاني — مسار الأعمال",
-            iconType = SubjectIconType.SKILLS
+            iconType = SubjectIconType.SKILLS,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "علم النفس",
             name = "علم النفس",
             subtitle = "الصف الثاني — مسار الآداب والفنون",
-            iconType = SubjectIconType.PSYCHOLOGY
+            iconType = SubjectIconType.PSYCHOLOGY,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "الأحياء (مستوى متقدم)",
             name = "الأحياء (مستوى متقدم)",
             subtitle = "الصف الثالث — مسار الطب وعلوم الحياة",
-            iconType = SubjectIconType.BIOLOGY
+            iconType = SubjectIconType.BIOLOGY,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "الكيمياء (مستوى متقدم)",
             name = "الكيمياء (مستوى متقدم)",
             subtitle = "الصف الثالث — مسار الطب وعلوم الحياة",
-            iconType = SubjectIconType.CHEMISTRY
+            iconType = SubjectIconType.CHEMISTRY,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "الرياضيات (مستوى متقدم)",
             name = "الرياضيات (مستوى متقدم)",
             subtitle = "الصف الثالث — مسار الهندسة وعلوم الحاسب",
-            iconType = SubjectIconType.MATH
+            iconType = SubjectIconType.MATH,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "الفيزياء (مستوى متقدم)",
             name = "الفيزياء (مستوى متقدم)",
             subtitle = "الصف الثالث — مسار الهندسة وعلوم الحاسب",
-            iconType = SubjectIconType.PHYSICS
+            iconType = SubjectIconType.PHYSICS,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "الاقتصاد (مستوى متقدم)",
             name = "الاقتصاد (مستوى متقدم)",
             subtitle = "الصف الثالث — مسار الأعمال",
-            iconType = SubjectIconType.MATH
+            iconType = SubjectIconType.MATH,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "الجغرافيا (مستوى متقدم)",
             name = "الجغرافيا (مستوى متقدم)",
             subtitle = "الصف الثالث — مسار الآداب والفنون",
-            iconType = SubjectIconType.GEOGRAPHY
+            iconType = SubjectIconType.GEOGRAPHY,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "الإحصاء",
             name = "الإحصاء",
             subtitle = "الصف الثالث — مسار الآداب والفنون",
-            iconType = SubjectIconType.MATH
+            iconType = SubjectIconType.MATH,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "التربية الدينية",
             name = "التربية الدينية",
             subtitle = "الصف الثالث — شرط النجاح 70% ولا تضاف للمجموع",
-            iconType = SubjectIconType.RELIGION
+            iconType = SubjectIconType.RELIGION,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "الثقافة المالية",
             name = "الثقافة المالية",
             subtitle = "الصف الثاني — لا تضاف للمجموع",
-            iconType = SubjectIconType.SKILLS
+            iconType = SubjectIconType.SKILLS,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         ),
         SubjectOption(
             id = "نشاط التربية الرياضية",
             name = "نشاط التربية الرياضية",
             subtitle = "نشاط عملي إجباري — لا تضاف درجاته للمجموع",
-            iconType = SubjectIconType.SKILLS
+            iconType = SubjectIconType.SKILLS,
+        curriculum = SubjectCurriculum.EGYPTIAN_BACCALAUREATE
         )
     )
 
@@ -366,7 +390,12 @@ object StageSubjectCatalog {
             else -> emptyList()
         }
         if (base.isEmpty()) return emptyList()
-        return if (includeOtherOption) base + OTHER_SUBJECT_OPTION else base
+        val curriculumSubjects = if (canonicalStageId(stage) == EducationalStages.SECONDARY) {
+            base + BACCALAUREATE_SUBJECTS
+        } else {
+            base
+        }
+        return if (includeOtherOption) curriculumSubjects + OTHER_SUBJECT_OPTION else curriculumSubjects
     }
 
     fun getCatalogSubjectIds(stage: String?): List<String> {

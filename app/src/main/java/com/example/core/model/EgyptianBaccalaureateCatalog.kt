@@ -16,6 +16,7 @@ data class EgyptianBaccalaureateGradePreset(
 )
 
 object EgyptianBaccalaureateCatalog {
+    private const val FIRST_YEAR = "الأول الثانوي"
     private const val SECOND_YEAR = "الثاني الثانوي"
     private const val THIRD_YEAR = "الثالث الثانوي"
 
@@ -29,6 +30,13 @@ object EgyptianBaccalaureateCatalog {
         "التربية الدينية مادة نجاح ورسوب ويشترط للنجاح 70%، ونشاط التربية الرياضية لا يضاف للمجموع."
 
     val gradePresets: List<EgyptianBaccalaureateGradePreset> = listOf(
+        EgyptianBaccalaureateGradePreset(
+            gradeName = "$FIRST_YEAR — البكالوريا المصرية — السنة التمهيدية المشتركة",
+            pickerLabel = "الأول الثانوي — السنة التمهيدية المشتركة",
+            yearLabel = FIRST_YEAR,
+            trackName = "مرحلة مشتركة قبل اختيار المسار",
+            subjectsSummary = "مرحلة تأسيسية مشتركة قبل اختيار أحد المسارات في الصف الثاني؛ لا توجد مواد تخصصية لمسار بعينه في هذا الصف."
+        ),
         EgyptianBaccalaureateGradePreset(
             gradeName = "$SECOND_YEAR — البكالوريا المصرية — مسار الطب وعلوم الحياة",
             pickerLabel = "الثاني الثانوي — الطب وعلوم الحياة",

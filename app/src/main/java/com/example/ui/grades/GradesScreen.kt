@@ -327,7 +327,7 @@ fun GradesScreen(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "اختَر الصف الثاني أو الثالث والمسار، وسيُضاف كصف مستقل يمكن ربط الطلاب والمجموعات والتقارير به.",
+                                text = "اختَر السنة التمهيدية أو الصف الثاني أو الثالث والمسار، وسيُضاف كصف مستقل للطلاب والمجموعات والتقارير.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -338,7 +338,7 @@ fun GradesScreen(
                                         .fillMaxWidth()
                                         .testTag("baccalaureate_grade_preset_picker")
                                 ) {
-                                    Text("اختيار الصف والمسار")
+                                    Text("اختيار السنة والصف والمسار")
                                 }
                                 DropdownMenu(
                                     expanded = baccalaureatePresetsExpanded,
