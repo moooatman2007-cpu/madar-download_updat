@@ -35,33 +35,44 @@ class EgyptianBaccalaureateCatalogTest {
             it.yearLabel == "الأول الثانوي"
         }
         assertTrue(firstYear.gradeName.contains("السنة التمهيدية المشتركة"))
-        assertTrue(firstYear.subjectsSummary.contains("لا توجد مواد تخصصية"))
+        assertTrue(firstYear.subjectsSummary.contains("لا يوجد مسار تخصصي في السنة الأولى"))
         assertTrue(firstYear.trackName.contains("قبل اختيار المسار"))
     }
 
     @Test
     fun `general secondary and Baccalaureate subjects are separated in the catalog`() {
-        val allSecondary = StageSubjectCatalog.getSubjectsForStage(
+        val generalSubjects = StageSubjectCatalog.getSubjectsForStage(
             EducationalStages.SECONDARY,
             includeOtherOption = false
         )
-        val general = allSecondary.filter { it.curriculum == SubjectCurriculum.GENERAL }.map { it.id }.toSet()
-        val baccalaureate = allSecondary.filter {
-            it.curriculum == SubjectCurriculum.EGYPTIAN_BACCALAUREATE
-        }.map { it.id }.toSet()
+        val baccalaureateSubjects = StageSubjectCatalog.getSubjectsForStage(
+            EducationalStages.BACCALAUREATE,
+            includeOtherOption = false
+        )
+        val general = generalSubjects.map { it.id }.toSet()
+        val baccalaureate = baccalaureateSubjects.map { it.id }.toSet()
 
         assertTrue(general.contains("اللغة العربية"))
         assertTrue(general.contains("الفيزياء"))
         assertFalse(general.contains("التاريخ المصري"))
+        assertFalse(general.contains("البرمجة والذكاء الاصطناعي"))
         assertTrue(baccalaureate.contains("التاريخ المصري"))
         assertTrue(baccalaureate.contains("البرمجة والذكاء الاصطناعي"))
-        assertTrue(general.intersect(baccalaureate).isEmpty())
+        assertFalse(baccalaureate.contains("الجيولوجيا وعلوم البيئة"))
+        assertTrue(generalSubjects.all { it.curriculum == SubjectCurriculum.GENERAL })
+        assertTrue(baccalaureateSubjects.all {
+            it.curriculum == SubjectCurriculum.EGYPTIAN_BACCALAUREATE
+        })
     }
 
     @Test
-    fun `all baccalaureate grade presets remain visible to secondary teachers`() {
+    fun `all baccalaureate grade presets belong to the baccalaureate stage only`() {
         EgyptianBaccalaureateCatalog.gradePresets.forEach { preset ->
             assertTrue(
+                preset.gradeName,
+                EducationalStages.isGradeMatchingStage(preset.gradeName, EducationalStages.BACCALAUREATE)
+            )
+            assertFalse(
                 preset.gradeName,
                 EducationalStages.isGradeMatchingStage(preset.gradeName, EducationalStages.SECONDARY)
             )
