@@ -193,6 +193,14 @@ async function handlePost(req: Request): Promise<Response> {
   const current = currentRequests?.[0];
   if (action === "CONFIRM_DELETE_REQUEST") {
     if (current && isDeletableRequestStatus(current.status)) {
+      const { error: ensureSuspendedError } = await admin
+        .from("teachers")
+        .update({ account_status: "suspended", updated_at: new Date().toISOString() })
+        .eq("id", user.id);
+      if (ensureSuspendedError) {
+        console.error("Teacher deletion request could not re-suspend account:", ensureSuspendedError.message);
+        return json(503, { success: false, message: "يوجد طلب حذف مفتوح لكن تعذر تأمين حالة الحساب. حاول لاحقًا." });
+      }
       await authClient.auth.signOut({ scope: "global" }).catch(() => ({ error: new Error("sign_out_failed") }));
       return json(200, {
         success: true,
@@ -242,26 +250,15 @@ async function handlePost(req: Request): Promise<Response> {
     return json(404, { success: false, message: "لا يوجد طلب حذف مفتوح لهذا الحساب." });
   }
 
-  const { error: cancelError } = await admin
-    .from("teacher_account_deletion_requests")
-    .update({ status: "cancelled", updated_at: new Date().toISOString() })
-    .eq("id", current.id);
-
-  if (cancelError) {
-    console.error("Teacher deletion request cancellation failed:", cancelError.message);
-    return json(503, { success: false, message: "تعذر إلغاء الطلب. حاول مرة أخرى." });
-  }
-
-  const restoreStatus = ["active", "pending", "rejected"].includes(String(teacher.account_status))
-    ? String(teacher.account_status)
-    : "active";
   const previousRequest = await admin
     .from("teacher_account_deletion_requests")
     .select("previous_account_status")
     .eq("id", current.id)
     .maybeSingle();
-  const previous = String(previousRequest.data?.previous_account_status ?? restoreStatus);
-  const safeRestoreStatus = ["active", "pending", "rejected"].includes(previous) ? previous : restoreStatus;
+  const previous = String(previousRequest.data?.previous_account_status ?? "active");
+  const safeRestoreStatus = ["active", "pending", "rejected", "suspended"].includes(previous)
+    ? previous
+    : "suspended";
 
   const { error: restoreError } = await admin
     .from("teachers")
@@ -270,7 +267,18 @@ async function handlePost(req: Request): Promise<Response> {
 
   if (restoreError) {
     console.error("Teacher deletion request account restore failed:", restoreError.message);
-    return json(503, { success: false, message: "أُلغي الطلب لكن تعذر إعادة تفعيل حالة الحساب تلقائيًا. تواصل مع الدعم." });
+    return json(503, { success: false, message: "تعذر إعادة حالة الحساب السابقة؛ يظل طلب الحذف مفتوحًا. تواصل مع الدعم." });
+  }
+
+  const { error: cancelError } = await admin
+    .from("teacher_account_deletion_requests")
+    .update({ status: "cancelled", updated_at: new Date().toISOString() })
+    .eq("id", current.id);
+
+  if (cancelError) {
+    await admin.from("teachers").update({ account_status: "suspended", updated_at: new Date().toISOString() }).eq("id", user.id);
+    console.error("Teacher deletion request cancellation failed:", cancelError.message);
+    return json(503, { success: false, message: "تعذر إلغاء الطلب. أُعيد تعليق الحساب لحين إعادة المحاولة." });
   }
 
   const { error: signOutError } = await authClient.auth.signOut({ scope: "global" });
