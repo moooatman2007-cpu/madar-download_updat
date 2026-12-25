@@ -3,8 +3,7 @@
 -- family, attendance, messaging, audit, or financial records.
 create table if not exists public.teacher_account_deletion_requests (
     id uuid primary key default gen_random_uuid(),
-    teacher_id uuid references public.teachers(id) on delete set null,
-    teacher_id_snapshot uuid not null,
+    teacher_id uuid not null,
     email_snapshot text not null,
     previous_account_status text not null,
     status text not null default 'requested'
@@ -38,8 +37,8 @@ grant all on table public.teacher_account_deletion_requests to service_role;
 
 comment on table public.teacher_account_deletion_requests is
     'Verified teacher account-deletion requests. Processing must follow the retention policy; linked student, family, educational, audit and financial records are never cascade-deleted by this request endpoint.';
-comment on column public.teacher_account_deletion_requests.teacher_id_snapshot is
-    'Immutable historical user UUID snapshot; unlike teacher_id, this does not retain an FK and remains after Auth/teacher deletion.';
+comment on column public.teacher_account_deletion_requests.teacher_id is
+    'Immutable historical user UUID snapshot; intentionally has no FK so the deletion audit does not block the approved account deletion.';
 comment on column public.teacher_account_deletion_requests.retention_summary is
     'Required operator note (at least 20 characters) describing data erased, anonymized, or retained and the reason before status is set to completed.';
 
