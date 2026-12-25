@@ -213,6 +213,7 @@ async function handlePost(req: Request): Promise<Response> {
       .from("teacher_account_deletion_requests")
       .insert({
         teacher_id: user.id,
+        teacher_id_snapshot: user.id,
         email_snapshot: email,
         previous_account_status: previousStatus,
         status: "requested",
