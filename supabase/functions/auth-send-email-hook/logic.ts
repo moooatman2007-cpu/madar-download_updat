@@ -39,9 +39,13 @@ export async function verifyStandardWebhook(
   } catch {
     return false;
   }
+  // Copy into a concrete ArrayBuffer. Newer TypeScript DOM declarations
+  // distinguish Uint8Array<ArrayBufferLike> from the BufferSource ArrayBuffer type.
+  const keyMaterial = new ArrayBuffer(keyBytes.byteLength);
+  new Uint8Array(keyMaterial).set(keyBytes);
   const key = await crypto.subtle.importKey(
     "raw",
-    keyBytes,
+    keyMaterial,
     { name: "HMAC", hash: "SHA-256" },
     false,
     ["sign"],
