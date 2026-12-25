@@ -66,7 +66,7 @@ begin
             using errcode = '42501';
     end if;
 
-    if p_request_id is null or p_action not in ('review', 'reject', 'complete') then
+    if p_request_id is null or p_action is null or p_action not in ('review', 'reject', 'complete') then
         raise exception 'Invalid teacher deletion review action'
             using errcode = '22023';
     end if;
