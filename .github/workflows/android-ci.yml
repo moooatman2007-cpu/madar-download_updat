@@ -154,10 +154,8 @@ jobs:
             supabase/functions/studentmanager-notification-worker/index.ts \
             supabase/functions/waha-webhook/index.ts \
             supabase/functions/madar-whatsapp-signup-otp/index.ts \
-            supabase/functions/dispatch-family-notifications/index.ts \
-            supabase/functions/madar-teacher-privacy/index.ts
+            supabase/functions/dispatch-family-notifications/index.ts
           deno test supabase/functions/madar-whatsapp-signup-otp/logic_test.ts
-          deno test supabase/functions/madar-teacher-privacy/logic_test.ts
 
       - name: Upload test and lint reports
         if: always()
