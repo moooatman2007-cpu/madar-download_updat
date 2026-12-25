@@ -29,4 +29,4 @@ jobs:
       - name: Type-check endpoint
         run: deno check supabase/functions/madar-teacher-privacy/index.ts
       - name: Run privacy request validation tests
-        run: deno test --allow-none supabase/functions/madar-teacher-privacy/logic_test.ts
+        run: deno test supabase/functions/madar-teacher-privacy/logic_test.ts
