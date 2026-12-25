@@ -48,7 +48,7 @@ export async function sendEmails(
       try { await client.close(); } catch { /* ignore */ }
     }
   })();
-  let timer: number | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, rej) => { timer = setTimeout(() => rej(new Error("EMAIL_TIMEOUT")), env.timeoutMs); });
   try { await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
 }
