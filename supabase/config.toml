@@ -36,3 +36,6 @@ verify_jwt = false
 [functions.send-subscription-receipt]
 verify_jwt = true
 
+[functions.madar-teacher-privacy]
+# Public page; POST actions require an 8-digit Auth OTP and a matching teacher profile.
+verify_jwt = false
