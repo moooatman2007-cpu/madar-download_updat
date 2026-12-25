@@ -8,12 +8,12 @@ export function normalizeTeacherDeletionAction(value: unknown): "REQUEST_OTP" | 
 export function normalizeTeacherDeletionEmail(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const email = value.trim().toLowerCase();
-  if (email.length > 254 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) return null;
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
   return email;
 }
 
 export function isEightDigitDeletionOtp(value: unknown): value is string {
-  return typeof value === "string" && /^\\d{8}$/.test(value);
+  return typeof value === "string" && /^\d{8}$/.test(value);
 }
 
 export function isDeletableRequestStatus(value: unknown): value is "requested" | "reviewing" {
