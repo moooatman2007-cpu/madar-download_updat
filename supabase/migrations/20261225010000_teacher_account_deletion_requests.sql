@@ -139,11 +139,11 @@ begin
     -- Completion is only an audit close-out after the account has already been deleted.
     if exists (
            select 1 from auth.users
-            where id = v_request.teacher_id_snapshot
+            where id = v_request.teacher_id
        )
        or exists (
            select 1 from public.teachers
-            where id = v_request.teacher_id_snapshot
+            where id = v_request.teacher_id
        ) then
         raise exception 'Teacher account must be deleted through the approved admin procedure before completion'
             using errcode = '55000';
