@@ -55,6 +55,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import com.example.BuildConfig
 import com.example.data.repository.NotificationPreferences
 import androidx.compose.material.icons.filled.CheckCircle
@@ -399,6 +401,22 @@ fun MoreScreen(
                         iconColor = Color(0xFF3B82F6),
                         onClick = viewModel::openAboutDialog,
                         testTag = "setting_about"
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(horizontal = Dimens.Spacing16)
+                    )
+                    SettingMenuItem(
+                        icon = Icons.Default.Info,
+                        title = "الخصوصية وطلب حذف الحساب",
+                        subtitle = "عرض البيانات وسياسة الخصوصية وتقديم طلب حذف مستقل",
+                        iconBg = Color(0xFFFFF7E6),
+                        iconColor = Color(0xFFA97B1E),
+                        onClick = {
+                            val privacyUrl = "https://oknpfsvmopdsgsfbbdcs.supabase.co/functions/v1/madar-teacher-privacy"
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(privacyUrl)))
+                        },
+                        testTag = "setting_privacy_deletion"
                     )
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
