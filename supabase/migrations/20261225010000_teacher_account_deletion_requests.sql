@@ -101,7 +101,10 @@ begin
     end if;
 
     if p_action = 'reject' then
-        if v_request.teacher_id is null then
+        if not exists (
+            select 1 from public.teachers
+             where id = v_request.teacher_id
+        ) then
             raise exception 'Deleted teacher account cannot be restored from a deletion request'
                 using errcode = '55000';
         end if;
@@ -134,8 +137,7 @@ begin
     end if;
 
     -- Completion is only an audit close-out after the account has already been deleted.
-    if v_request.teacher_id is not null
-       or exists (
+    if exists (
            select 1 from auth.users
             where id = v_request.teacher_id_snapshot
        )
