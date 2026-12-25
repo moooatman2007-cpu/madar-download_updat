@@ -1,0 +1,32 @@
+name: Teacher privacy endpoint checks
+
+on:
+  push:
+    branches: [main, 'feat/**']
+    paths:
+      - 'supabase/functions/madar-teacher-privacy/**'
+      - '.github/workflows/teacher-privacy-ci.yml'
+  pull_request:
+    paths:
+      - 'supabase/functions/madar-teacher-privacy/**'
+      - '.github/workflows/teacher-privacy-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Deno check and privacy request tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Type-check endpoint
+        run: deno check supabase/functions/madar-teacher-privacy/index.ts
+      - name: Run privacy request validation tests
+        run: deno test --allow-none supabase/functions/madar-teacher-privacy/logic_test.ts
